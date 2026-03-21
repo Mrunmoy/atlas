@@ -31,7 +31,7 @@ namespace hal
 
     SdioError sdioReadBlock(std::uint32_t block, std::uint8_t *buf)
     {
-        if (block >= kMockSectors || buf == nullptr)
+        if (!g_initDone || block >= kMockSectors || buf == nullptr)
         {
             return SdioError::ReadError;
         }
@@ -41,7 +41,7 @@ namespace hal
 
     SdioError sdioWriteBlock(std::uint32_t block, const std::uint8_t *buf)
     {
-        if (block >= kMockSectors || buf == nullptr)
+        if (!g_initDone || block >= kMockSectors || buf == nullptr)
         {
             return SdioError::WriteError;
         }
