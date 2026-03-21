@@ -1,0 +1,94 @@
+// Mock SDIO implementation for fs tests (CrashDumpStorage).
+// This replaces hal/src/stm32f4/Sdio.cpp for the fs test binary.
+
+#include "hal/Sdio.h"
+
+#include <cstring>
+#include <vector>
+
+namespace
+{
+    static constexpr std::uint32_t kSectorSize = 512;
+    static constexpr std::uint32_t kMockSectors = 4096;
+
+    std::vector<std::uint8_t> &diskStorage()
+    {
+        static std::vector<std::uint8_t> storage(kMockSectors * kSectorSize, 0);
+        return storage;
+    }
+
+    bool g_initDone = false;
+}
+
+namespace hal
+{
+    SdioError sdioInit()
+    {
+        diskStorage().assign(kMockSectors * kSectorSize, 0);
+        g_initDone = true;
+        return SdioError::Ok;
+    }
+
+    SdioError sdioReadBlock(std::uint32_t block, std::uint8_t *buf)
+    {
+        if (block >= kMockSectors || buf == nullptr)
+        {
+            return SdioError::ReadError;
+        }
+        std::memcpy(buf, diskStorage().data() + block * kSectorSize, kSectorSize);
+        return SdioError::Ok;
+    }
+
+    SdioError sdioWriteBlock(std::uint32_t block, const std::uint8_t *buf)
+    {
+        if (block >= kMockSectors || buf == nullptr)
+        {
+            return SdioError::WriteError;
+        }
+        std::memcpy(diskStorage().data() + block * kSectorSize, buf, kSectorSize);
+        return SdioError::Ok;
+    }
+
+    SdioError sdioReadBlocks(std::uint32_t block, std::uint8_t *buf,
+                             std::uint32_t count)
+    {
+        for (std::uint32_t i = 0; i < count; ++i)
+        {
+            SdioError err = sdioReadBlock(block + i, buf + i * kSectorSize);
+            if (err != SdioError::Ok)
+            {
+                return err;
+            }
+        }
+        return SdioError::Ok;
+    }
+
+    SdioError sdioWriteBlocks(std::uint32_t block, const std::uint8_t *buf,
+                              std::uint32_t count)
+    {
+        for (std::uint32_t i = 0; i < count; ++i)
+        {
+            SdioError err = sdioWriteBlock(block + i, buf + i * kSectorSize);
+            if (err != SdioError::Ok)
+            {
+                return err;
+            }
+        }
+        return SdioError::Ok;
+    }
+
+    SdioError sdioGetCardInfo(SdioCardInfo &info)
+    {
+        info.rca = 0x1234;
+        info.blockCount = kMockSectors;
+        info.blockSize = kSectorSize;
+        info.highCapacity = true;
+        return SdioError::Ok;
+    }
+
+    bool sdioIsCardPresent()
+    {
+        return true;
+    }
+
+}  // namespace hal
