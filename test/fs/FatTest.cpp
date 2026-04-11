@@ -80,7 +80,7 @@ TEST_F(FatTest, MountCorruptSignature)
 
 TEST_F(FatTest, FormatLargeDiskFat32)
 {
-    test::initMockDisk(1048576);  // 512MB -> FAT32
+    test::initMockDisk(70000);  // ~35MB -> smallest FAT32 (dataClusters >= 65525)
     fs::init(&test::g_mockBlockDev);
 
     EXPECT_EQ(fs::format(), fs::kFsOk);
@@ -707,7 +707,7 @@ TEST_F(FatTest, InvalidPath)
 
 TEST_F(FatTest, Fat32CreateAndReadFile)
 {
-    test::initMockDisk(1048576);  // 512MB -> FAT32
+    test::initMockDisk(70000);  // ~35MB -> smallest FAT32 (dataClusters >= 65525)
     fs::init(&test::g_mockBlockDev);
 
     ASSERT_EQ(fs::format(), fs::kFsOk);
@@ -734,7 +734,7 @@ TEST_F(FatTest, Fat32CreateAndReadFile)
 
 TEST_F(FatTest, Fat32MkdirAndFileInSubdir)
 {
-    test::initMockDisk(1048576);  // 512MB -> FAT32
+    test::initMockDisk(70000);  // ~35MB -> smallest FAT32 (dataClusters >= 65525)
     fs::init(&test::g_mockBlockDev);
 
     ASSERT_EQ(fs::format(), fs::kFsOk);
