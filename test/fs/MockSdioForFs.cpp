@@ -52,6 +52,11 @@ namespace hal
     SdioError sdioReadBlocks(std::uint32_t block, std::uint8_t *buf,
                              std::uint32_t count)
     {
+        if (buf == nullptr && count > 0)
+        {
+            return SdioError::ReadError;
+        }
+
         for (std::uint32_t i = 0; i < count; ++i)
         {
             SdioError err = sdioReadBlock(block + i, buf + i * kSectorSize);
@@ -66,6 +71,11 @@ namespace hal
     SdioError sdioWriteBlocks(std::uint32_t block, const std::uint8_t *buf,
                               std::uint32_t count)
     {
+        if (buf == nullptr && count > 0)
+        {
+            return SdioError::WriteError;
+        }
+
         for (std::uint32_t i = 0; i < count; ++i)
         {
             SdioError err = sdioWriteBlock(block + i, buf + i * kSectorSize);
