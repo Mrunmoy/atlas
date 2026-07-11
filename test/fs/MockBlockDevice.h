@@ -12,8 +12,8 @@
 
 namespace test
 {
-    // Maximum sectors for the test device (default: 2048 = 1MB)
-    // 16384 sectors = 8MB: large enough for FAT16 (>4085 data clusters)
+    // Default test device size: 16384 sectors = 8MB, large enough for FAT16
+    // (>4085 data clusters).
     static constexpr std::uint32_t kDefaultTestSectors = 16384;
 
     struct MockBlockDeviceState
