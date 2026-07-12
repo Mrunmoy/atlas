@@ -5,6 +5,7 @@
 # FAT driver tests -- uses MockBlockDevice (in-memory sector storage)
 add_executable(fs_fat_tests
     FatTest.cpp
+    MockBlockDevice.cpp
     ${CMAKE_SOURCE_DIR}/fs/src/Fat.cpp
 )
 

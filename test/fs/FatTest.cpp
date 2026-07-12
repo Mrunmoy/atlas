@@ -2,9 +2,10 @@
 
 #include <array>
 #include <cstring>
+#include <vector>
 
-#include "fs/Fat.h"
 #include "MockBlockDevice.h"
+#include "fs/Fat.h"
 
 class FatTest : public ::testing::Test
 {
@@ -25,6 +26,20 @@ protected:
     {
         ASSERT_EQ(fs::format(), fs::kFsOk);
         ASSERT_EQ(fs::mount(), fs::kFsOk);
+    }
+
+    static std::uint16_t readLe16(std::uint32_t offset)
+    {
+        return static_cast<std::uint16_t>(test::g_mockDisk.storage[offset]) |
+               static_cast<std::uint16_t>(test::g_mockDisk.storage[offset + 1]) << 8;
+    }
+
+    static std::uint32_t rootDirStartSector()
+    {
+        const std::uint16_t reservedSectors = readLe16(14);
+        const std::uint8_t fatCount = test::g_mockDisk.storage[16];
+        const std::uint16_t fatSectors = readLe16(22);
+        return reservedSectors + static_cast<std::uint32_t>(fatCount) * fatSectors;
     }
 };
 
@@ -78,6 +93,15 @@ TEST_F(FatTest, MountCorruptSignature)
     EXPECT_EQ(fs::mount(), fs::kFsErrCorrupt);
 }
 
+TEST_F(FatTest, MountRejectsNonPowerOfTwoSectorsPerCluster)
+{
+    ASSERT_EQ(fs::format(), fs::kFsOk);
+
+    test::g_mockDisk.storage[13] = 3;
+
+    EXPECT_EQ(fs::mount(), fs::kFsErrCorrupt);
+}
+
 TEST_F(FatTest, FormatLargeDiskFat32)
 {
     test::initMockDisk(70000);  // ~35MB -> smallest FAT32 (dataClusters >= 65525)
@@ -95,6 +119,13 @@ TEST_F(FatTest, OpenNonExistentFileWithoutCreate)
 
     std::int32_t h = fs::open("/test.txt", fs::kFsRead);
     EXPECT_EQ(h, fs::kFsErrNotFound);
+}
+
+TEST_F(FatTest, OpenWithoutReadOrWriteFlagsFails)
+{
+    formatAndMount();
+
+    EXPECT_EQ(fs::open("/bad.txt", fs::kFsCreate), fs::kFsErrInvalid);
 }
 
 TEST_F(FatTest, CreateAndOpenFile)
@@ -137,6 +168,32 @@ TEST_F(FatTest, DoubleClose)
     ASSERT_GE(h, 0);
     EXPECT_EQ(fs::close(h), fs::kFsOk);
     EXPECT_EQ(fs::close(h), fs::kFsErrInvalid);
+}
+
+TEST_F(FatTest, CloseKeepsHandleOpenWhenDirtyFlushFails)
+{
+    formatAndMount();
+
+    std::int32_t h = fs::open("/flush.txt", fs::kFsRead | fs::kFsWrite | fs::kFsCreate);
+    ASSERT_GE(h, 0);
+
+    const char first = 'x';
+    ASSERT_EQ(fs::write(h, reinterpret_cast<const std::uint8_t *>(&first), 1), 1);
+    ASSERT_EQ(fs::close(h), fs::kFsOk);
+
+    h = fs::open("/flush.txt", fs::kFsRead | fs::kFsWrite);
+    ASSERT_GE(h, 0);
+    ASSERT_EQ(fs::seek(h, 0, fs::kSeekEnd), 1);
+
+    const char second = 'y';
+    const std::uint32_t rootSector = rootDirStartSector();
+    test::g_mockDisk.writeErrorAt = static_cast<std::int32_t>(rootSector);
+
+    EXPECT_EQ(fs::write(h, reinterpret_cast<const std::uint8_t *>(&second), 1), 1);
+    EXPECT_EQ(fs::close(h), fs::kFsErrIo);
+
+    test::g_mockDisk.writeErrorAt = -1;
+    EXPECT_EQ(fs::close(h), fs::kFsOk);
 }
 
 // ---- Write and Read ----
@@ -204,6 +261,32 @@ TEST_F(FatTest, WriteSectorBoundary)
     EXPECT_EQ(fs::close(h), fs::kFsOk);
 }
 
+TEST_F(FatTest, SeekToExactClusterBoundaryThenWriteExtendsChain)
+{
+    formatAndMount();
+
+    const std::uint32_t clusterSize =
+        static_cast<std::uint32_t>(test::g_mockDisk.storage[13]) * fs::kSectorSize;
+
+    std::int32_t h = fs::open("/eof.bin", fs::kFsRead | fs::kFsWrite | fs::kFsCreate);
+    ASSERT_GE(h, 0);
+
+    std::vector<std::uint8_t> data(clusterSize, 0x5a);
+    ASSERT_EQ(fs::write(h, data.data(), clusterSize), static_cast<std::int32_t>(clusterSize));
+
+    ASSERT_EQ(fs::seek(h, 0, fs::kSeekEnd), static_cast<std::int32_t>(clusterSize));
+    const std::uint8_t tail = 0xa5;
+    EXPECT_EQ(fs::write(h, &tail, 1), 1);
+
+    ASSERT_EQ(fs::seek(h, static_cast<std::int32_t>(clusterSize), fs::kSeekSet),
+              static_cast<std::int32_t>(clusterSize));
+    std::uint8_t readBack = 0;
+    EXPECT_EQ(fs::read(h, &readBack, 1), 1);
+    EXPECT_EQ(readBack, tail);
+
+    EXPECT_EQ(fs::close(h), fs::kFsOk);
+}
+
 TEST_F(FatTest, WriteMultipleSectors)
 {
     formatAndMount();
@@ -239,8 +322,7 @@ TEST_F(FatTest, WriteCloseReopenRead)
 
     // Write and close
     {
-        std::int32_t h = fs::open("/persist.txt",
-                                   fs::kFsRead | fs::kFsWrite | fs::kFsCreate);
+        std::int32_t h = fs::open("/persist.txt", fs::kFsRead | fs::kFsWrite | fs::kFsCreate);
         ASSERT_GE(h, 0);
         EXPECT_EQ(fs::write(h, reinterpret_cast<const std::uint8_t *>(msg), len),
                   static_cast<std::int32_t>(len));
@@ -401,8 +483,7 @@ TEST_F(FatTest, CreateFileInSubdir)
 
     EXPECT_EQ(fs::mkdir("/sub"), fs::kFsOk);
 
-    std::int32_t h = fs::open("/sub/test.txt",
-                               fs::kFsRead | fs::kFsWrite | fs::kFsCreate);
+    std::int32_t h = fs::open("/sub/test.txt", fs::kFsRead | fs::kFsWrite | fs::kFsCreate);
     ASSERT_GE(h, 0);
 
     const char *msg = "subdir file";
@@ -429,8 +510,7 @@ TEST_F(FatTest, NestedDirectories)
     EXPECT_EQ(fs::mkdir("/a"), fs::kFsOk);
     EXPECT_EQ(fs::mkdir("/a/b"), fs::kFsOk);
 
-    std::int32_t h = fs::open("/a/b/deep.txt",
-                               fs::kFsRead | fs::kFsWrite | fs::kFsCreate);
+    std::int32_t h = fs::open("/a/b/deep.txt", fs::kFsRead | fs::kFsWrite | fs::kFsCreate);
     ASSERT_GE(h, 0);
     fs::close(h);
 
@@ -457,6 +537,35 @@ TEST_F(FatTest, RemoveFile)
     EXPECT_EQ(fs::stat("/rm.txt", &st), fs::kFsErrNotFound);
 }
 
+TEST_F(FatTest, RemoveOpenFileFails)
+{
+    formatAndMount();
+
+    std::int32_t h = fs::open("/open.txt", fs::kFsRead | fs::kFsWrite | fs::kFsCreate);
+    ASSERT_GE(h, 0);
+
+    EXPECT_EQ(fs::remove("/open.txt"), fs::kFsErrInvalid);
+    EXPECT_EQ(fs::close(h), fs::kFsOk);
+    EXPECT_EQ(fs::remove("/open.txt"), fs::kFsOk);
+}
+
+TEST_F(FatTest, RemoveRejectsCyclicClusterChain)
+{
+    formatAndMount();
+
+    std::int32_t h = fs::open("/cycle.bin", fs::kFsRead | fs::kFsWrite | fs::kFsCreate);
+    ASSERT_GE(h, 0);
+    const std::uint8_t data = 0x42;
+    ASSERT_EQ(fs::write(h, &data, 1), 1);
+    ASSERT_EQ(fs::close(h), fs::kFsOk);
+
+    const std::uint32_t fatEntryOffset = fs::kSectorSize + 2u * sizeof(std::uint16_t);
+    test::g_mockDisk.storage[fatEntryOffset] = 2;
+    test::g_mockDisk.storage[fatEntryOffset + 1] = 0;
+
+    EXPECT_EQ(fs::remove("/cycle.bin"), fs::kFsErrCorrupt);
+}
+
 TEST_F(FatTest, RemoveNonExistent)
 {
     formatAndMount();
@@ -481,8 +590,7 @@ TEST_F(FatTest, RemoveNonEmptyDirFails)
 
     EXPECT_EQ(fs::mkdir("/full"), fs::kFsOk);
 
-    std::int32_t h = fs::open("/full/file.txt",
-                               fs::kFsRead | fs::kFsWrite | fs::kFsCreate);
+    std::int32_t h = fs::open("/full/file.txt", fs::kFsRead | fs::kFsWrite | fs::kFsCreate);
     ASSERT_GE(h, 0);
     fs::close(h);
 
@@ -571,6 +679,13 @@ TEST_F(FatTest, FreeSpaceDecreasesAfterWrite)
     EXPECT_LT(freeAfter, freeBefore);
 }
 
+TEST_F(FatTest, FreeSpaceNullOutputFailsInvalid)
+{
+    formatAndMount();
+
+    EXPECT_EQ(fs::freeSpace(nullptr), fs::kFsErrInvalid);
+}
+
 // ---- Multiple files ----
 
 TEST_F(FatTest, MultipleFilesSimultaneous)
@@ -617,8 +732,7 @@ TEST_F(FatTest, MaxOpenFilesExceeded)
     }
 
     // One more should fail
-    std::int32_t h = fs::open("/toomany.txt",
-                               fs::kFsRead | fs::kFsWrite | fs::kFsCreate);
+    std::int32_t h = fs::open("/toomany.txt", fs::kFsRead | fs::kFsWrite | fs::kFsCreate);
     EXPECT_EQ(h, fs::kFsErrNoHandle);
 
     // Close all
@@ -703,6 +817,14 @@ TEST_F(FatTest, InvalidPath)
     EXPECT_LT(fs::open("no_slash", fs::kFsRead), 0);
 }
 
+TEST_F(FatTest, IllegalFat83CharactersFail)
+{
+    formatAndMount();
+
+    EXPECT_EQ(fs::open("/bad+.txt", fs::kFsRead | fs::kFsWrite | fs::kFsCreate), fs::kFsErrInvalid);
+    EXPECT_EQ(fs::mkdir("/bad:name"), fs::kFsErrInvalid);
+}
+
 // ---- FAT32 specific tests ----
 
 TEST_F(FatTest, Fat32CreateAndReadFile)
@@ -713,8 +835,7 @@ TEST_F(FatTest, Fat32CreateAndReadFile)
     ASSERT_EQ(fs::format(), fs::kFsOk);
     ASSERT_EQ(fs::mount(), fs::kFsOk);
 
-    std::int32_t h = fs::open("/fat32.txt",
-                               fs::kFsRead | fs::kFsWrite | fs::kFsCreate);
+    std::int32_t h = fs::open("/fat32.txt", fs::kFsRead | fs::kFsWrite | fs::kFsCreate);
     ASSERT_GE(h, 0);
 
     const char *msg = "FAT32 works!";
@@ -742,8 +863,7 @@ TEST_F(FatTest, Fat32MkdirAndFileInSubdir)
 
     EXPECT_EQ(fs::mkdir("/logs"), fs::kFsOk);
 
-    std::int32_t h = fs::open("/logs/crash.log",
-                               fs::kFsRead | fs::kFsWrite | fs::kFsCreate);
+    std::int32_t h = fs::open("/logs/crash.log", fs::kFsRead | fs::kFsWrite | fs::kFsCreate);
     ASSERT_GE(h, 0);
     const char *data = "crash data";
     fs::write(h, reinterpret_cast<const std::uint8_t *>(data), 10);
@@ -762,8 +882,7 @@ TEST_F(FatTest, LargeFileMultipleClusters)
 {
     formatAndMount();
 
-    std::int32_t h = fs::open("/large.bin",
-                               fs::kFsRead | fs::kFsWrite | fs::kFsCreate);
+    std::int32_t h = fs::open("/large.bin", fs::kFsRead | fs::kFsWrite | fs::kFsCreate);
     ASSERT_GE(h, 0);
 
     // Write 4096 bytes (spans multiple clusters on a small disk)
@@ -794,8 +913,7 @@ TEST_F(FatTest, DataPersistsAcrossRemount)
 
     // Write a file
     {
-        std::int32_t h = fs::open("/keep.txt",
-                                   fs::kFsRead | fs::kFsWrite | fs::kFsCreate);
+        std::int32_t h = fs::open("/keep.txt", fs::kFsRead | fs::kFsWrite | fs::kFsCreate);
         ASSERT_GE(h, 0);
         const char *msg = "survive remount";
         fs::write(h, reinterpret_cast<const std::uint8_t *>(msg), 15);

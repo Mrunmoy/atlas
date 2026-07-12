@@ -18,7 +18,22 @@ namespace
     }
 
     bool g_initDone = false;
-}
+    std::int32_t g_readErrorAt = -1;
+    std::int32_t g_writeErrorAt = -1;
+}  // namespace
+
+namespace test
+{
+    void setMockSdioReadErrorAt(std::int32_t block)
+    {
+        g_readErrorAt = block;
+    }
+
+    void setMockSdioWriteErrorAt(std::int32_t block)
+    {
+        g_writeErrorAt = block;
+    }
+}  // namespace test
 
 namespace hal
 {
@@ -26,12 +41,15 @@ namespace hal
     {
         diskStorage().assign(kMockSectors * kSectorSize, 0);
         g_initDone = true;
+        g_readErrorAt = -1;
+        g_writeErrorAt = -1;
         return SdioError::Ok;
     }
 
     SdioError sdioReadBlock(std::uint32_t block, std::uint8_t *buf)
     {
-        if (!g_initDone || block >= kMockSectors || buf == nullptr)
+        if (!g_initDone || block >= kMockSectors || buf == nullptr ||
+            static_cast<std::int32_t>(block) == g_readErrorAt)
         {
             return SdioError::ReadError;
         }
@@ -41,7 +59,8 @@ namespace hal
 
     SdioError sdioWriteBlock(std::uint32_t block, const std::uint8_t *buf)
     {
-        if (!g_initDone || block >= kMockSectors || buf == nullptr)
+        if (!g_initDone || block >= kMockSectors || buf == nullptr ||
+            static_cast<std::int32_t>(block) == g_writeErrorAt)
         {
             return SdioError::WriteError;
         }
@@ -49,8 +68,7 @@ namespace hal
         return SdioError::Ok;
     }
 
-    SdioError sdioReadBlocks(std::uint32_t block, std::uint8_t *buf,
-                             std::uint32_t count)
+    SdioError sdioReadBlocks(std::uint32_t block, std::uint8_t *buf, std::uint32_t count)
     {
         if (buf == nullptr && count > 0)
         {
@@ -68,8 +86,7 @@ namespace hal
         return SdioError::Ok;
     }
 
-    SdioError sdioWriteBlocks(std::uint32_t block, const std::uint8_t *buf,
-                              std::uint32_t count)
+    SdioError sdioWriteBlocks(std::uint32_t block, const std::uint8_t *buf, std::uint32_t count)
     {
         if (buf == nullptr && count > 0)
         {

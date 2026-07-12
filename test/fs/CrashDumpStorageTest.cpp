@@ -5,6 +5,11 @@
 #include "fs/CrashDumpStorage.h"
 #include "hal/Sdio.h"
 
+namespace test
+{
+    void setMockSdioWriteErrorAt(std::int32_t block);
+}
+
 class CrashDumpStorageTest : public ::testing::Test
 {
 protected:
@@ -18,8 +23,8 @@ protected:
         fs::crashDumpStorageInit(kStartBlock);
     }
 
-    fs::CrashDumpEntry makeEntry(std::uint32_t tick, std::uint32_t threadId,
-                                 const char *threadName, const char *faultType)
+    fs::CrashDumpEntry makeEntry(std::uint32_t tick, std::uint32_t threadId, const char *threadName,
+                                 const char *faultType)
     {
         fs::CrashDumpEntry entry;
         std::memset(&entry, 0, sizeof(entry));
@@ -142,6 +147,21 @@ TEST_F(CrashDumpStorageTest, PersistsAcrossReinit)
     ASSERT_EQ(fs::crashDumpRead(0, &readBack), 0);
     EXPECT_EQ(readBack.tick, 4242u);
     EXPECT_STREQ(readBack.faultType, "MemManage");
+}
+
+TEST_F(CrashDumpStorageTest, HeaderWriteFailureDoesNotAdvanceInMemoryCount)
+{
+    fs::CrashDumpEntry entry = makeEntry(111, 1, "svc", "HardFault");
+    ASSERT_EQ(fs::crashDumpWrite(&entry), 0);
+    ASSERT_EQ(fs::crashDumpCount(), 1u);
+
+    test::setMockSdioWriteErrorAt(static_cast<std::int32_t>(kStartBlock));
+
+    fs::CrashDumpEntry second = makeEntry(222, 2, "svc", "BusFault");
+    EXPECT_NE(fs::crashDumpWrite(&second), 0);
+    EXPECT_EQ(fs::crashDumpCount(), 1u);
+
+    test::setMockSdioWriteErrorAt(-1);
 }
 
 TEST_F(CrashDumpStorageTest, CorruptHeaderResets)
