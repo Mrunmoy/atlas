@@ -44,6 +44,15 @@ TEST_F(CrashDumpStorageTest, InitialCountIsZero)
     EXPECT_EQ(fs::crashDumpCount(), 0u);
 }
 
+TEST_F(CrashDumpStorageTest, InitRejectsStartBlockThatWouldOverflowRange)
+{
+    fs::crashDumpStorageInit(0xFFFFFFFFu - fs::kCrashDumpSectors + 1u);
+
+    fs::CrashDumpEntry entry = makeEntry(1000, 2, "thread-a", "HardFault");
+    EXPECT_NE(fs::crashDumpWrite(&entry), 0);
+    EXPECT_EQ(fs::crashDumpCount(), 0u);
+}
+
 TEST_F(CrashDumpStorageTest, WriteOneDump)
 {
     fs::CrashDumpEntry entry = makeEntry(1000, 2, "thread-a", "HardFault");
