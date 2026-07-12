@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <cstdio>
 #include <cstring>
 #include <vector>
 
@@ -98,6 +99,15 @@ TEST_F(FatTest, MountRejectsNonPowerOfTwoSectorsPerCluster)
     ASSERT_EQ(fs::format(), fs::kFsOk);
 
     test::g_mockDisk.storage[13] = 3;
+
+    EXPECT_EQ(fs::mount(), fs::kFsErrCorrupt);
+}
+
+TEST_F(FatTest, MountRejectsBpbLargerThanBlockDevice)
+{
+    ASSERT_EQ(fs::format(), fs::kFsOk);
+
+    test::g_mockDisk.sectorCount = 1024;
 
     EXPECT_EQ(fs::mount(), fs::kFsErrCorrupt);
 }
