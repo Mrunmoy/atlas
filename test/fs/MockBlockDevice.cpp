@@ -19,6 +19,11 @@ namespace test
     std::int32_t mockRead(std::uint32_t sector, std::uint8_t *buf, std::uint32_t count)
     {
         ++g_mockDisk.readCount;
+        if (buf == nullptr && count > 0)
+        {
+            return -1;
+        }
+
         for (std::uint32_t i = 0; i < count; ++i)
         {
             if (static_cast<std::int32_t>(sector + i) == g_mockDisk.readErrorAt)
@@ -39,6 +44,11 @@ namespace test
     std::int32_t mockWrite(std::uint32_t sector, const std::uint8_t *buf, std::uint32_t count)
     {
         ++g_mockDisk.writeCount;
+        if (buf == nullptr && count > 0)
+        {
+            return -1;
+        }
+
         for (std::uint32_t i = 0; i < count; ++i)
         {
             if (static_cast<std::int32_t>(sector + i) == g_mockDisk.writeErrorAt)

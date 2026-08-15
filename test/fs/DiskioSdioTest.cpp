@@ -58,3 +58,29 @@ TEST_F(DiskioSdioTest, OffsetDeviceReportsReducedSectorCount)
 
     EXPECT_EQ(dev->sectorCount(), 4096u - kOffset);
 }
+
+TEST_F(DiskioSdioTest, MultiBlockReadRejectsPhysicalEndSectorOverflow)
+{
+    fs::BlockDevice *dev = fs::sdioBlockDevice();
+
+    std::array<std::uint8_t, fs::kSectorSize> buf{};
+    EXPECT_LT(dev->read(0xFFFFFFFEu, buf.data(), 3), 0);
+}
+
+TEST_F(DiskioSdioTest, MultiBlockWriteRejectsPhysicalEndSectorOverflow)
+{
+    fs::BlockDevice *dev = fs::sdioBlockDevice();
+
+    std::array<std::uint8_t, fs::kSectorSize> buf{};
+    EXPECT_LT(dev->write(0xFFFFFFFEu, buf.data(), 3), 0);
+}
+
+TEST_F(DiskioSdioTest, OffsetMultiBlockTransferRejectsPhysicalEndSectorOverflow)
+{
+    static constexpr std::uint32_t kOffset = 32;
+    fs::BlockDevice *dev = fs::sdioBlockDeviceWithOffset(kOffset);
+
+    std::array<std::uint8_t, fs::kSectorSize> buf{};
+    EXPECT_LT(dev->read(0xFFFFFFDFu, buf.data(), 2), 0);
+    EXPECT_LT(dev->write(0xFFFFFFDFu, buf.data(), 2), 0);
+}

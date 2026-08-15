@@ -827,6 +827,12 @@ TEST_F(FatTest, InvalidPath)
     EXPECT_LT(fs::open("no_slash", fs::kFsRead), 0);
 }
 
+TEST_F(FatTest, MockBlockDeviceRejectsNullBufferForNonZeroTransfers)
+{
+    EXPECT_LT(test::mockRead(0, nullptr, 1), 0);
+    EXPECT_LT(test::mockWrite(0, nullptr, 1), 0);
+}
+
 TEST_F(FatTest, IllegalFat83CharactersFail)
 {
     formatAndMount();
