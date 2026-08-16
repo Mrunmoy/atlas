@@ -162,6 +162,7 @@ TEST_F(LittleFsTest, StatFileAndDir)
 
     ASSERT_EQ(ops()->stat("/logs", &st), fs::kFsOk);
     EXPECT_EQ(st.attributes & fs::kAttrDirectory, fs::kAttrDirectory);
+    EXPECT_EQ(st.size, 0u);
 }
 
 TEST_F(LittleFsTest, MkdirAlreadyExists)
@@ -299,4 +300,49 @@ TEST_F(LittleFsTest, InvalidPath)
     formatAndMount();
     EXPECT_EQ(ops()->open("", fs::kFsCreate | fs::kFsWrite), fs::kFsErrInvalid);
     EXPECT_EQ(ops()->mkdir(""), fs::kFsErrInvalid);
+}
+
+TEST_F(LittleFsTest, OpenWithoutReadOrWriteFlagsFails)
+{
+    formatAndMount();
+    EXPECT_EQ(ops()->open("/bad.txt", 0), fs::kFsErrInvalid);
+    EXPECT_EQ(ops()->open("/bad.txt", fs::kFsCreate), fs::kFsErrInvalid);
+}
+
+TEST_F(LittleFsTest, TruncateOnReadOnlyOpenDoesNotDestroyData)
+{
+    formatAndMount();
+    std::int32_t h = ops()->open("/keep.bin", fs::kFsCreate | fs::kFsWrite);
+    ASSERT_GE(h, 0);
+    const std::uint8_t first[] = {1, 2, 3, 4};
+    ASSERT_EQ(ops()->write(h, first, sizeof(first)), 4);
+    ASSERT_EQ(ops()->close(h), fs::kFsOk);
+
+    h = ops()->open("/keep.bin", fs::kFsRead | fs::kFsTrunc);
+    ASSERT_GE(h, 0);
+    EXPECT_EQ(ops()->close(h), fs::kFsOk);
+
+    fs::FileStat st{};
+    ASSERT_EQ(ops()->stat("/keep.bin", &st), fs::kFsOk);
+    EXPECT_EQ(st.size, 4u);
+}
+
+TEST_F(LittleFsTest, WriteWithReadOnlyFlagsFails)
+{
+    formatAndMount();
+    const std::int32_t h = ops()->open("/ro.txt", fs::kFsRead | fs::kFsCreate);
+    ASSERT_GE(h, 0);
+    const char msg[] = "no write";
+    EXPECT_EQ(ops()->write(h, reinterpret_cast<const std::uint8_t *>(msg), 8), fs::kFsErrInvalid);
+    EXPECT_EQ(ops()->close(h), fs::kFsOk);
+}
+
+TEST_F(LittleFsTest, ReadWithWriteOnlyFlagsFails)
+{
+    formatAndMount();
+    const std::int32_t h = ops()->open("/wo.txt", fs::kFsWrite | fs::kFsCreate);
+    ASSERT_GE(h, 0);
+    std::uint8_t buf[16] = {};
+    EXPECT_EQ(ops()->read(h, buf, sizeof(buf)), fs::kFsErrInvalid);
+    EXPECT_EQ(ops()->close(h), fs::kFsOk);
 }
