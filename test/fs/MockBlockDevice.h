@@ -21,6 +21,7 @@ namespace test
         std::uint32_t sectorCount;
         std::int32_t readErrorAt;   // Inject read error at this sector (-1 = none)
         std::int32_t writeErrorAt;  // Inject write error at this sector (-1 = none)
+        bool failAllWrites;
         std::uint32_t readCount;
         std::uint32_t writeCount;
     };

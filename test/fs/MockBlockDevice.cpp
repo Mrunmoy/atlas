@@ -12,6 +12,7 @@ namespace test
         g_mockDisk.sectorCount = sectors;
         g_mockDisk.readErrorAt = -1;
         g_mockDisk.writeErrorAt = -1;
+        g_mockDisk.failAllWrites = false;
         g_mockDisk.readCount = 0;
         g_mockDisk.writeCount = 0;
     }
@@ -44,6 +45,10 @@ namespace test
     std::int32_t mockWrite(std::uint32_t sector, const std::uint8_t *buf, std::uint32_t count)
     {
         ++g_mockDisk.writeCount;
+        if (g_mockDisk.failAllWrites)
+        {
+            return -1;
+        }
         if (buf == nullptr && count > 0)
         {
             return -1;

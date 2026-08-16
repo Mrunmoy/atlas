@@ -61,6 +61,22 @@ TEST_F(LittleFsTest, MountThenUnmount)
     EXPECT_EQ(ops()->unmount(), fs::kFsOk);
 }
 
+TEST_F(LittleFsTest, UnmountReportsCloseError)
+{
+    formatAndMount();
+
+    const std::int32_t h = ops()->open("/dirty.txt", fs::kFsCreate | fs::kFsWrite);
+    ASSERT_GE(h, 0);
+    const char payload[] = "pending-sync";
+    ASSERT_EQ(ops()->write(h, reinterpret_cast<const std::uint8_t *>(payload),
+                           static_cast<std::uint32_t>(sizeof(payload) - 1)),
+              static_cast<std::int32_t>(sizeof(payload) - 1));
+
+    test::g_mockDisk.failAllWrites = true;
+    EXPECT_EQ(ops()->unmount(), fs::kFsErrIo);
+    test::g_mockDisk.failAllWrites = false;
+}
+
 TEST_F(LittleFsTest, CreateWriteRead)
 {
     formatAndMount();
