@@ -1,6 +1,18 @@
-# FAT filesystem tests
-# Two test binaries: one for the FAT driver (mock block device),
-# one for CrashDumpStorage (mock SDIO).
+# Filesystem tests
+# FAT driver (mock block device), LittleFS driver, registry, SDIO adapter,
+# and CrashDumpStorage (mock SDIO).
+
+set(LITTLEFS_SOURCES
+    ${CMAKE_SOURCE_DIR}/vendor/littlefs/lfs.c
+    ${CMAKE_SOURCE_DIR}/vendor/littlefs/lfs_util.c
+)
+
+set_source_files_properties(
+    ${LITTLEFS_SOURCES}
+    PROPERTIES
+        LANGUAGE C
+        COMPILE_FLAGS "-w"
+)
 
 # FAT driver tests -- uses MockBlockDevice (in-memory sector storage)
 add_executable(fs_fat_tests
@@ -19,6 +31,39 @@ target_link_libraries(fs_fat_tests PRIVATE
 )
 
 gtest_discover_tests(fs_fat_tests)
+
+# LittleFS + registry tests -- mock block device, static littlefs buffers
+add_executable(fs_littlefs_tests
+    LittleFsTest.cpp
+    FileSystemRegistryTest.cpp
+    MockBlockDevice.cpp
+    ${CMAKE_SOURCE_DIR}/fs/src/FileSystem.cpp
+    ${CMAKE_SOURCE_DIR}/fs/src/Fat.cpp
+    ${CMAKE_SOURCE_DIR}/fs/src/FatVolume.cpp
+    ${CMAKE_SOURCE_DIR}/fs/src/LittleFs.cpp
+    ${LITTLEFS_SOURCES}
+)
+
+target_include_directories(fs_littlefs_tests PRIVATE
+    ${CMAKE_SOURCE_DIR}/fs/inc
+    ${CMAKE_SOURCE_DIR}/vendor/littlefs
+    ${CMAKE_CURRENT_SOURCE_DIR}
+)
+
+target_compile_definitions(fs_littlefs_tests PRIVATE
+    LFS_NO_MALLOC
+    LFS_NO_DEBUG
+    LFS_NO_WARN
+    LFS_NO_ERROR
+    LFS_NO_ASSERT
+    LFS_NAME_MAX=63
+)
+
+target_link_libraries(fs_littlefs_tests PRIVATE
+    GTest::gtest_main
+)
+
+gtest_discover_tests(fs_littlefs_tests)
 
 # SDIO block-device adapter tests -- uses mock SDIO.
 add_executable(fs_diskio_sdio_tests
