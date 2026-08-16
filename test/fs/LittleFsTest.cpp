@@ -302,6 +302,16 @@ TEST_F(LittleFsTest, InvalidPath)
     EXPECT_EQ(ops()->mkdir(""), fs::kFsErrInvalid);
 }
 
+TEST_F(LittleFsTest, RelativePathRejected)
+{
+    formatAndMount();
+    fs::FileStat st{};
+    EXPECT_EQ(ops()->open("rel.txt", fs::kFsCreate | fs::kFsWrite), fs::kFsErrInvalid);
+    EXPECT_EQ(ops()->mkdir("reldir"), fs::kFsErrInvalid);
+    EXPECT_EQ(ops()->stat("rel.txt", &st), fs::kFsErrInvalid);
+    EXPECT_EQ(ops()->remove("rel.txt"), fs::kFsErrInvalid);
+}
+
 TEST_F(LittleFsTest, OpenWithoutReadOrWriteFlagsFails)
 {
     formatAndMount();

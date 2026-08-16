@@ -31,3 +31,12 @@ TEST(FileSystemRegistry, LookupRejectsOutOfRange)
 {
     EXPECT_EQ(fs::backend(static_cast<fs::FileSystemType>(99)), nullptr);
 }
+
+TEST(FileSystemRegistry, RequireAbsolutePath)
+{
+    EXPECT_EQ(fs::requireAbsolutePath("/note.txt"), fs::kFsOk);
+    EXPECT_EQ(fs::requireAbsolutePath("/"), fs::kFsOk);
+    EXPECT_EQ(fs::requireAbsolutePath(nullptr), fs::kFsErrInvalid);
+    EXPECT_EQ(fs::requireAbsolutePath(""), fs::kFsErrInvalid);
+    EXPECT_EQ(fs::requireAbsolutePath("rel.txt"), fs::kFsErrInvalid);
+}
