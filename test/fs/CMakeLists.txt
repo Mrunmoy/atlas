@@ -85,6 +85,27 @@ target_link_libraries(fs_diskio_sdio_tests PRIVATE
 
 gtest_discover_tests(fs_diskio_sdio_tests)
 
+# SPI SD block-device adapter tests -- uses mock SdSpi from test/hal.
+add_executable(fs_diskio_spi_tests
+    DiskioSpiTest.cpp
+    ${CMAKE_SOURCE_DIR}/test/hal/MockSdSpi.cpp
+    ${CMAKE_SOURCE_DIR}/fs/src/DiskioSpi.cpp
+)
+
+target_include_directories(fs_diskio_spi_tests PRIVATE
+    ${CMAKE_SOURCE_DIR}/fs/inc
+    ${CMAKE_SOURCE_DIR}/hal/inc
+    ${CMAKE_SOURCE_DIR}/common/inc
+    ${CMAKE_SOURCE_DIR}/test/hal
+    ${CMAKE_CURRENT_SOURCE_DIR}
+)
+
+target_link_libraries(fs_diskio_spi_tests PRIVATE
+    GTest::gtest_main
+)
+
+gtest_discover_tests(fs_diskio_spi_tests)
+
 # CrashDumpStorage tests -- uses mock SDIO (links MockSdioForFs.cpp)
 add_executable(fs_crashdump_tests
     CrashDumpStorageTest.cpp

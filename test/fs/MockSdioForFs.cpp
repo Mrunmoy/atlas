@@ -119,3 +119,49 @@ namespace hal
     }
 
 }  // namespace hal
+
+#include "hal/SdSpi.h"
+
+namespace hal
+{
+    SdioError sdSpiInit()
+    {
+        return sdioInit();
+    }
+
+    SdioError sdSpiReadBlock(std::uint32_t block, std::uint8_t *buf)
+    {
+        return sdioReadBlock(block, buf);
+    }
+
+    SdioError sdSpiWriteBlock(std::uint32_t block, const std::uint8_t *buf)
+    {
+        return sdioWriteBlock(block, buf);
+    }
+
+    SdioError sdSpiReadBlocks(std::uint32_t block, std::uint8_t *buf, std::uint32_t count)
+    {
+        return sdioReadBlocks(block, buf, count);
+    }
+
+    SdioError sdSpiWriteBlocks(std::uint32_t block, const std::uint8_t *buf, std::uint32_t count)
+    {
+        return sdioWriteBlocks(block, buf, count);
+    }
+
+    SdioError sdSpiGetCardInfo(SdioCardInfo &info)
+    {
+        return sdioGetCardInfo(info);
+    }
+
+    bool sdSpiIsCardPresent()
+    {
+        return sdioIsCardPresent();
+    }
+
+    std::uint8_t sdSpiDebugLastCmd0R1()
+    {
+        return 0x01;
+    }
+
+}  // namespace hal
