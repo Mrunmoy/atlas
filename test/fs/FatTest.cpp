@@ -81,6 +81,30 @@ TEST_F(FatTest, DoubleUnmount)
     EXPECT_EQ(fs::unmount(), fs::kFsErrNotMounted);
 }
 
+TEST_F(FatTest, UnmountReportsCloseError)
+{
+    formatAndMount();
+
+    const std::int32_t h = fs::open("/dirty.txt", fs::kFsCreate | fs::kFsWrite);
+    ASSERT_GE(h, 0);
+
+    // First write allocates the cluster and updates the dirent successfully.
+    const char seed[] = "seed";
+    ASSERT_EQ(fs::write(h, reinterpret_cast<const std::uint8_t *>(seed),
+                        static_cast<std::uint32_t>(sizeof(seed) - 1)),
+              static_cast<std::int32_t>(sizeof(seed) - 1));
+
+    // Second write: data sector succeeds, size flush to the directory fails,
+    // leaving the handle dirty so unmount's close reports I/O error.
+    test::g_mockDisk.writeErrorAt = static_cast<std::int32_t>(rootDirStartSector());
+    const char payload[] = "pending-flush";
+    ASSERT_GT(fs::write(h, reinterpret_cast<const std::uint8_t *>(payload),
+                        static_cast<std::uint32_t>(sizeof(payload) - 1)),
+              0);
+    EXPECT_EQ(fs::unmount(), fs::kFsErrIo);
+    test::g_mockDisk.writeErrorAt = -1;
+}
+
 // ---- Boot sector validation ----
 
 TEST_F(FatTest, MountCorruptSignature)
