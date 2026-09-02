@@ -125,3 +125,55 @@ target_link_libraries(fs_crashdump_tests PRIVATE
 )
 
 gtest_discover_tests(fs_crashdump_tests)
+
+file(GLOB HFSPLUS_SOURCES ${CMAKE_SOURCE_DIR}/fs/src/hfsplus/*.cpp)
+
+add_executable(fs_hfsplus_tests
+    hfsplus/EndianTest.cpp
+    hfsplus/VolumeHeaderTest.cpp
+    hfsplus/BlockIoTest.cpp
+    hfsplus/BTreeTest.cpp
+    hfsplus/CatalogTest.cpp
+    hfsplus/ExtentsTest.cpp
+    hfsplus/AllocationTest.cpp
+    hfsplus/JournalTest.cpp
+    hfsplus/UnicodeTest.cpp
+    hfsplus/HfsPlusVolumeTest.cpp
+    hfsplus/VolumeOpsAdapterTest.cpp
+    MockBlockDevice.cpp
+    ${CMAKE_SOURCE_DIR}/fs/src/FileSystem.cpp
+    ${HFSPLUS_SOURCES}
+)
+
+target_include_directories(fs_hfsplus_tests PRIVATE
+    ${CMAKE_SOURCE_DIR}/fs/inc
+    ${CMAKE_CURRENT_SOURCE_DIR}
+)
+
+target_link_libraries(fs_hfsplus_tests PRIVATE
+    GTest::gtest_main
+)
+
+target_link_options(fs_hfsplus_tests PRIVATE
+    "LINKER:--undefined=msos_fs_register_hfsplus"
+)
+
+gtest_discover_tests(fs_hfsplus_tests)
+
+# FS CLI argv tokenizer (no HAL) — shared with app/fs-cli
+add_executable(fs_cli_tests
+    FsCliParseTest.cpp
+    ${CMAKE_SOURCE_DIR}/app/fs-cli/FsCliParse.cpp
+)
+
+target_include_directories(fs_cli_tests PRIVATE
+    ${CMAKE_SOURCE_DIR}/fs/inc
+    ${CMAKE_SOURCE_DIR}/app/fs-cli
+    ${CMAKE_CURRENT_SOURCE_DIR}
+)
+
+target_link_libraries(fs_cli_tests PRIVATE
+    GTest::gtest_main
+)
+
+gtest_discover_tests(fs_cli_tests)

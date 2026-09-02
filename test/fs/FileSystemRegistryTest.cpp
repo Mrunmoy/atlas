@@ -2,7 +2,7 @@
 
 #include <gtest/gtest.h>
 
-TEST(FileSystemRegistry, ParseFatAndLittleFs)
+TEST(FileSystemRegistry, ParseFatLittleFsAndHfsPlus)
 {
     fs::FileSystemType type = fs::FileSystemType::Fat;
     EXPECT_EQ(fs::parseFileSystemType("fat", &type), fs::kFsOk);
@@ -10,6 +10,9 @@ TEST(FileSystemRegistry, ParseFatAndLittleFs)
 
     EXPECT_EQ(fs::parseFileSystemType("littlefs", &type), fs::kFsOk);
     EXPECT_EQ(type, fs::FileSystemType::LittleFs);
+
+    EXPECT_EQ(fs::parseFileSystemType("hfsplus", &type), fs::kFsOk);
+    EXPECT_EQ(type, fs::FileSystemType::HfsPlus);
 }
 
 TEST(FileSystemRegistry, ParseRejectsUnknownAndNull)

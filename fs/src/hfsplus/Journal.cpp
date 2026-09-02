@@ -1,0 +1,250 @@
+#include "fs/hfsplus/Journal.h"
+
+#include "fs/hfsplus/Endian.h"
+
+#include <cstring>
+
+namespace fs
+{
+    namespace hfsplus
+    {
+        void Journal::bind(BlockIo *io, std::uint32_t infoBlockAbn, std::uint8_t *staging,
+                           std::uint32_t journalStartAbn, std::uint32_t journalBlockCount)
+        {
+            m_io = io;
+            m_infoBlockAbn = infoBlockAbn;
+            m_staging = staging;
+            m_journalStartAbn = journalStartAbn;
+            m_journalBlockCount = journalBlockCount;
+            m_dirty = false;
+            m_inTransaction = false;
+            m_entryCount = 0;
+            m_sequence = 0;
+        }
+
+        std::int32_t Journal::readInfoBlock()
+        {
+            if (m_io == nullptr)
+            {
+                return kFsErrInvalid;
+            }
+
+            std::array<std::uint8_t, kDefaultBlockSize> block{};
+            const std::int32_t rc =
+                m_io->readBlock(m_infoBlockAbn, block.data(), m_io->blockSize());
+            if (rc != kFsOk)
+            {
+                return rc;
+            }
+
+            const std::uint32_t flags = loadBe32(block.data());
+            m_dirty = (flags & kJournalInfoDirty) != 0;
+            return kFsOk;
+        }
+
+        std::int32_t Journal::writeInfoBlock(bool dirty)
+        {
+            if (m_io == nullptr)
+            {
+                return kFsErrInvalid;
+            }
+
+            std::array<std::uint8_t, kDefaultBlockSize> block{};
+            std::memset(block.data(), 0, block.size());
+            storeBe32(block.data(), dirty ? kJournalInfoDirty : 0);
+            storeBe64(block.data() + 4,
+                      static_cast<std::uint64_t>(m_journalStartAbn) * m_io->blockSize());
+            storeBe64(block.data() + 12,
+                      static_cast<std::uint64_t>(m_journalBlockCount) * m_io->blockSize());
+            m_dirty = dirty;
+            return m_io->writeBlock(m_infoBlockAbn, block.data(), m_io->blockSize());
+        }
+
+        std::int32_t Journal::createEmpty()
+        {
+            m_dirty = false;
+            m_inTransaction = false;
+            m_entryCount = 0;
+            m_sequence = 0;
+            return writeInfoBlock(false);
+        }
+
+        std::int32_t Journal::replay()
+        {
+            const std::int32_t ri = readInfoBlock();
+            if (ri != kFsOk)
+            {
+                return ri;
+            }
+
+            if (!m_dirty)
+            {
+                return kFsOk;
+            }
+
+            if (m_journalBlockCount < 2 || m_staging == nullptr)
+            {
+                return kFsErrCorrupt;
+            }
+
+            const std::int32_t hr =
+                m_io->readBlock(m_journalStartAbn, m_staging, m_io->blockSize());
+            if (hr != kFsOk)
+            {
+                return hr;
+            }
+
+            const std::uint32_t magic = loadBe32(m_staging);
+            const std::uint32_t count = loadBe32(m_staging + 8);
+            const std::uint32_t maxDataBlocks = m_journalBlockCount - 1;
+            // Dirty bit is set before the journal header is written. A power loss (or a
+            // stale dirty flag on recycled media) can leave dirty=1 with no valid JNL2
+            // header. Drop the incomplete transaction rather than failing mount.
+            if (magic != kJournalMagic || count > maxDataBlocks || count > kMaxJournalEntries)
+            {
+                return writeInfoBlock(false);
+            }
+
+            std::array<std::uint8_t, kDefaultBlockSize> data{};
+            for (std::uint32_t i = 0; i < count; ++i)
+            {
+                const std::uint32_t abn = loadBe32(m_staging + 16 + i * 4);
+                const std::int32_t rr =
+                    m_io->readBlock(m_journalStartAbn + 1 + i, data.data(), m_io->blockSize());
+                if (rr != kFsOk)
+                {
+                    return rr;
+                }
+
+                const std::int32_t wr = m_io->writeBlock(abn, data.data(), m_io->blockSize());
+                if (wr != kFsOk)
+                {
+                    return wr;
+                }
+            }
+
+            return writeInfoBlock(false);
+        }
+
+        std::int32_t Journal::begin()
+        {
+            m_inTransaction = true;
+            m_entryCount = 0;
+            return kFsOk;
+        }
+
+        std::int32_t Journal::abort()
+        {
+            m_inTransaction = false;
+            m_entryCount = 0;
+            return kFsOk;
+        }
+
+        std::int32_t Journal::logBlock(std::uint32_t abn, const std::uint8_t *data,
+                                       std::uint32_t len)
+        {
+            if (!m_inTransaction || data == nullptr || m_io == nullptr || m_staging == nullptr)
+            {
+                return kFsErrInvalid;
+            }
+
+            if (len == 0 || len > m_io->blockSize())
+            {
+                return kFsErrInvalid;
+            }
+
+            if (m_entryCount >= kMaxJournalEntries || m_entryCount + 1 >= m_journalBlockCount)
+            {
+                return kFsErrNoSpace;
+            }
+
+            // Stage payload into the journal data area immediately (not in RAM).
+            std::memset(m_staging, 0, m_io->blockSize());
+            std::memcpy(m_staging, data, len);
+            const std::int32_t wr = m_io->writeBlock(m_journalStartAbn + 1 + m_entryCount,
+                                                    m_staging, m_io->blockSize());
+            if (wr != kFsOk)
+            {
+                return wr;
+            }
+
+            m_entryAbns[m_entryCount++] = abn;
+            return kFsOk;
+        }
+
+        std::int32_t Journal::writeJournalArea()
+        {
+            if (m_staging == nullptr || m_io == nullptr)
+            {
+                return kFsErrInvalid;
+            }
+
+            std::memset(m_staging, 0, m_io->blockSize());
+            storeBe32(m_staging, kJournalMagic);
+            storeBe32(m_staging + 4, m_sequence++);
+            storeBe32(m_staging + 8, m_entryCount);
+
+            for (std::uint32_t i = 0; i < m_entryCount; ++i)
+            {
+                storeBe32(m_staging + 16 + i * 4, m_entryAbns[i]);
+            }
+
+            return m_io->writeBlock(m_journalStartAbn, m_staging, m_io->blockSize());
+        }
+
+        std::int32_t Journal::commit()
+        {
+            if (!m_inTransaction)
+            {
+                return kFsErrInvalid;
+            }
+
+            if (m_entryCount == 0)
+            {
+                m_inTransaction = false;
+                return kFsOk;
+            }
+
+            const std::int32_t wi = writeInfoBlock(true);
+            if (wi != kFsOk)
+            {
+                return wi;
+            }
+
+            const std::int32_t wj = writeJournalArea();
+            if (wj != kFsOk)
+            {
+                return wj;
+            }
+
+            if (m_injectFail)
+            {
+                m_inTransaction = false;
+                return kFsErrIo;
+            }
+
+            std::array<std::uint8_t, kDefaultBlockSize> data{};
+            for (std::uint32_t i = 0; i < m_entryCount; ++i)
+            {
+                const std::int32_t rr =
+                    m_io->readBlock(m_journalStartAbn + 1 + i, data.data(), m_io->blockSize());
+                if (rr != kFsOk)
+                {
+                    return rr;
+                }
+
+                const std::int32_t wr =
+                    m_io->writeBlock(m_entryAbns[i], data.data(), m_io->blockSize());
+                if (wr != kFsOk)
+                {
+                    return wr;
+                }
+            }
+
+            m_inTransaction = false;
+            m_entryCount = 0;
+            return writeInfoBlock(false);
+        }
+
+    }  // namespace hfsplus
+}  // namespace fs
