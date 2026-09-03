@@ -69,6 +69,7 @@ gtest_discover_tests(fs_littlefs_tests)
 add_executable(fs_diskio_sdio_tests
     DiskioSdioTest.cpp
     MockSdioForFs.cpp
+    ${CMAKE_SOURCE_DIR}/test/hal/MockClockUs.cpp
     ${CMAKE_SOURCE_DIR}/fs/src/DiskioSdio.cpp
 )
 
@@ -140,13 +141,17 @@ add_executable(fs_hfsplus_tests
     hfsplus/UnicodeTest.cpp
     hfsplus/HfsPlusVolumeTest.cpp
     hfsplus/VolumeOpsAdapterTest.cpp
+    LatencyTest.cpp
     MockBlockDevice.cpp
+    ${CMAKE_SOURCE_DIR}/test/hal/MockClockUs.cpp
     ${CMAKE_SOURCE_DIR}/fs/src/FileSystem.cpp
     ${HFSPLUS_SOURCES}
 )
 
 target_include_directories(fs_hfsplus_tests PRIVATE
     ${CMAKE_SOURCE_DIR}/fs/inc
+    ${CMAKE_SOURCE_DIR}/hal/inc
+    ${CMAKE_SOURCE_DIR}/common/inc
     ${CMAKE_CURRENT_SOURCE_DIR}
 )
 

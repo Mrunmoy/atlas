@@ -1,6 +1,10 @@
 #include "fs/FileSystem.h"
 #include "fs/hfsplus/HfsPlusVolume.h"
 
+#include "hal/ClockUs.h"
+
+#include "msos/Latency.h"
+
 namespace fs
 {
     namespace
@@ -34,12 +38,18 @@ namespace fs
 
         std::int32_t hfsRead(std::int32_t handle, std::uint8_t *buf, std::uint32_t count)
         {
-            return s_volume.read(handle, buf, count);
+            const std::uint32_t t0 = hal::clockUs();
+            const std::int32_t rc = s_volume.read(handle, buf, count);
+            msos::latencyStats().note(msos::LatTier::L2, msos::latElapsedUs(t0, hal::clockUs()));
+            return rc;
         }
 
         std::int32_t hfsWrite(std::int32_t handle, const std::uint8_t *buf, std::uint32_t count)
         {
-            return s_volume.write(handle, buf, count);
+            const std::uint32_t t0 = hal::clockUs();
+            const std::int32_t rc = s_volume.write(handle, buf, count);
+            msos::latencyStats().note(msos::LatTier::L2, msos::latElapsedUs(t0, hal::clockUs()));
+            return rc;
         }
 
         std::int32_t hfsSeek(std::int32_t handle, std::int32_t offset, std::uint32_t whence)
