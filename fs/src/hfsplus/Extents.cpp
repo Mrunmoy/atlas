@@ -69,7 +69,7 @@ namespace fs
                 }
                 else
                 {
-                    std::array<std::uint8_t, kDefaultBlockSize> scratch{};
+                    std::array<std::uint8_t, kMaxAllocationBlockSize> scratch{};
                     const std::int32_t br = io.readBlock(abn, scratch.data(), blockSize);
                     if (br != kFsOk)
                     {
@@ -121,7 +121,7 @@ namespace fs
                 }
                 else
                 {
-                    std::array<std::uint8_t, kDefaultBlockSize> scratch{};
+                    std::array<std::uint8_t, kMaxAllocationBlockSize> scratch{};
                     const std::int32_t br = io.readBlock(abn, scratch.data(), blockSize);
                     if (br != kFsOk)
                     {

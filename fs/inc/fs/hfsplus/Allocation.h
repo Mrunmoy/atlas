@@ -1,10 +1,11 @@
 #pragma once
 
 // Allocation bitmap over the HFS+ allocation file fork.
-// Static 65536-block (8 KiB) bitmap buffer; no heap. At the 4 KiB allocation
-// block size ms-os formats with, that covers volumes up to 256 MiB. Larger
-// media are formatted as a 256 MiB prefix, and larger foreign volumes are
-// rejected at mount until the bitmap becomes a windowed cache.
+// One 4 KiB window is cached (covers 32768 allocation blocks / 128 MiB at 4 KiB
+// blocks). Larger volumes page the bitmap from disk; there is no hard volume-size
+// cap beyond what fits in the on-disk allocation file.
+//
+// Thread safety: none.
 
 #include "fs/Types.h"
 #include "fs/hfsplus/BlockIo.h"
@@ -17,35 +18,48 @@ namespace fs
 {
     namespace hfsplus
     {
+        // Kept for tests / callers that size small fixtures; not a mount limit.
         static constexpr std::uint32_t kMaxBitmapBlocks = 65536;
-        static constexpr std::uint32_t kBitmapBytes = kMaxBitmapBlocks / 8;
+        static constexpr std::uint32_t kBitmapWindowBytes = kDefaultBlockSize;
 
         class AllocationBitmap
         {
         public:
             void bind(BlockIo *io, ForkData *fork, std::uint32_t totalBlocks);
 
+            // Invalidate the window; does not preload the whole bitmap.
             std::int32_t load();
+            // Flush a dirty window to the allocation fork.
             std::int32_t flush();
+
+            // Write zeros for every bitmap byte covering totalBlocks (format path).
+            std::int32_t zeroAll();
 
             std::int32_t findFree(std::uint32_t count, std::uint32_t hint, std::uint32_t &outStart);
             std::int32_t setRange(std::uint32_t start, std::uint32_t count);
             std::int32_t clearRange(std::uint32_t start, std::uint32_t count);
 
-            std::uint32_t freeCount() const;
+            // Scans via the windowed cache (OK for tests / small volumes).
+            std::uint32_t freeCount();
+
             std::uint32_t totalBlocks() const
             {
                 return m_totalBlocks;
             }
 
         private:
-            bool isFree(std::uint32_t abn) const;
-            void setBit(std::uint32_t abn, bool used);
+            std::int32_t ensureWindow(std::uint32_t abn);
+            std::int32_t flushWindow();
+            bool isFree(std::uint32_t abn);
+            std::int32_t setBit(std::uint32_t abn, bool used);
 
             BlockIo *m_io = nullptr;
             ForkData *m_fork = nullptr;
             std::uint32_t m_totalBlocks = 0;
-            std::array<std::uint8_t, kBitmapBytes> m_bits{};
+            std::uint32_t m_windowIndex = 0;  // fork byte offset / kBitmapWindowBytes
+            bool m_windowValid = false;
+            bool m_windowDirty = false;
+            std::array<std::uint8_t, kBitmapWindowBytes> m_window{};
         };
 
     }  // namespace hfsplus

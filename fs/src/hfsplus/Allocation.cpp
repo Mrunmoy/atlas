@@ -13,38 +13,114 @@ namespace fs
             m_io = io;
             m_fork = fork;
             m_totalBlocks = totalBlocks;
-            m_bits.fill(0);
+            m_windowIndex = 0;
+            m_windowValid = false;
+            m_windowDirty = false;
+            m_window.fill(0);
         }
 
-        bool AllocationBitmap::isFree(std::uint32_t abn) const
+        std::int32_t AllocationBitmap::flushWindow()
         {
-            if (abn >= m_totalBlocks)
+            if (!m_windowValid || !m_windowDirty)
+            {
+                return kFsOk;
+            }
+            if (m_io == nullptr || m_fork == nullptr)
+            {
+                return kFsErrInvalid;
+            }
+
+            const std::uint64_t off =
+                static_cast<std::uint64_t>(m_windowIndex) * kBitmapWindowBytes;
+            const std::int32_t rc =
+                ExtentMap::writeFork(*m_io, *m_fork, off, m_window.data(), kBitmapWindowBytes);
+            if (rc != kFsOk)
+            {
+                return rc;
+            }
+            m_windowDirty = false;
+            return kFsOk;
+        }
+
+        std::int32_t AllocationBitmap::ensureWindow(std::uint32_t abn)
+        {
+            if (m_io == nullptr || m_fork == nullptr || abn >= m_totalBlocks)
+            {
+                return kFsErrInvalid;
+            }
+
+            const std::uint32_t byte = abn / 8;
+            const std::uint32_t index = byte / kBitmapWindowBytes;
+            if (m_windowValid && index == m_windowIndex)
+            {
+                return kFsOk;
+            }
+
+            const std::int32_t fr = flushWindow();
+            if (fr != kFsOk)
+            {
+                return fr;
+            }
+
+            m_window.fill(0);
+            const std::uint64_t off = static_cast<std::uint64_t>(index) * kBitmapWindowBytes;
+            const std::uint32_t bytesNeeded = (m_totalBlocks + 7) / 8;
+            if (off < bytesNeeded)
+            {
+                std::uint32_t toRead = kBitmapWindowBytes;
+                if (off + toRead > bytesNeeded)
+                {
+                    toRead = static_cast<std::uint32_t>(bytesNeeded - off);
+                }
+                const std::int32_t rr =
+                    ExtentMap::readFork(*m_io, *m_fork, off, m_window.data(), toRead);
+                if (rr != kFsOk)
+                {
+                    m_windowValid = false;
+                    return rr;
+                }
+            }
+
+            m_windowIndex = index;
+            m_windowValid = true;
+            m_windowDirty = false;
+            return kFsOk;
+        }
+
+        bool AllocationBitmap::isFree(std::uint32_t abn)
+        {
+            if (ensureWindow(abn) != kFsOk)
             {
                 return false;
             }
 
             const std::uint32_t byte = abn / 8;
+            const std::uint32_t local = byte - m_windowIndex * kBitmapWindowBytes;
             const std::uint8_t mask = static_cast<std::uint8_t>(1u << (7 - (abn % 8)));
-            return (m_bits[byte] & mask) == 0;
+            return (m_window[local] & mask) == 0;
         }
 
-        void AllocationBitmap::setBit(std::uint32_t abn, bool used)
+        std::int32_t AllocationBitmap::setBit(std::uint32_t abn, bool used)
         {
-            if (abn >= m_totalBlocks)
+            const std::int32_t er = ensureWindow(abn);
+            if (er != kFsOk)
             {
-                return;
+                return er;
             }
 
             const std::uint32_t byte = abn / 8;
+            const std::uint32_t local = byte - m_windowIndex * kBitmapWindowBytes;
             const std::uint8_t mask = static_cast<std::uint8_t>(1u << (7 - (abn % 8)));
             if (used)
             {
-                m_bits[byte] |= mask;
+                m_window[local] |= mask;
             }
             else
             {
-                m_bits[byte] &= static_cast<std::uint8_t>(~mask);
+                m_window[local] &= static_cast<std::uint8_t>(~mask);
             }
+            m_windowDirty = true;
+            return kFsOk;
         }
 
         std::int32_t AllocationBitmap::load()
@@ -54,17 +130,7 @@ namespace fs
                 return kFsErrInvalid;
             }
 
-            if (m_totalBlocks > kMaxBitmapBlocks)
-            {
-                return kFsErrInvalid;
-            }
-
             const std::uint32_t bytesNeeded = (m_totalBlocks + 7) / 8;
-            if (bytesNeeded > kBitmapBytes)
-            {
-                return kFsErrInvalid;
-            }
-
             const std::uint64_t forkBytes =
                 static_cast<std::uint64_t>(m_fork->totalBlocks) * m_io->blockSize();
             if (forkBytes < bytesNeeded)
@@ -72,31 +138,28 @@ namespace fs
                 return kFsErrCorrupt;
             }
 
-            m_bits.fill(0);
-            const std::int32_t rc =
-                ExtentMap::readFork(*m_io, *m_fork, 0, m_bits.data(), bytesNeeded);
-            if (rc != kFsOk)
+            const std::int32_t fr = flushWindow();
+            if (fr != kFsOk)
             {
-                return rc;
+                return fr;
             }
-
+            m_windowValid = false;
+            m_windowDirty = false;
             return kFsOk;
         }
 
         std::int32_t AllocationBitmap::flush()
+        {
+            return flushWindow();
+        }
+
+        std::int32_t AllocationBitmap::zeroAll()
         {
             if (m_io == nullptr || m_fork == nullptr)
             {
                 return kFsErrInvalid;
             }
 
-            if (m_totalBlocks > kMaxBitmapBlocks)
-            {
-                return kFsErrInvalid;
-            }
-
-            // The fork geometry is fixed at format time; shrinking it here would
-            // leave allocated-but-unreferenced blocks that fsck_hfs flags.
             const std::uint32_t bytesNeeded = (m_totalBlocks + 7) / 8;
             const std::uint32_t blockSize = m_io->blockSize();
             const std::uint32_t blocksNeeded = (bytesNeeded + blockSize - 1) / blockSize;
@@ -106,7 +169,27 @@ namespace fs
             }
 
             m_fork->logicalSize = static_cast<std::uint64_t>(m_fork->totalBlocks) * blockSize;
-            return ExtentMap::writeFork(*m_io, *m_fork, 0, m_bits.data(), bytesNeeded);
+
+            std::array<std::uint8_t, kBitmapWindowBytes> zero{};
+            std::uint64_t off = 0;
+            while (off < bytesNeeded)
+            {
+                std::uint32_t n = kBitmapWindowBytes;
+                if (off + n > bytesNeeded)
+                {
+                    n = static_cast<std::uint32_t>(bytesNeeded - off);
+                }
+                const std::int32_t wr = ExtentMap::writeFork(*m_io, *m_fork, off, zero.data(), n);
+                if (wr != kFsOk)
+                {
+                    return wr;
+                }
+                off += n;
+            }
+
+            m_windowValid = false;
+            m_windowDirty = false;
+            return kFsOk;
         }
 
         std::int32_t AllocationBitmap::findFree(std::uint32_t count, std::uint32_t hint,
@@ -133,7 +216,6 @@ namespace fs
                         break;
                     }
                 }
-
                 if (ok)
                 {
                     outStart = start;
@@ -152,7 +234,6 @@ namespace fs
                         break;
                     }
                 }
-
                 if (ok)
                 {
                     outStart = start;
@@ -165,35 +246,41 @@ namespace fs
 
         std::int32_t AllocationBitmap::setRange(std::uint32_t start, std::uint32_t count)
         {
-            if (start + count > m_totalBlocks)
+            if (count > m_totalBlocks || start > m_totalBlocks - count)
             {
                 return kFsErrInvalid;
             }
 
             for (std::uint32_t i = 0; i < count; ++i)
             {
-                setBit(start + i, true);
+                const std::int32_t rc = setBit(start + i, true);
+                if (rc != kFsOk)
+                {
+                    return rc;
+                }
             }
-
             return kFsOk;
         }
 
         std::int32_t AllocationBitmap::clearRange(std::uint32_t start, std::uint32_t count)
         {
-            if (start + count > m_totalBlocks)
+            if (count > m_totalBlocks || start > m_totalBlocks - count)
             {
                 return kFsErrInvalid;
             }
 
             for (std::uint32_t i = 0; i < count; ++i)
             {
-                setBit(start + i, false);
+                const std::int32_t rc = setBit(start + i, false);
+                if (rc != kFsOk)
+                {
+                    return rc;
+                }
             }
-
             return kFsOk;
         }
 
-        std::uint32_t AllocationBitmap::freeCount() const
+        std::uint32_t AllocationBitmap::freeCount()
         {
             std::uint32_t used = 0;
             for (std::uint32_t abn = 0; abn < m_totalBlocks; ++abn)
@@ -203,7 +290,6 @@ namespace fs
                     ++used;
                 }
             }
-
             return m_totalBlocks - used;
         }
 

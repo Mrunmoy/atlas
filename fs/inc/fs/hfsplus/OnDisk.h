@@ -26,7 +26,9 @@ namespace fs
         static constexpr std::uint32_t kAlternateVolumeHeaderOffset = 1024;
         static constexpr std::uint32_t kDefaultBlockSize = 4096;
         static constexpr std::uint32_t kCatalogNodeSize = 4096;
-        static constexpr std::uint32_t kMaxNodeSize = 4096;
+        // macOS often uses 8192-byte catalog nodes on multi-GiB volumes.
+        static constexpr std::uint32_t kMaxNodeSize = 8192;
+        static constexpr std::uint32_t kMaxAllocationBlockSize = 8192;
         static constexpr std::uint32_t kJournalStagingSize = 8192;
         static constexpr std::uint32_t kMaxUtf16Name = 255;
         static constexpr std::uint32_t kMaxUtf8Path = 255;

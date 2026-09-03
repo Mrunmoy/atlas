@@ -496,12 +496,12 @@ namespace fs
             }
 
             // Snapshot the full leaf; merged (existing + new) does not fit in one node.
-            static_assert(kCatalogNodeSize == kMaxNodeSize, "split scratch sized for max node");
-            std::array<std::uint8_t, kCatalogNodeSize> source{};
+            static_assert(kCatalogNodeSize <= kMaxNodeSize, "split scratch sized for max node");
+            std::array<std::uint8_t, kMaxNodeSize> source{};
             std::memcpy(source.data(), m_nodeBuf, m_header.nodeSize);
 
-            std::array<std::uint8_t, kCatalogNodeSize> leftBuf{};
-            std::array<std::uint8_t, kCatalogNodeSize> rightBuf{};
+            std::array<std::uint8_t, kMaxNodeSize> leftBuf{};
+            std::array<std::uint8_t, kMaxNodeSize> rightBuf{};
             std::memset(leftBuf.data(), 0, leftBuf.size());
             std::memset(rightBuf.data(), 0, rightBuf.size());
 
@@ -710,7 +710,7 @@ namespace fs
 
             if (m_header.depth > 1)
             {
-                std::array<std::uint8_t, kCatalogNodeSize> rootSave{};
+                std::array<std::uint8_t, kMaxNodeSize> rootSave{};
                 const std::int32_t rr = readNodeInternal(m_header.root, rootSave.data());
                 if (rr != kFsOk)
                 {

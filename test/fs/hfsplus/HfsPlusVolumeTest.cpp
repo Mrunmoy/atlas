@@ -173,10 +173,8 @@ TEST_F(HfsPlusVolumeTest, VolumeTooSmallRejectsFormat)
     EXPECT_EQ(small.format(), fs::kFsErrInvalid);
 }
 
-TEST_F(HfsPlusVolumeTest, MediaWithinBitmapLimitIsNotClamped)
+TEST_F(HfsPlusVolumeTest, MediaUsesFullDeviceNoClamp)
 {
-    // 35 MB used to be clamped to the old 8192-block (32 MiB) bitmap. The bitmap
-    // now covers 256 MiB, so the whole card must be addressed.
     test::initMockDisk(70000);
     ASSERT_EQ(m_vol.bind(&test::g_mockBlockDev), fs::kFsOk);
     ASSERT_EQ(m_vol.format(), fs::kFsOk);
@@ -185,20 +183,20 @@ TEST_F(HfsPlusVolumeTest, MediaWithinBitmapLimitIsNotClamped)
     const std::uint32_t expected =
         static_cast<std::uint32_t>(70000ull * fs::kSectorSize / fs::hfsplus::kDefaultBlockSize);
     EXPECT_EQ(m_vol.volumeHeader().totalBlocks, expected);
-    EXPECT_LE(m_vol.volumeHeader().totalBlocks, fs::hfsplus::kMaxBitmapBlocks);
 }
 
-TEST_F(HfsPlusVolumeTest, LargeVolumeClampsToBitmapLimit)
+TEST_F(HfsPlusVolumeTest, LargeVolumeUsesFullDevice)
 {
-    // Media larger than the static bitmap can describe is formatted as a prefix.
+    // Beyond the old 256 MiB static-bitmap era: format must keep the full size.
     static constexpr std::uint32_t kSectorsPerBlock =
         fs::hfsplus::kDefaultBlockSize / fs::kSectorSize;
-    const std::uint32_t sectors = (fs::hfsplus::kMaxBitmapBlocks + 64) * kSectorsPerBlock;
+    const std::uint32_t blocks = fs::hfsplus::kMaxBitmapBlocks + 64;
+    const std::uint32_t sectors = blocks * kSectorsPerBlock;
     test::initMockDisk(sectors);
     ASSERT_EQ(m_vol.bind(&test::g_mockBlockDev), fs::kFsOk);
     ASSERT_EQ(m_vol.format(), fs::kFsOk);
     ASSERT_EQ(m_vol.mount(), fs::kFsOk);
-    EXPECT_EQ(m_vol.volumeHeader().totalBlocks, fs::hfsplus::kMaxBitmapBlocks);
+    EXPECT_EQ(m_vol.volumeHeader().totalBlocks, blocks);
 }
 
 TEST_F(HfsPlusVolumeTest, ManyFilesSurviveRemountAfterLeafSplits)

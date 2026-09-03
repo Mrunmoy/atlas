@@ -13,16 +13,6 @@ namespace fs
         {
             static constexpr std::uint32_t kAbnVolumeHeader = 0;
             static constexpr std::uint32_t kAbnAllocation = 1;
-            // Reserve enough allocation-file blocks for the largest bitmap the
-            // static cache can hold, so the fork never has to grow.
-            static constexpr std::uint32_t kFormatAllocationBlocks =
-                (kBitmapBytes + kDefaultBlockSize - 1) / kDefaultBlockSize;
-            static constexpr std::uint32_t kAbnExtentsTree =
-                kAbnAllocation + kFormatAllocationBlocks;
-            static constexpr std::uint32_t kAbnCatalogTree = kAbnExtentsTree + kFormatExtentsNodes;
-            static constexpr std::uint32_t kAbnJournalInfo = kAbnCatalogTree + kFormatCatalogNodes;
-            static constexpr std::uint32_t kAbnJournalStart = kAbnJournalInfo + 1;
-            static constexpr std::uint32_t kAbnUserStart = kAbnJournalStart + kFormatJournalBlocks;
 
             std::uint32_t hfsNow()
             {
@@ -38,7 +28,57 @@ namespace fs
                 fork.logicalSize = static_cast<std::uint64_t>(blockCount) * kDefaultBlockSize;
                 fork.clumpSize = kDefaultBlockSize;
             }
+
+            std::uint32_t forkEndAbn(const ForkData &fork)
+            {
+                std::uint32_t end = 0;
+                for (std::uint32_t i = 0; i < 8; ++i)
+                {
+                    if (fork.extents[i].blockCount == 0)
+                    {
+                        break;
+                    }
+                    const std::uint32_t e =
+                        fork.extents[i].startBlock + fork.extents[i].blockCount;
+                    if (e > end)
+                    {
+                        end = e;
+                    }
+                }
+                return end;
+            }
         }  // namespace
+
+        std::uint32_t HfsPlusVolume::firstUserAbn() const
+        {
+            std::uint32_t end = 1;
+            const std::uint32_t a = forkEndAbn(m_vh.allocationFile);
+            const std::uint32_t e = forkEndAbn(m_vh.extentsFile);
+            const std::uint32_t c = forkEndAbn(m_vh.catalogFile);
+            const std::uint32_t s = forkEndAbn(m_vh.startupFile);
+            const std::uint32_t t = forkEndAbn(m_vh.attributesFile);
+            if (a > end)
+            {
+                end = a;
+            }
+            if (e > end)
+            {
+                end = e;
+            }
+            if (c > end)
+            {
+                end = c;
+            }
+            if (s > end)
+            {
+                end = s;
+            }
+            if (t > end)
+            {
+                end = t;
+            }
+            return end;
+        }
 
         std::int32_t HfsPlusVolume::bind(BlockDevice *dev)
         {
@@ -168,11 +208,6 @@ namespace fs
 
         std::int32_t HfsPlusVolume::initModules()
         {
-            if (m_vh.totalBlocks > kMaxBitmapBlocks)
-            {
-                return kFsErrInvalid;
-            }
-
             m_alloc.bind(&m_io, &m_vh.allocationFile, m_vh.totalBlocks);
             m_catalogTree.bind(&m_io, &m_vh.catalogFile, m_catalogNodeBuf.data());
             m_extentsTree.bind(&m_io, &m_vh.extentsFile, m_extentsNodeBuf.data());
@@ -222,6 +257,13 @@ namespace fs
             {
                 return vr;
             }
+
+            if (m_vh.blockSize == 0 || m_vh.blockSize > kMaxAllocationBlockSize ||
+                (m_vh.blockSize & (m_vh.blockSize - 1)) != 0)
+            {
+                return kFsErrCorrupt;
+            }
+            m_io.bind(m_dev, m_vh.blockSize);
 
             m_readOnly = (m_vh.attributes & kAttrSoftwareLock) != 0;
             const std::int32_t fj = checkForeignJournal();
@@ -305,7 +347,7 @@ namespace fs
             }
             // Never hand out metadata ABNs even if the bitmap is wrong — that overwrites
             // catalog/extents and remounts as Corrupt.
-            if (start < kAbnUserStart || start + count < start || start + count > m_vh.totalBlocks)
+            if (start < firstUserAbn() || start + count < start || start + count > m_vh.totalBlocks)
             {
                 return kFsErrCorrupt;
             }
@@ -337,13 +379,22 @@ namespace fs
             }
 
             std::uint32_t totalBlocks = static_cast<std::uint32_t>(volBytes / kDefaultBlockSize);
-            // Bitmap is a fixed 8192-block static buffer; use a prefix of large cards.
-            if (totalBlocks > kMaxBitmapBlocks)
+            if (totalBlocks <= 1)
             {
-                totalBlocks = kMaxBitmapBlocks;
+                return kFsErrInvalid;
             }
 
-            if (totalBlocks <= kAbnUserStart)
+            // Allocation-file size tracks the full bitmap (windowed cache on mount).
+            const std::uint32_t bitmapBytes = (totalBlocks + 7u) / 8u;
+            const std::uint32_t allocBlocks =
+                (bitmapBytes + kDefaultBlockSize - 1u) / kDefaultBlockSize;
+            const std::uint32_t abnExtents = kAbnAllocation + allocBlocks;
+            const std::uint32_t abnCatalog = abnExtents + kFormatExtentsNodes;
+            const std::uint32_t abnJournalInfo = abnCatalog + kFormatCatalogNodes;
+            const std::uint32_t abnJournalStart = abnJournalInfo + 1;
+            const std::uint32_t abnUserStart = abnJournalStart + kFormatJournalBlocks;
+
+            if (totalBlocks <= abnUserStart)
             {
                 return kFsErrInvalid;
             }
@@ -370,8 +421,8 @@ namespace fs
             m_vh.totalBlocks = totalBlocks;
             // The final allocation block holds the alternate volume header, so it is
             // never available to files.
-            m_vh.freeBlocks = totalBlocks - kAbnUserStart - 1;
-            m_vh.nextAllocation = kAbnUserStart;
+            m_vh.freeBlocks = totalBlocks - abnUserStart - 1;
+            m_vh.nextAllocation = abnUserStart;
             m_vh.dataClumpSize = kDefaultBlockSize * 64u;  // 256 KiB grow clumps
             m_vh.rsrcClumpSize = kDefaultBlockSize * 64u;
             m_vh.nextCatalogId = kCnFirstUser;
@@ -379,27 +430,27 @@ namespace fs
             m_vh.folderCount = 0;
             m_vh.fileCount = 0;
 
-            setSingleExtent(m_vh.allocationFile, kAbnAllocation, kFormatAllocationBlocks);
+            setSingleExtent(m_vh.allocationFile, kAbnAllocation, allocBlocks);
 
             const std::uint32_t extBlocks = kFormatExtentsNodes;
-            setSingleExtent(m_vh.extentsFile, kAbnExtentsTree, extBlocks);
+            setSingleExtent(m_vh.extentsFile, abnExtents, extBlocks);
 
             const std::uint32_t catBlocks = kFormatCatalogNodes;
-            setSingleExtent(m_vh.catalogFile, kAbnCatalogTree, catBlocks);
+            setSingleExtent(m_vh.catalogFile, abnCatalog, catBlocks);
 
             // The ms-os journal info block plus its data area become the startup
             // file, so those blocks are reachable from the volume header and
             // fsck_hfs does not see them as orphaned bitmap bits.
-            setSingleExtent(m_vh.startupFile, kAbnJournalInfo, 1 + kFormatJournalBlocks);
+            setSingleExtent(m_vh.startupFile, abnJournalInfo, 1 + kFormatJournalBlocks);
 
             m_alloc.bind(&m_io, &m_vh.allocationFile, totalBlocks);
-            const std::int32_t clr = m_alloc.clearRange(0, totalBlocks);
-            if (clr != kFsOk)
+            const std::int32_t zr = m_alloc.zeroAll();
+            if (zr != kFsOk)
             {
-                return clr;
+                return zr;
             }
 
-            const std::int32_t sr = m_alloc.setRange(0, kAbnUserStart);
+            const std::int32_t sr = m_alloc.setRange(0, abnUserStart);
             if (sr != kFsOk)
             {
                 return sr;
@@ -610,8 +661,8 @@ namespace fs
                 {
                     return vr;
                 }
-                if (m_vh.startupFile.extents[0].startBlock != kAbnJournalInfo ||
-                    m_vh.catalogFile.extents[0].startBlock != kAbnCatalogTree ||
+                if (m_vh.startupFile.extents[0].startBlock != abnJournalInfo ||
+                    m_vh.catalogFile.extents[0].startBlock != abnCatalog ||
                     m_vh.catalogFile.extents[0].blockCount != catBlocks)
                 {
                     return kFsErrCorrupt;
@@ -830,7 +881,7 @@ namespace fs
                 {
                     if (s.fork.extents[i].blockCount != 0)
                     {
-                        if (s.fork.extents[i].startBlock < kAbnUserStart)
+                        if (s.fork.extents[i].startBlock < firstUserAbn())
                         {
                             s.inUse = false;
                             return kFsErrCorrupt;
@@ -1153,7 +1204,7 @@ namespace fs
                 {
                     if (fr.dataFork.extents[i].blockCount != 0)
                     {
-                        if (fr.dataFork.extents[i].startBlock < kAbnUserStart)
+                        if (fr.dataFork.extents[i].startBlock < firstUserAbn())
                         {
                             (void)m_journal.abort();
                             return kFsErrCorrupt;
@@ -1235,7 +1286,10 @@ namespace fs
             {
                 return kFsErrNotMounted;
             }
-            freeBytes = m_alloc.freeCount() * m_io.blockSize();
+            // Prefer the volume-header counter (O(1)); uint32 saturates above 4 GiB.
+            const std::uint64_t bytes =
+                static_cast<std::uint64_t>(m_vh.freeBlocks) * m_io.blockSize();
+            freeBytes = bytes > 0xFFFFFFFFull ? 0xFFFFFFFFu : static_cast<std::uint32_t>(bytes);
             return kFsOk;
         }
 

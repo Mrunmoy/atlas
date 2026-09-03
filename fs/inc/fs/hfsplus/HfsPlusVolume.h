@@ -97,6 +97,7 @@ namespace fs
             std::int32_t setCleanFlag(bool clean);
             std::int32_t allocateBlocks(std::uint32_t count, std::uint32_t hint,
                                         std::uint32_t &start);
+            std::uint32_t firstUserAbn() const;
             std::int32_t growFork(ForkData &fork, std::uint64_t newLogicalSize);
             std::int32_t parentAndName(const char *path, std::uint32_t &parent, char *nameOut);
             std::int32_t findOpenSlot();
@@ -115,11 +116,11 @@ namespace fs
             Journal m_journal{};
             ExtentMap m_extentMap{};
 
-            std::array<std::uint8_t, kCatalogNodeSize> m_catalogNodeBuf{};
-            std::array<std::uint8_t, kCatalogNodeSize> m_extentsNodeBuf{};
+            std::array<std::uint8_t, kMaxNodeSize> m_catalogNodeBuf{};
+            std::array<std::uint8_t, kMaxNodeSize> m_extentsNodeBuf{};
             std::array<std::uint8_t, kJournalStagingSize> m_journalStaging{};
             std::array<OpenSlot, kMaxOpenFiles> m_openFiles{};
-            std::array<std::uint8_t, kDefaultBlockSize> m_blockScratch{};
+            std::array<std::uint8_t, kMaxAllocationBlockSize> m_blockScratch{};
         };
 
     }  // namespace hfsplus

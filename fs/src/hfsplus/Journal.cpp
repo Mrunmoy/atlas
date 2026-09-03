@@ -95,7 +95,7 @@ namespace fs
                 return kFsErrInvalid;
             }
 
-            std::array<std::uint8_t, kDefaultBlockSize> block{};
+            std::array<std::uint8_t, kMaxAllocationBlockSize> block{};
             const std::int32_t rc =
                 m_io->readBlock(m_infoBlockAbn, block.data(), m_io->blockSize());
             if (rc != kFsOk)
@@ -124,7 +124,7 @@ namespace fs
                 return kFsErrInvalid;
             }
 
-            std::array<std::uint8_t, kDefaultBlockSize> block{};
+            std::array<std::uint8_t, kMaxAllocationBlockSize> block{};
             std::memset(block.data(), 0, block.size());
             storeBe32(block.data() + kJournalInfoMagicOffset, kJournalMagic);
             storeBe32(block.data() + kJournalInfoFlagsOffset, dirty ? kJournalInfoDirty : 0);
@@ -190,7 +190,7 @@ namespace fs
                 return writeInfoBlock(false);
             }
 
-            std::array<std::uint8_t, kDefaultBlockSize> data{};
+            std::array<std::uint8_t, kMaxAllocationBlockSize> data{};
             for (std::uint32_t i = 0; i < count; ++i)
             {
                 const std::uint32_t abn = loadBe32(m_staging + 16 + i * 4);
@@ -309,7 +309,7 @@ namespace fs
                 return kFsErrIo;
             }
 
-            std::array<std::uint8_t, kDefaultBlockSize> data{};
+            std::array<std::uint8_t, kMaxAllocationBlockSize> data{};
             for (std::uint32_t i = 0; i < m_entryCount; ++i)
             {
                 const std::int32_t rr =
