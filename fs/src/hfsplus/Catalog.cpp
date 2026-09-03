@@ -155,7 +155,7 @@ namespace fs
 
                 out.cnid = fr.fileId;
             }
-            else if (out.recordType == kCatalogThreadRecord)
+            else if (isThreadRecord(out.recordType))
             {
                 CatalogThreadRecord tr{};
                 const std::int32_t dr = decodeThreadRecord(data, dataLen, tr);
@@ -187,6 +187,22 @@ namespace fs
                 return kFsErrInvalid;
             }
             return lookupUtf16(parentCnid, m_nameScratch.data(), n, out);
+        }
+
+        std::int32_t Catalog::lookupThread(std::uint32_t cnid, CatalogThreadRecord &out)
+        {
+            CatalogLookupResult lr{};
+            const std::int32_t lk = lookupUtf16(cnid, nullptr, 0, lr);
+            if (lk != kFsOk)
+            {
+                return lk;
+            }
+
+            if (!isThreadRecord(lr.recordType))
+            {
+                return kFsErrCorrupt;
+            }
+            return decodeThreadRecord(lr.recordBuf, lr.recordLen, out);
         }
 
         std::int32_t Catalog::walkPath(const char *utf8Path, std::uint32_t &outCnid, bool wantDir)
@@ -326,7 +342,7 @@ namespace fs
         std::int32_t Catalog::decodeFolderRecord(const std::uint8_t *data, std::uint16_t dataLen,
                                                  CatalogFolderRecord &out)
         {
-            if (data == nullptr || dataLen < 32)
+            if (data == nullptr || dataLen < kCatalogFolderRecordSize)
             {
                 return kFsErrCorrupt;
             }
@@ -339,16 +355,22 @@ namespace fs
             out.attributeModDate = loadBe32(data + 20);
             out.accessDate = loadBe32(data + 24);
             out.backupDate = loadBe32(data + 28);
+            readBsdInfo(data + 32, out.permissions);
+            std::memcpy(out.userInfo.data(), data + 48, kFinderInfoSize);
+            std::memcpy(out.finderInfo.data(), data + 64, kFinderInfoSize);
+            out.textEncoding = loadBe32(data + 80);
+            out.reserved = loadBe32(data + 84);
             return kFsOk;
         }
 
         std::int32_t Catalog::encodeFolderRecord(const CatalogFolderRecord &rec, std::uint8_t *out,
                                                  std::uint16_t outMax, std::uint16_t &outLen)
         {
-            if (out == nullptr || outMax < 32)
+            if (out == nullptr || outMax < kCatalogFolderRecordSize)
             {
                 return kFsErrInvalid;
             }
+            std::memset(out, 0, kCatalogFolderRecordSize);
             storeBe16(out + 0, static_cast<std::uint16_t>(rec.recordType));
             storeBe16(out + 2, rec.flags);
             storeBe32(out + 4, rec.valence);
@@ -358,65 +380,87 @@ namespace fs
             storeBe32(out + 20, rec.attributeModDate);
             storeBe32(out + 24, rec.accessDate);
             storeBe32(out + 28, rec.backupDate);
-            outLen = 32;
+            writeBsdInfo(out + 32, rec.permissions);
+            std::memcpy(out + 48, rec.userInfo.data(), kFinderInfoSize);
+            std::memcpy(out + 64, rec.finderInfo.data(), kFinderInfoSize);
+            storeBe32(out + 80, rec.textEncoding);
+            storeBe32(out + 84, rec.reserved);
+            outLen = kCatalogFolderRecordSize;
             return kFsOk;
         }
 
         std::int32_t Catalog::decodeFileRecord(const std::uint8_t *data, std::uint16_t dataLen,
                                                CatalogFileRecord &out)
         {
-            if (data == nullptr || dataLen < 112)
+            if (data == nullptr || dataLen < kCatalogFileRecordSize)
             {
                 return kFsErrCorrupt;
             }
             out.recordType = static_cast<std::int16_t>(loadBe16(data + 0));
             out.flags = loadBe16(data + 2);
+            out.reserved1 = loadBe32(data + 4);
             out.fileId = loadBe32(data + 8);
             out.createDate = loadBe32(data + 12);
             out.contentModDate = loadBe32(data + 16);
             out.attributeModDate = loadBe32(data + 20);
             out.accessDate = loadBe32(data + 24);
             out.backupDate = loadBe32(data + 28);
-            readForkData(data + 32, out.dataFork);
+            readBsdInfo(data + 32, out.permissions);
+            std::memcpy(out.userInfo.data(), data + 48, kFinderInfoSize);
+            std::memcpy(out.finderInfo.data(), data + 64, kFinderInfoSize);
+            out.textEncoding = loadBe32(data + 80);
+            out.reserved2 = loadBe32(data + 84);
+            readForkData(data + 88, out.dataFork);
+            readForkData(data + 168, out.resourceFork);
             return kFsOk;
         }
 
         std::int32_t Catalog::encodeFileRecord(const CatalogFileRecord &rec, std::uint8_t *out,
                                                std::uint16_t outMax, std::uint16_t &outLen)
         {
-            if (out == nullptr || outMax < 112)
+            if (out == nullptr || outMax < kCatalogFileRecordSize)
             {
                 return kFsErrInvalid;
             }
+            std::memset(out, 0, kCatalogFileRecordSize);
             storeBe16(out + 0, static_cast<std::uint16_t>(rec.recordType));
             storeBe16(out + 2, rec.flags);
-            storeBe32(out + 4, 0);
+            storeBe32(out + 4, rec.reserved1);
             storeBe32(out + 8, rec.fileId);
             storeBe32(out + 12, rec.createDate);
             storeBe32(out + 16, rec.contentModDate);
             storeBe32(out + 20, rec.attributeModDate);
             storeBe32(out + 24, rec.accessDate);
             storeBe32(out + 28, rec.backupDate);
-            writeForkData(out + 32, rec.dataFork);
-            std::memset(out + 112, 0, outMax - 112);
-            outLen = 112;
+            writeBsdInfo(out + 32, rec.permissions);
+            std::memcpy(out + 48, rec.userInfo.data(), kFinderInfoSize);
+            std::memcpy(out + 64, rec.finderInfo.data(), kFinderInfoSize);
+            storeBe32(out + 80, rec.textEncoding);
+            storeBe32(out + 84, rec.reserved2);
+            writeForkData(out + 88, rec.dataFork);
+            writeForkData(out + 168, rec.resourceFork);
+            outLen = kCatalogFileRecordSize;
             return kFsOk;
         }
 
         std::int32_t Catalog::decodeThreadRecord(const std::uint8_t *data, std::uint16_t dataLen,
                                                  CatalogThreadRecord &out)
         {
-            if (data == nullptr || dataLen < 12)
+            if (data == nullptr || dataLen < kCatalogThreadMinSize)
             {
                 return kFsErrCorrupt;
             }
             out.recordType = static_cast<std::int16_t>(loadBe16(data + 0));
-            out.reserved = loadBe32(data + 2);
-            out.parentId = loadBe32(data + 6);
-            out.nameLen = loadBe16(data + 10);
-            for (std::uint16_t i = 0; i < out.nameLen && i < kMaxUtf16Name; ++i)
+            out.reserved = loadBe16(data + 2);
+            out.parentId = loadBe32(data + 4);
+            out.nameLen = loadBe16(data + 8);
+            if (out.nameLen > kMaxUtf16Name || kCatalogThreadMinSize + out.nameLen * 2 > dataLen)
             {
-                out.nameBe[i] = loadBe16(data + 12 + i * 2);
+                return kFsErrCorrupt;
+            }
+            for (std::uint16_t i = 0; i < out.nameLen; ++i)
+            {
+                out.nameBe[i] = loadBe16(data + 10 + i * 2);
             }
             return kFsOk;
         }
@@ -424,21 +468,151 @@ namespace fs
         std::int32_t Catalog::encodeThreadRecord(const CatalogThreadRecord &rec, std::uint8_t *out,
                                                  std::uint16_t outMax, std::uint16_t &outLen)
         {
-            const std::uint16_t need = static_cast<std::uint16_t>(12 + rec.nameLen * 2);
+            if (rec.nameLen > kMaxUtf16Name)
+            {
+                return kFsErrInvalid;
+            }
+            const std::uint16_t need =
+                static_cast<std::uint16_t>(kCatalogThreadMinSize + rec.nameLen * 2);
             if (out == nullptr || outMax < need)
             {
                 return kFsErrInvalid;
             }
+            std::memset(out, 0, need);
             storeBe16(out + 0, static_cast<std::uint16_t>(rec.recordType));
-            storeBe32(out + 2, rec.reserved);
-            storeBe32(out + 6, rec.parentId);
-            storeBe16(out + 10, rec.nameLen);
+            storeBe16(out + 2, rec.reserved);
+            storeBe32(out + 4, rec.parentId);
+            storeBe16(out + 8, rec.nameLen);
             for (std::uint16_t i = 0; i < rec.nameLen; ++i)
             {
-                storeBe16(out + 12 + i * 2, rec.nameBe[i]);
+                storeBe16(out + 10 + i * 2, rec.nameBe[i]);
             }
             outLen = need;
             return kFsOk;
+        }
+
+        std::int32_t Catalog::adjustValence(std::uint32_t folderCnid, std::int32_t delta)
+        {
+            // CNID 1 is the parent of the root folder, not a folder itself, so it has
+            // no record to update.
+            if (folderCnid == kCnRootParent || delta == 0)
+            {
+                return kFsOk;
+            }
+
+            CatalogThreadRecord tr{};
+            const std::int32_t lt = lookupThread(folderCnid, tr);
+            if (lt != kFsOk)
+            {
+                return lt;
+            }
+
+            CatalogLookupResult lr{};
+            const std::int32_t lk = lookupUtf16(tr.parentId, tr.nameBe.data(), tr.nameLen, lr);
+            if (lk != kFsOk)
+            {
+                return lk;
+            }
+
+            if (lr.recordType != kCatalogFolderRecord)
+            {
+                return kFsErrCorrupt;
+            }
+
+            CatalogFolderRecord fr{};
+            const std::int32_t dr = decodeFolderRecord(lr.recordBuf, lr.recordLen, fr);
+            if (dr != kFsOk)
+            {
+                return dr;
+            }
+
+            if (delta < 0 && fr.valence == 0)
+            {
+                return kFsErrCorrupt;
+            }
+            fr.valence = static_cast<std::uint32_t>(static_cast<std::int64_t>(fr.valence) + delta);
+            fr.contentModDate = hfsDateNow();
+
+            std::uint16_t keyLen = 0;
+            const std::int32_t ek =
+                encodeCatalogKey(tr.parentId, tr.nameBe.data(), tr.nameLen, m_keyScratch.data(),
+                                 static_cast<std::uint16_t>(m_keyScratch.size()), keyLen);
+            if (ek != kFsOk)
+            {
+                return ek;
+            }
+
+            std::uint16_t recLen = 0;
+            const std::int32_t er = encodeFolderRecord(
+                fr, m_recScratch.data(), static_cast<std::uint16_t>(m_recScratch.size()), recLen);
+            if (er != kFsOk)
+            {
+                return er;
+            }
+
+            CatalogCompareCtx ctx{m_caseSensitive};
+            return m_tree->replaceRecordData(m_keyScratch.data(), keyLen, m_recScratch.data(),
+                                             recLen, catalogKeyCompare, &ctx);
+        }
+
+        std::int32_t Catalog::insertEntry(std::uint32_t parentCnid, const std::uint16_t *nameBe,
+                                          std::uint16_t nameLen, const std::uint8_t *rec,
+                                          std::uint16_t recLen, std::uint32_t cnid,
+                                          std::int16_t threadType)
+        {
+            if (m_tree == nullptr || rec == nullptr)
+            {
+                return kFsErrInvalid;
+            }
+
+            std::uint16_t keyLen = 0;
+            const std::int32_t ek =
+                encodeCatalogKey(parentCnid, nameBe, nameLen, m_keyScratch.data(),
+                                 static_cast<std::uint16_t>(m_keyScratch.size()), keyLen);
+            if (ek != kFsOk)
+            {
+                return ek;
+            }
+
+            CatalogCompareCtx ctx{m_caseSensitive};
+            const std::int32_t ir =
+                m_tree->insert(m_keyScratch.data(), keyLen, rec, recLen, catalogKeyCompare, &ctx);
+            if (ir != kFsOk)
+            {
+                return ir;
+            }
+
+            CatalogThreadRecord tr{};
+            tr.recordType = threadType;
+            tr.parentId = parentCnid;
+            tr.nameLen = nameLen;
+            for (std::uint16_t i = 0; i < nameLen; ++i)
+            {
+                tr.nameBe[i] = nameBe[i];
+            }
+
+            std::uint16_t tLen = 0;
+            const std::int32_t et = encodeThreadRecord(
+                tr, m_recScratch.data(), static_cast<std::uint16_t>(m_recScratch.size()), tLen);
+            if (et != kFsOk)
+            {
+                return et;
+            }
+
+            // HFS+ thread key is (cnid, empty name) — never (cnid, entry name).
+            std::uint16_t threadKeyLen = 0;
+            encodeCatalogKey(cnid, nullptr, 0, m_keyScratch.data(),
+                             static_cast<std::uint16_t>(m_keyScratch.size()), threadKeyLen);
+
+            const std::int32_t it =
+                m_tree->insert(m_keyScratch.data(), threadKeyLen, m_recScratch.data(), tLen,
+                               catalogKeyCompare, &ctx);
+            if (it != kFsOk)
+            {
+                return it;
+            }
+
+            return adjustValence(parentCnid, 1);
         }
 
         std::int32_t Catalog::createFile(std::uint32_t parentCnid, const char *utf8Name,
@@ -457,46 +631,25 @@ namespace fs
                 return kFsErrExists;
             }
 
-            std::uint16_t keyLen = 0;
-            encodeCatalogKey(parentCnid, m_nameScratch.data(), n, m_keyScratch.data(),
-                             static_cast<std::uint16_t>(m_keyScratch.size()), keyLen);
-
             CatalogFileRecord fr{};
             fr.fileId = fileId;
             fr.createDate = hfsDateNow();
             fr.contentModDate = fr.createDate;
+            fr.attributeModDate = fr.createDate;
+            fr.accessDate = fr.createDate;
             fr.dataFork = dataFork;
 
+            std::array<std::uint8_t, kCatalogFileRecordSize> rec{};
             std::uint16_t recLen = 0;
-            encodeFileRecord(fr, m_recScratch.data(),
-                             static_cast<std::uint16_t>(m_recScratch.size()), recLen);
-
-            CatalogCompareCtx ctx{m_caseSensitive};
-            const std::int32_t ir = m_tree->insert(m_keyScratch.data(), keyLen, m_recScratch.data(),
-                                                   recLen, catalogKeyCompare, &ctx);
-            if (ir != kFsOk)
+            const std::int32_t er =
+                encodeFileRecord(fr, rec.data(), static_cast<std::uint16_t>(rec.size()), recLen);
+            if (er != kFsOk)
             {
-                return ir;
+                return er;
             }
 
-            CatalogThreadRecord tr{};
-            tr.parentId = parentCnid;
-            tr.nameLen = n;
-            for (std::uint16_t i = 0; i < n; ++i)
-            {
-                tr.nameBe[i] = m_nameScratch[i];
-            }
-            std::uint16_t tLen = 0;
-            encodeThreadRecord(tr, m_recScratch.data(),
-                               static_cast<std::uint16_t>(m_recScratch.size()), tLen);
-
-            // HFS+ thread key is (cnid, empty name) — never (cnid, file name).
-            std::uint16_t threadKeyLen = 0;
-            encodeCatalogKey(fileId, nullptr, 0, m_keyScratch.data(),
-                             static_cast<std::uint16_t>(m_keyScratch.size()), threadKeyLen);
-
-            return m_tree->insert(m_keyScratch.data(), threadKeyLen, m_recScratch.data(), tLen,
-                                  catalogKeyCompare, &ctx);
+            return insertEntry(parentCnid, m_nameScratch.data(), n, rec.data(), recLen, fileId,
+                               kCatalogFileThreadRecord);
         }
 
         std::int32_t Catalog::updateFileFork(std::uint32_t parentCnid, const char *utf8Name,
@@ -569,46 +722,25 @@ namespace fs
                 return kFsErrExists;
             }
 
-            std::uint16_t keyLen = 0;
-            encodeCatalogKey(parentCnid, m_nameScratch.data(), n, m_keyScratch.data(),
-                             static_cast<std::uint16_t>(m_keyScratch.size()), keyLen);
-
             CatalogFolderRecord fr{};
             fr.folderId = folderId;
             fr.valence = 0;
             fr.createDate = hfsDateNow();
             fr.contentModDate = fr.createDate;
+            fr.attributeModDate = fr.createDate;
+            fr.accessDate = fr.createDate;
 
+            std::array<std::uint8_t, kCatalogFolderRecordSize> rec{};
             std::uint16_t recLen = 0;
-            encodeFolderRecord(fr, m_recScratch.data(),
-                               static_cast<std::uint16_t>(m_recScratch.size()), recLen);
-
-            CatalogCompareCtx ctx{m_caseSensitive};
-            const std::int32_t ir = m_tree->insert(m_keyScratch.data(), keyLen, m_recScratch.data(),
-                                                   recLen, catalogKeyCompare, &ctx);
-            if (ir != kFsOk)
+            const std::int32_t er =
+                encodeFolderRecord(fr, rec.data(), static_cast<std::uint16_t>(rec.size()), recLen);
+            if (er != kFsOk)
             {
-                return ir;
+                return er;
             }
 
-            CatalogThreadRecord tr{};
-            tr.parentId = parentCnid;
-            tr.nameLen = n;
-            for (std::uint16_t i = 0; i < n; ++i)
-            {
-                tr.nameBe[i] = m_nameScratch[i];
-            }
-            std::uint16_t tLen = 0;
-            encodeThreadRecord(tr, m_recScratch.data(),
-                               static_cast<std::uint16_t>(m_recScratch.size()), tLen);
-
-            // HFS+ thread key is (cnid, empty name).
-            std::uint16_t threadKeyLen = 0;
-            encodeCatalogKey(folderId, nullptr, 0, m_keyScratch.data(),
-                             static_cast<std::uint16_t>(m_keyScratch.size()), threadKeyLen);
-
-            return m_tree->insert(m_keyScratch.data(), threadKeyLen, m_recScratch.data(), tLen,
-                                  catalogKeyCompare, &ctx);
+            return insertEntry(parentCnid, m_nameScratch.data(), n, rec.data(), recLen, folderId,
+                               kCatalogFolderThreadRecord);
         }
 
         std::int32_t Catalog::remove(std::uint32_t parentCnid, const char *utf8Name,
@@ -659,7 +791,7 @@ namespace fs
                 }
             }
 
-            return kFsOk;
+            return adjustValence(parentCnid, -1);
         }
 
         std::int32_t Catalog::rename(std::uint32_t parentCnid, const char *utf8Name,
@@ -672,31 +804,47 @@ namespace fs
                 return lk;
             }
 
-            if (lr.recordType == kCatalogFileRecord)
+            if (lr.recordType != kCatalogFileRecord && lr.recordType != kCatalogFolderRecord)
             {
-                CatalogFileRecord fr{};
-                decodeFileRecord(lr.recordBuf, lr.recordLen, fr);
-                const std::int32_t rm = remove(parentCnid, utf8Name);
-                if (rm != kFsOk)
-                {
-                    return rm;
-                }
-                return createFile(newParentCnid, newUtf8Name, fr.fileId, fr.dataFork);
+                return kFsErrInvalid;
             }
 
-            if (lr.recordType == kCatalogFolderRecord)
+            // Re-key the record verbatim so dates, Finder info, permissions and both
+            // forks survive the move.
+            std::array<std::uint8_t, kCatalogRecordMax> rec{};
+            const std::uint16_t recLen = lr.recordLen;
+            if (recLen > rec.size())
             {
-                CatalogFolderRecord fr{};
-                decodeFolderRecord(lr.recordBuf, lr.recordLen, fr);
-                const std::int32_t rm = remove(parentCnid, utf8Name);
-                if (rm != kFsOk)
-                {
-                    return rm;
-                }
-                return mkdir(newParentCnid, newUtf8Name, fr.folderId);
+                return kFsErrCorrupt;
+            }
+            std::memcpy(rec.data(), lr.recordBuf, recLen);
+            const std::uint32_t cnid = lr.cnid;
+            const std::int16_t threadType = (lr.recordType == kCatalogFileRecord)
+                                                ? kCatalogFileThreadRecord
+                                                : kCatalogFolderThreadRecord;
+
+            const std::uint16_t n =
+                UnicodeConverter::utf8ToUtf16Be(newUtf8Name, m_nameScratch.data(),
+                                                static_cast<std::uint16_t>(m_nameScratch.size()));
+            if (n == 0)
+            {
+                return kFsErrInvalid;
             }
 
-            return kFsErrInvalid;
+            std::array<std::uint16_t, kMaxUtf16Name> newName{};
+            for (std::uint16_t i = 0; i < n; ++i)
+            {
+                newName[i] = m_nameScratch[i];
+            }
+
+            const std::int32_t rm = remove(parentCnid, utf8Name);
+            if (rm != kFsOk)
+            {
+                return rm;
+            }
+
+            return insertEntry(newParentCnid, newName.data(), n, rec.data(), recLen, cnid,
+                               threadType);
         }
 
     }  // namespace hfsplus

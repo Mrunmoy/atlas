@@ -16,7 +16,11 @@ namespace fs
     {
         static constexpr std::uint32_t kBtNodeDescSize = 14;
         static constexpr std::uint32_t kBtHeaderRecSize = 106;
+        static constexpr std::uint32_t kBtUserDataRecSize = 128;
         static constexpr std::uint32_t kBtHeaderDataOffset = kBtNodeDescSize + kBtHeaderRecSize;
+        static constexpr std::uint32_t kBtMapRecOffset = kBtHeaderDataOffset + kBtUserDataRecSize;
+        // TN1150 header node always holds header record, user data record, map record.
+        static constexpr std::uint16_t kBtHeaderNodeRecords = 3;
 
         struct BtHeader
         {
@@ -26,11 +30,13 @@ namespace fs
             std::uint32_t firstLeaf = 0;
             std::uint32_t lastLeaf = 0;
             std::uint16_t nodeSize = kCatalogNodeSize;
-            std::uint16_t maxKeyLength = 520;
+            std::uint16_t maxKeyLength = kCatalogKeyMaxLength;
             std::uint32_t totalNodes = 0;
             std::uint32_t freeNodes = 0;
+            std::uint32_t clumpSize = kCatalogNodeSize;
+            std::uint8_t btreeType = kBtreeTypeHfs;
             std::uint8_t keyCompareType = 0xCF;
-            std::uint32_t attributes = 0;
+            std::uint32_t attributes = kBtBigKeysMask | kBtVariableIndexKeysMask;
         };
 
         class BTree
@@ -72,6 +78,14 @@ namespace fs
 
             std::uint32_t allocateNode();
 
+            // Bytes a record occupies on disk: [keyLen u16][key][pad to even][data][pad].
+            // TN1150 stores no data length; the data length is derived from the offset
+            // of the following record.
+            static std::uint16_t recordBytes(std::uint16_t keyLen, std::uint16_t dataLen);
+
+            // Number of nodes the header node's map record can describe.
+            static std::uint32_t mapRecordCapacity(std::uint16_t nodeSize);
+
         private:
             struct NodeDesc
             {
@@ -90,6 +104,7 @@ namespace fs
 
             std::uint16_t recordOffset(const std::uint8_t *buf, std::uint16_t index) const;
             void setRecordOffset(std::uint8_t *buf, std::uint16_t index, std::uint16_t off) const;
+            std::uint16_t recordDataOffset(const std::uint8_t *buf, std::uint16_t index) const;
 
             std::int32_t searchNode(const std::uint8_t *key, std::uint16_t keyLen, KeyCompare cmp,
                                     void *ctx, std::uint16_t &recordIndex, bool &found) const;

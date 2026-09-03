@@ -1,5 +1,6 @@
-#include "MockBlockDevice.h"
 #include "fs/hfsplus/HfsPlusVolume.h"
+#include "MockBlockDevice.h"
+#include "fs/hfsplus/Endian.h"
 
 #include <gtest/gtest.h>
 
@@ -32,6 +33,16 @@ namespace
             ASSERT_EQ(m_vol.mount(), fs::kFsOk);
         }
 
+        // Reads the primary volume header straight off the mock disk.
+        static void readRawVolumeHeader(fs::hfsplus::VolumeHeader &out)
+        {
+            std::array<std::uint8_t, fs::hfsplus::kVolumeHeaderSize> raw{};
+            std::memcpy(raw.data(),
+                        test::g_mockDisk.storage.data() + fs::hfsplus::kVolumeHeaderOffset,
+                        raw.size());
+            ASSERT_TRUE(fs::hfsplus::decodeVolumeHeader(raw.data(), out));
+        }
+
         fs::hfsplus::HfsPlusVolume m_vol;
     };
 }  // namespace
@@ -60,8 +71,7 @@ TEST_F(HfsPlusVolumeTest, MkdirOpenWriteCloseRead)
     formatAndMount();
     ASSERT_EQ(m_vol.mkdir("/data"), fs::kFsOk);
 
-    const std::int32_t h =
-        m_vol.open("/data/log.txt", fs::kFsCreate | fs::kFsWrite | fs::kFsRead);
+    const std::int32_t h = m_vol.open("/data/log.txt", fs::kFsCreate | fs::kFsWrite | fs::kFsRead);
     ASSERT_GE(h, 0);
 
     const char payload[] = "hfsplus-volume";
@@ -137,8 +147,7 @@ TEST_F(HfsPlusVolumeTest, RemoveFile)
 TEST_F(HfsPlusVolumeTest, SeekSetCurEnd)
 {
     formatAndMount();
-    const std::int32_t h =
-        m_vol.open("/seek.bin", fs::kFsCreate | fs::kFsRead | fs::kFsWrite);
+    const std::int32_t h = m_vol.open("/seek.bin", fs::kFsCreate | fs::kFsRead | fs::kFsWrite);
     ASSERT_GE(h, 0);
     const std::uint8_t data[] = {0, 1, 2, 3, 4, 5, 6, 7};
     ASSERT_EQ(m_vol.write(h, data, sizeof(data)), static_cast<std::int32_t>(sizeof(data)));
@@ -164,10 +173,28 @@ TEST_F(HfsPlusVolumeTest, VolumeTooSmallRejectsFormat)
     EXPECT_EQ(small.format(), fs::kFsErrInvalid);
 }
 
+TEST_F(HfsPlusVolumeTest, MediaWithinBitmapLimitIsNotClamped)
+{
+    // 35 MB used to be clamped to the old 8192-block (32 MiB) bitmap. The bitmap
+    // now covers 256 MiB, so the whole card must be addressed.
+    test::initMockDisk(70000);
+    ASSERT_EQ(m_vol.bind(&test::g_mockBlockDev), fs::kFsOk);
+    ASSERT_EQ(m_vol.format(), fs::kFsOk);
+    ASSERT_EQ(m_vol.mount(), fs::kFsOk);
+
+    const std::uint32_t expected =
+        static_cast<std::uint32_t>(70000ull * fs::kSectorSize / fs::hfsplus::kDefaultBlockSize);
+    EXPECT_EQ(m_vol.volumeHeader().totalBlocks, expected);
+    EXPECT_LE(m_vol.volumeHeader().totalBlocks, fs::hfsplus::kMaxBitmapBlocks);
+}
+
 TEST_F(HfsPlusVolumeTest, LargeVolumeClampsToBitmapLimit)
 {
-    // > kMaxBitmapBlocks allocation blocks (8192 * 8 sectors) reports huge media.
-    test::initMockDisk(70000);
+    // Media larger than the static bitmap can describe is formatted as a prefix.
+    static constexpr std::uint32_t kSectorsPerBlock =
+        fs::hfsplus::kDefaultBlockSize / fs::kSectorSize;
+    const std::uint32_t sectors = (fs::hfsplus::kMaxBitmapBlocks + 64) * kSectorsPerBlock;
+    test::initMockDisk(sectors);
     ASSERT_EQ(m_vol.bind(&test::g_mockBlockDev), fs::kFsOk);
     ASSERT_EQ(m_vol.format(), fs::kFsOk);
     ASSERT_EQ(m_vol.mount(), fs::kFsOk);
@@ -284,6 +311,177 @@ TEST_F(HfsPlusVolumeTest, CreateDeleteChurnSurvivesRemount)
     }
 }
 
+TEST_F(HfsPlusVolumeTest, FormatWritesMacMountableVolumeHeader)
+{
+    ASSERT_EQ(m_vol.format(), fs::kFsOk);
+
+    fs::hfsplus::VolumeHeader vh{};
+    readRawVolumeHeader(vh);
+
+    EXPECT_EQ(vh.signature, fs::hfsplus::kSigHfsPlus);
+    EXPECT_EQ(vh.version, fs::hfsplus::kVersionHfsPlus);
+    EXPECT_EQ(vh.lastMountedVersion, fs::hfsplus::kMountVersionHfsPlus);
+
+    // macOS refuses to write to a volume that is not flagged cleanly unmounted,
+    // and will not mount one that claims a journal ms-os did not write.
+    EXPECT_NE(vh.attributes & fs::hfsplus::kAttrUnmounted, 0u);
+    EXPECT_EQ(vh.attributes & fs::hfsplus::kAttrJournaled, 0u);
+    EXPECT_EQ(vh.journalInfoBlock, 0u);
+
+    // TN1150: folderCount excludes the root folder.
+    EXPECT_EQ(vh.folderCount, 0u);
+    EXPECT_EQ(vh.fileCount, 0u);
+    EXPECT_EQ(vh.nextCatalogId, fs::hfsplus::kCnFirstUser);
+    EXPECT_EQ(vh.blockSize, fs::hfsplus::kDefaultBlockSize);
+
+    // Metadata forks must be present and inside the volume.
+    EXPECT_GT(vh.allocationFile.totalBlocks, 0u);
+    EXPECT_GT(vh.catalogFile.totalBlocks, 0u);
+    EXPECT_GT(vh.extentsFile.totalBlocks, 0u);
+    EXPECT_LE(vh.catalogFile.extents[0].startBlock + vh.catalogFile.extents[0].blockCount,
+              vh.totalBlocks);
+}
+
+TEST_F(HfsPlusVolumeTest, AlternateVolumeHeaderMatchesPrimary)
+{
+    ASSERT_EQ(m_vol.format(), fs::kFsOk);
+
+    fs::hfsplus::VolumeHeader primary{};
+    readRawVolumeHeader(primary);
+
+    const std::uint64_t volBytes =
+        static_cast<std::uint64_t>(primary.totalBlocks) * primary.blockSize;
+    // TN1150 puts the alternate header 1024 bytes before the volume end, which is
+    // where macOS and fsck_hfs look for it.
+    const std::uint64_t altOffset = volBytes - fs::hfsplus::kAlternateVolumeHeaderOffset;
+    std::array<std::uint8_t, fs::hfsplus::kVolumeHeaderSize> raw{};
+    std::memcpy(raw.data(), test::g_mockDisk.storage.data() + altOffset, raw.size());
+
+    fs::hfsplus::VolumeHeader alt{};
+    ASSERT_TRUE(fs::hfsplus::decodeVolumeHeader(raw.data(), alt));
+    EXPECT_EQ(alt.signature, primary.signature);
+    EXPECT_EQ(alt.totalBlocks, primary.totalBlocks);
+    EXPECT_EQ(alt.catalogFile.extents[0].startBlock, primary.catalogFile.extents[0].startBlock);
+}
+
+TEST_F(HfsPlusVolumeTest, LastAllocationBlockIsReservedForAlternateHeader)
+{
+    formatAndMount();
+
+    fs::hfsplus::VolumeHeader vh{};
+    readRawVolumeHeader(vh);
+
+    // The alternate header lives in the final allocation block, so that block must
+    // never be handed out to a file. Everything else is either metadata or free.
+    const std::uint32_t metadata = 1 + vh.allocationFile.totalBlocks + vh.extentsFile.totalBlocks +
+                                   vh.catalogFile.totalBlocks + vh.startupFile.totalBlocks;
+    EXPECT_EQ(vh.freeBlocks, vh.totalBlocks - metadata - 1);
+}
+
+TEST_F(HfsPlusVolumeTest, FormatNamesRootCatalogRecord)
+{
+    formatAndMount();
+
+    char name[64] = {};
+    ASSERT_GT(m_vol.volumeName(name, sizeof(name)), 0);
+    EXPECT_STREQ(name, fs::hfsplus::kDefaultVolumeName);
+}
+
+TEST_F(HfsPlusVolumeTest, MountClearsUnmountedBitAndUnmountRestoresIt)
+{
+    ASSERT_EQ(m_vol.format(), fs::kFsOk);
+    ASSERT_EQ(m_vol.mount(), fs::kFsOk);
+
+    fs::hfsplus::VolumeHeader mounted{};
+    readRawVolumeHeader(mounted);
+    EXPECT_EQ(mounted.attributes & fs::hfsplus::kAttrUnmounted, 0u)
+        << "a mounted volume must look dirty to the next mounter";
+
+    ASSERT_EQ(m_vol.unmount(), fs::kFsOk);
+    fs::hfsplus::VolumeHeader unmounted{};
+    readRawVolumeHeader(unmounted);
+    EXPECT_NE(unmounted.attributes & fs::hfsplus::kAttrUnmounted, 0u);
+}
+
+TEST_F(HfsPlusVolumeTest, JournaledVolumeWithDirtyAppleJournalMountsReadOnly)
+{
+    ASSERT_EQ(m_vol.format(), fs::kFsOk);
+
+    // Turn the formatted volume into something that looks Mac-journaled: set the
+    // journaled attribute, point journalInfoBlock at a JournalInfoBlock, and give
+    // the Apple journal header start != end so it has unreplayed transactions.
+    fs::hfsplus::VolumeHeader vh{};
+    readRawVolumeHeader(vh);
+    const std::uint32_t jibAbn = vh.startupFile.extents[0].startBlock;
+    ASSERT_GT(jibAbn, 0u);
+    const std::uint32_t journalAbn = jibAbn + 1;
+
+    std::uint8_t *jib = test::g_mockDisk.storage.data() +
+                        static_cast<std::size_t>(jibAbn) * fs::hfsplus::kDefaultBlockSize;
+    std::memset(jib, 0, fs::hfsplus::kDefaultBlockSize);
+    fs::hfsplus::storeBe32(jib + fs::hfsplus::kJibFlagsOffset, fs::hfsplus::kJiJournalInFsMask);
+    fs::hfsplus::storeBe64(jib + fs::hfsplus::kJibOffsetOffset,
+                           static_cast<std::uint64_t>(journalAbn) * fs::hfsplus::kDefaultBlockSize);
+    fs::hfsplus::storeBe64(jib + fs::hfsplus::kJibSizeOffset, fs::hfsplus::kDefaultBlockSize);
+
+    std::uint8_t *jhdr = test::g_mockDisk.storage.data() +
+                         static_cast<std::size_t>(journalAbn) * fs::hfsplus::kDefaultBlockSize;
+    std::memset(jhdr, 0, fs::hfsplus::kDefaultBlockSize);
+    fs::hfsplus::storeBe32(jhdr, fs::hfsplus::kAppleJournalMagic);
+    fs::hfsplus::storeBe64(jhdr + fs::hfsplus::kAppleJnlStartOffset, 0x1000);
+    fs::hfsplus::storeBe64(jhdr + fs::hfsplus::kAppleJnlEndOffset, 0x2000);
+
+    vh.attributes |= fs::hfsplus::kAttrJournaled;
+    vh.journalInfoBlock = jibAbn;
+    std::array<std::uint8_t, fs::hfsplus::kVolumeHeaderSize> raw{};
+    fs::hfsplus::encodeVolumeHeader(raw.data(), vh);
+    std::memcpy(test::g_mockDisk.storage.data() + fs::hfsplus::kVolumeHeaderOffset, raw.data(),
+                raw.size());
+
+    ASSERT_EQ(m_vol.mount(), fs::kFsOk);
+    EXPECT_TRUE(m_vol.isReadOnly());
+    EXPECT_EQ(m_vol.mkdir("/nope"), fs::kFsErrReadOnly);
+
+    fs::FileStat st{};
+    EXPECT_EQ(m_vol.stat("/", st), fs::kFsOk) << "reads must still work";
+}
+
+TEST_F(HfsPlusVolumeTest, JournaledVolumeWithCleanAppleJournalMountsWritable)
+{
+    ASSERT_EQ(m_vol.format(), fs::kFsOk);
+
+    fs::hfsplus::VolumeHeader vh{};
+    readRawVolumeHeader(vh);
+    const std::uint32_t jibAbn = vh.startupFile.extents[0].startBlock;
+    const std::uint32_t journalAbn = jibAbn + 1;
+
+    std::uint8_t *jib = test::g_mockDisk.storage.data() +
+                        static_cast<std::size_t>(jibAbn) * fs::hfsplus::kDefaultBlockSize;
+    std::memset(jib, 0, fs::hfsplus::kDefaultBlockSize);
+    fs::hfsplus::storeBe32(jib + fs::hfsplus::kJibFlagsOffset, fs::hfsplus::kJiJournalInFsMask);
+    fs::hfsplus::storeBe64(jib + fs::hfsplus::kJibOffsetOffset,
+                           static_cast<std::uint64_t>(journalAbn) * fs::hfsplus::kDefaultBlockSize);
+    fs::hfsplus::storeBe64(jib + fs::hfsplus::kJibSizeOffset, fs::hfsplus::kDefaultBlockSize);
+
+    std::uint8_t *jhdr = test::g_mockDisk.storage.data() +
+                         static_cast<std::size_t>(journalAbn) * fs::hfsplus::kDefaultBlockSize;
+    std::memset(jhdr, 0, fs::hfsplus::kDefaultBlockSize);
+    fs::hfsplus::storeBe32(jhdr, fs::hfsplus::kAppleJournalMagic);
+    fs::hfsplus::storeBe64(jhdr + fs::hfsplus::kAppleJnlStartOffset, 0x1000);
+    fs::hfsplus::storeBe64(jhdr + fs::hfsplus::kAppleJnlEndOffset, 0x1000);
+
+    vh.attributes |= fs::hfsplus::kAttrJournaled;
+    vh.journalInfoBlock = jibAbn;
+    std::array<std::uint8_t, fs::hfsplus::kVolumeHeaderSize> raw{};
+    fs::hfsplus::encodeVolumeHeader(raw.data(), vh);
+    std::memcpy(test::g_mockDisk.storage.data() + fs::hfsplus::kVolumeHeaderOffset, raw.data(),
+                raw.size());
+
+    ASSERT_EQ(m_vol.mount(), fs::kFsOk);
+    EXPECT_FALSE(m_vol.isReadOnly());
+    EXPECT_EQ(m_vol.mkdir("/ok"), fs::kFsOk);
+}
+
 TEST_F(HfsPlusVolumeTest, LargeFileChunkedWritePastEightExtents)
 {
     // Regression: 4 KiB writes used to consume one extent each and fail at 32 KiB.
@@ -318,4 +516,3 @@ TEST_F(HfsPlusVolumeTest, LargeFileChunkedWritePastEightExtents)
     }
     ASSERT_EQ(m_vol.close(r), fs::kFsOk);
 }
-

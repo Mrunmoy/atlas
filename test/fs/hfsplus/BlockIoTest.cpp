@@ -1,5 +1,5 @@
-#include "MockBlockDevice.h"
 #include "fs/hfsplus/BlockIo.h"
+#include "MockBlockDevice.h"
 #include "fs/hfsplus/OnDisk.h"
 
 #include <gtest/gtest.h>
@@ -82,8 +82,7 @@ TEST_F(BlockIoTest, PartialSectorWritePreservesAdjacentBytes)
               fs::kFsOk);
 
     std::array<std::uint8_t, 16> span{};
-    ASSERT_EQ(m_io.readBytes(504, span.data(), static_cast<std::uint32_t>(span.size())),
-              fs::kFsOk);
+    ASSERT_EQ(m_io.readBytes(504, span.data(), static_cast<std::uint32_t>(span.size())), fs::kFsOk);
     EXPECT_EQ(span[0], 0x11);
     EXPECT_EQ(span[1], 0x11);
     EXPECT_EQ(span[2], 0x11);

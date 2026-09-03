@@ -1,9 +1,12 @@
+#include "fs/hfsplus/Catalog.h"
 #include "MockBlockDevice.h"
+#include "fs/hfsplus/Endian.h"
 #include "fs/hfsplus/HfsPlusVolume.h"
 
 #include <gtest/gtest.h>
 
 #include <array>
+#include <cstdio>
 #include <cstring>
 
 namespace
@@ -25,6 +28,55 @@ namespace
             {
                 (void)m_vol.unmount();
             }
+        }
+
+        // Reads a folder's valence straight out of the on-disk catalog, using
+        // TN1150 record framing rather than the volume's own accessors.
+        std::int64_t folderValenceOnDisk(std::uint32_t cnid)
+        {
+            fs::hfsplus::VolumeHeader vh{};
+            if (!fs::hfsplus::decodeVolumeHeader(
+                    test::g_mockDisk.storage.data() + fs::hfsplus::kVolumeHeaderOffset, vh))
+            {
+                return -1;
+            }
+
+            const std::uint8_t *cat =
+                test::g_mockDisk.storage.data() +
+                static_cast<std::size_t>(vh.catalogFile.extents[0].startBlock) * vh.blockSize;
+            const std::uint16_t nodeSize = fs::hfsplus::loadBe16(cat + 14 + 18);
+            std::uint32_t node = fs::hfsplus::loadBe32(cat + 14 + 10);
+
+            while (node != 0)
+            {
+                const std::uint8_t *n = cat + static_cast<std::size_t>(node) * nodeSize;
+                const std::uint16_t count = fs::hfsplus::loadBe16(n + 10);
+                for (std::uint16_t i = 0; i < count; ++i)
+                {
+                    const std::uint16_t off = fs::hfsplus::loadBe16(n + nodeSize - 2 * (i + 1));
+                    const std::uint16_t next = fs::hfsplus::loadBe16(n + nodeSize - 2 * (i + 2));
+                    std::uint16_t dataOff =
+                        static_cast<std::uint16_t>(off + 2 + fs::hfsplus::loadBe16(n + off));
+                    if ((dataOff & 1u) != 0)
+                    {
+                        ++dataOff;
+                    }
+
+                    fs::hfsplus::CatalogFolderRecord fr{};
+                    if (fs::hfsplus::Catalog::decodeFolderRecord(
+                            n + dataOff, static_cast<std::uint16_t>(next - dataOff), fr) !=
+                        fs::kFsOk)
+                    {
+                        continue;
+                    }
+                    if (fr.folderId == cnid)
+                    {
+                        return static_cast<std::int64_t>(fr.valence);
+                    }
+                }
+                node = fs::hfsplus::loadBe32(n + 0);
+            }
+            return -1;
         }
 
         fs::hfsplus::HfsPlusVolume m_vol;
@@ -89,4 +141,284 @@ TEST_F(CatalogTest, OpenCreateRequiresAbsolutePath)
 {
     EXPECT_EQ(m_vol.open("relative.txt", fs::kFsCreate | fs::kFsWrite), fs::kFsErrInvalid);
     EXPECT_EQ(m_vol.mkdir("relative"), fs::kFsErrInvalid);
+}
+
+TEST_F(CatalogTest, RenameAcrossFoldersKeepsForkContents)
+{
+    // rename() re-keys the catalog record verbatim, so the data fork extents (and
+    // therefore the file contents) survive a move to a different parent.
+    ASSERT_EQ(m_vol.mkdir("/src"), fs::kFsOk);
+    ASSERT_EQ(m_vol.mkdir("/dst"), fs::kFsOk);
+
+    const std::int32_t h = m_vol.open("/src/data.bin", fs::kFsCreate | fs::kFsWrite);
+    ASSERT_GE(h, 0);
+    const std::uint8_t payload[] = {1, 2, 3, 4, 5};
+    ASSERT_EQ(m_vol.write(h, payload, sizeof(payload)), static_cast<std::int32_t>(sizeof(payload)));
+    ASSERT_EQ(m_vol.close(h), fs::kFsOk);
+
+    ASSERT_EQ(m_vol.rename("/src/data.bin", "/dst/moved.bin"), fs::kFsOk);
+
+    fs::FileStat gone{};
+    EXPECT_EQ(m_vol.stat("/src/data.bin", gone), fs::kFsErrNotFound);
+
+    fs::FileStat moved{};
+    ASSERT_EQ(m_vol.stat("/dst/moved.bin", moved), fs::kFsOk);
+    EXPECT_EQ(moved.size, sizeof(payload));
+
+    const std::int32_t r = m_vol.open("/dst/moved.bin", fs::kFsRead);
+    ASSERT_GE(r, 0);
+    std::uint8_t out[sizeof(payload)] = {};
+    EXPECT_EQ(m_vol.read(r, out, sizeof(out)), static_cast<std::int32_t>(sizeof(out)));
+    EXPECT_EQ(std::memcmp(out, payload, sizeof(payload)), 0);
+    EXPECT_EQ(m_vol.close(r), fs::kFsOk);
+}
+
+TEST_F(CatalogTest, FolderValenceTracksImmediateChildren)
+{
+    // fsck_hfs treats a stale valence as a repairable error, so every create,
+    // delete and move has to keep it in step.
+    EXPECT_EQ(folderValenceOnDisk(fs::hfsplus::kCnRootFolder), 0);
+
+    ASSERT_EQ(m_vol.mkdir("/docs"), fs::kFsOk);
+    EXPECT_EQ(folderValenceOnDisk(fs::hfsplus::kCnRootFolder), 1);
+    EXPECT_EQ(folderValenceOnDisk(16), 0);
+
+    for (int i = 0; i < 3; ++i)
+    {
+        char path[32] = {};
+        std::snprintf(path, sizeof(path), "/docs/f%d.bin", i);
+        const std::int32_t h = m_vol.open(path, fs::kFsCreate | fs::kFsWrite);
+        ASSERT_GE(h, 0);
+        ASSERT_EQ(m_vol.close(h), fs::kFsOk);
+    }
+    EXPECT_EQ(folderValenceOnDisk(16), 3);
+    EXPECT_EQ(folderValenceOnDisk(fs::hfsplus::kCnRootFolder), 1);
+
+    // Nested folders count once in their parent, not in the grandparent.
+    ASSERT_EQ(m_vol.mkdir("/docs/sub"), fs::kFsOk);
+    EXPECT_EQ(folderValenceOnDisk(16), 4);
+    EXPECT_EQ(folderValenceOnDisk(fs::hfsplus::kCnRootFolder), 1);
+
+    ASSERT_EQ(m_vol.remove("/docs/f1.bin"), fs::kFsOk);
+    EXPECT_EQ(folderValenceOnDisk(16), 3);
+
+    // A move must decrement the old parent and increment the new one.
+    ASSERT_EQ(m_vol.rename("/docs/f0.bin", "/moved.bin"), fs::kFsOk);
+    EXPECT_EQ(folderValenceOnDisk(16), 2);
+    EXPECT_EQ(folderValenceOnDisk(fs::hfsplus::kCnRootFolder), 2);
+
+    // Renaming in place leaves the count alone.
+    ASSERT_EQ(m_vol.rename("/moved.bin", "/still-here.bin"), fs::kFsOk);
+    EXPECT_EQ(folderValenceOnDisk(fs::hfsplus::kCnRootFolder), 2);
+
+    ASSERT_EQ(m_vol.remove("/docs/sub"), fs::kFsOk);
+    EXPECT_EQ(folderValenceOnDisk(16), 1);
+}
+
+TEST_F(CatalogTest, ValenceSurvivesRemount)
+{
+    ASSERT_EQ(m_vol.mkdir("/keep"), fs::kFsOk);
+    const std::int32_t h = m_vol.open("/keep/a.bin", fs::kFsCreate | fs::kFsWrite);
+    ASSERT_GE(h, 0);
+    ASSERT_EQ(m_vol.close(h), fs::kFsOk);
+
+    ASSERT_EQ(m_vol.unmount(), fs::kFsOk);
+    ASSERT_EQ(m_vol.mount(), fs::kFsOk);
+
+    EXPECT_EQ(folderValenceOnDisk(fs::hfsplus::kCnRootFolder), 1);
+    EXPECT_EQ(folderValenceOnDisk(16), 1);
+}
+
+TEST(HfsPlusCatalogRecords, FolderRecordIsEightyEightBytesAtTn1150Offsets)
+{
+    fs::hfsplus::CatalogFolderRecord in{};
+    in.valence = 7;
+    in.folderId = 0x11223344;
+    in.createDate = 0xC0000001;
+    in.contentModDate = 0xC0000002;
+    in.attributeModDate = 0xC0000003;
+    in.accessDate = 0xC0000004;
+    in.backupDate = 0xC0000005;
+    in.permissions.ownerId = 501;
+    in.permissions.groupId = 20;
+    in.permissions.fileMode = 0x41ED;  // drwxr-xr-x
+    in.userInfo[0] = 0xAB;
+    in.finderInfo[15] = 0xCD;
+    in.textEncoding = 0;
+
+    std::array<std::uint8_t, 128> raw{};
+    std::uint16_t len = 0;
+    ASSERT_EQ(fs::hfsplus::Catalog::encodeFolderRecord(in, raw.data(),
+                                                       static_cast<std::uint16_t>(raw.size()), len),
+              fs::kFsOk);
+    EXPECT_EQ(len, fs::hfsplus::kCatalogFolderRecordSize);
+
+    EXPECT_EQ(static_cast<std::int16_t>(fs::hfsplus::loadBe16(raw.data() + 0)),
+              fs::hfsplus::kCatalogFolderRecord);
+    EXPECT_EQ(fs::hfsplus::loadBe16(raw.data() + 2), fs::hfsplus::kCatalogThreadExistsMask);
+    EXPECT_EQ(fs::hfsplus::loadBe32(raw.data() + 4), 7u);
+    EXPECT_EQ(fs::hfsplus::loadBe32(raw.data() + 8), 0x11223344u);
+    EXPECT_EQ(fs::hfsplus::loadBe32(raw.data() + 12), 0xC0000001u);
+    EXPECT_EQ(fs::hfsplus::loadBe32(raw.data() + 28), 0xC0000005u);
+    EXPECT_EQ(fs::hfsplus::loadBe32(raw.data() + 32), 501u);     // BSDInfo.ownerID
+    EXPECT_EQ(fs::hfsplus::loadBe16(raw.data() + 42), 0x41EDu);  // BSDInfo.fileMode
+    EXPECT_EQ(raw[48], 0xAB);                                    // userInfo
+    EXPECT_EQ(raw[79], 0xCD);                                    // finderInfo last byte
+    EXPECT_EQ(fs::hfsplus::loadBe32(raw.data() + 80), 0u);       // textEncoding
+
+    fs::hfsplus::CatalogFolderRecord out{};
+    ASSERT_EQ(fs::hfsplus::Catalog::decodeFolderRecord(raw.data(), len, out), fs::kFsOk);
+    EXPECT_EQ(out.recordType, in.recordType);
+    EXPECT_EQ(out.valence, in.valence);
+    EXPECT_EQ(out.folderId, in.folderId);
+    EXPECT_EQ(out.backupDate, in.backupDate);
+    EXPECT_EQ(out.permissions.ownerId, in.permissions.ownerId);
+    EXPECT_EQ(out.permissions.fileMode, in.permissions.fileMode);
+    EXPECT_EQ(out.userInfo, in.userInfo);
+    EXPECT_EQ(out.finderInfo, in.finderInfo);
+}
+
+TEST(HfsPlusCatalogRecords, FolderRecordDecodeRejectsShortData)
+{
+    std::array<std::uint8_t, fs::hfsplus::kCatalogFolderRecordSize> raw{};
+    fs::hfsplus::CatalogFolderRecord out{};
+    EXPECT_EQ(fs::hfsplus::Catalog::decodeFolderRecord(
+                  raw.data(), fs::hfsplus::kCatalogFolderRecordSize - 1, out),
+              fs::kFsErrCorrupt);
+}
+
+TEST(HfsPlusCatalogRecords, FileRecordIsTwoHundredFortyEightBytesWithBothForks)
+{
+    fs::hfsplus::CatalogFileRecord in{};
+    in.fileId = 0x00001234;
+    in.createDate = 0xC0000010;
+    in.backupDate = 0xC0000014;
+    in.permissions.fileMode = 0x81A4;  // -rw-r--r--
+    in.textEncoding = 0;
+    in.dataFork.logicalSize = 0x2000;
+    in.dataFork.totalBlocks = 2;
+    in.dataFork.clumpSize = fs::hfsplus::kDefaultBlockSize;
+    in.dataFork.extents[0].startBlock = 200;
+    in.dataFork.extents[0].blockCount = 2;
+    in.resourceFork.logicalSize = 0x1000;
+    in.resourceFork.totalBlocks = 1;
+    in.resourceFork.extents[0].startBlock = 300;
+    in.resourceFork.extents[0].blockCount = 1;
+
+    std::array<std::uint8_t, 256> raw{};
+    std::uint16_t len = 0;
+    ASSERT_EQ(fs::hfsplus::Catalog::encodeFileRecord(in, raw.data(),
+                                                     static_cast<std::uint16_t>(raw.size()), len),
+              fs::kFsOk);
+    EXPECT_EQ(len, fs::hfsplus::kCatalogFileRecordSize);
+
+    EXPECT_EQ(static_cast<std::int16_t>(fs::hfsplus::loadBe16(raw.data() + 0)),
+              fs::hfsplus::kCatalogFileRecord);
+    EXPECT_EQ(fs::hfsplus::loadBe32(raw.data() + 8), 0x1234u);
+    EXPECT_EQ(fs::hfsplus::loadBe16(raw.data() + 42), 0x81A4u);
+    // dataFork at 88, resourceFork at 168.
+    EXPECT_EQ(fs::hfsplus::loadBe64(raw.data() + 88), 0x2000u);
+    EXPECT_EQ(fs::hfsplus::loadBe32(raw.data() + 88 + 16), 200u);
+    EXPECT_EQ(fs::hfsplus::loadBe64(raw.data() + 168), 0x1000u);
+    EXPECT_EQ(fs::hfsplus::loadBe32(raw.data() + 168 + 16), 300u);
+
+    fs::hfsplus::CatalogFileRecord out{};
+    ASSERT_EQ(fs::hfsplus::Catalog::decodeFileRecord(raw.data(), len, out), fs::kFsOk);
+    EXPECT_EQ(out.fileId, in.fileId);
+    EXPECT_EQ(out.dataFork.logicalSize, in.dataFork.logicalSize);
+    EXPECT_EQ(out.dataFork.extents[0].startBlock, 200u);
+    EXPECT_EQ(out.resourceFork.extents[0].startBlock, 300u);
+    EXPECT_EQ(out.permissions.fileMode, in.permissions.fileMode);
+}
+
+TEST(HfsPlusCatalogRecords, ThreadRecordPutsParentIdAtOffsetFour)
+{
+    fs::hfsplus::CatalogThreadRecord in{};
+    in.recordType = fs::hfsplus::kCatalogFileThreadRecord;
+    in.parentId = 0x0A0B0C0D;
+    in.nameLen = 3;
+    in.nameBe[0] = 'a';
+    in.nameBe[1] = 'b';
+    in.nameBe[2] = 'c';
+
+    std::array<std::uint8_t, fs::hfsplus::kCatalogRecordMax> raw{};
+    std::uint16_t len = 0;
+    ASSERT_EQ(fs::hfsplus::Catalog::encodeThreadRecord(in, raw.data(),
+                                                       static_cast<std::uint16_t>(raw.size()), len),
+              fs::kFsOk);
+    EXPECT_EQ(len, fs::hfsplus::kCatalogThreadMinSize + 3 * 2);
+
+    EXPECT_EQ(static_cast<std::int16_t>(fs::hfsplus::loadBe16(raw.data() + 0)),
+              fs::hfsplus::kCatalogFileThreadRecord);
+    EXPECT_EQ(fs::hfsplus::loadBe16(raw.data() + 2), 0u);  // reserved is u16, not u32
+    EXPECT_EQ(fs::hfsplus::loadBe32(raw.data() + 4), 0x0A0B0C0Du);
+    EXPECT_EQ(fs::hfsplus::loadBe16(raw.data() + 8), 3u);
+    EXPECT_EQ(fs::hfsplus::loadBe16(raw.data() + 10), static_cast<std::uint16_t>('a'));
+    EXPECT_EQ(fs::hfsplus::loadBe16(raw.data() + 14), static_cast<std::uint16_t>('c'));
+
+    fs::hfsplus::CatalogThreadRecord out{};
+    ASSERT_EQ(fs::hfsplus::Catalog::decodeThreadRecord(raw.data(), len, out), fs::kFsOk);
+    EXPECT_EQ(out.recordType, in.recordType);
+    EXPECT_EQ(out.parentId, in.parentId);
+    EXPECT_EQ(out.nameLen, 3u);
+    EXPECT_EQ(out.nameBe[2], static_cast<std::uint16_t>('c'));
+}
+
+TEST(HfsPlusCatalogRecords, MaximumLengthThreadRecordFits)
+{
+    fs::hfsplus::CatalogThreadRecord in{};
+    in.parentId = 2;
+    in.nameLen = fs::hfsplus::kMaxUtf16Name;
+    for (std::uint16_t i = 0; i < in.nameLen; ++i)
+    {
+        in.nameBe[i] = static_cast<std::uint16_t>('A' + (i % 26));
+    }
+
+    std::array<std::uint8_t, fs::hfsplus::kCatalogRecordMax> raw{};
+    std::uint16_t len = 0;
+    ASSERT_EQ(fs::hfsplus::Catalog::encodeThreadRecord(in, raw.data(),
+                                                       static_cast<std::uint16_t>(raw.size()), len),
+              fs::kFsOk);
+    EXPECT_EQ(len, fs::hfsplus::kCatalogRecordMax);
+
+    fs::hfsplus::CatalogThreadRecord out{};
+    ASSERT_EQ(fs::hfsplus::Catalog::decodeThreadRecord(raw.data(), len, out), fs::kFsOk);
+    EXPECT_EQ(out.nameLen, fs::hfsplus::kMaxUtf16Name);
+}
+
+TEST(HfsPlusCatalogRecords, ThreadRecordDecodeRejectsTruncatedName)
+{
+    std::array<std::uint8_t, fs::hfsplus::kCatalogRecordMax> raw{};
+    fs::hfsplus::storeBe16(raw.data() + 0,
+                           static_cast<std::uint16_t>(fs::hfsplus::kCatalogFolderThreadRecord));
+    fs::hfsplus::storeBe32(raw.data() + 4, 2);
+    fs::hfsplus::storeBe16(raw.data() + 8, 8);  // claims 8 code units
+
+    fs::hfsplus::CatalogThreadRecord out{};
+    EXPECT_EQ(fs::hfsplus::Catalog::decodeThreadRecord(raw.data(), 12, out), fs::kFsErrCorrupt);
+}
+
+TEST(HfsPlusCatalogRecords, CatalogKeyIsParentIdThenUniStr255)
+{
+    const std::array<std::uint16_t, 2> name = {'h', 'i'};
+    std::array<std::uint8_t, fs::hfsplus::kCatalogKeyMaxLength> key{};
+    std::uint16_t len = 0;
+    ASSERT_EQ(fs::hfsplus::Catalog::encodeCatalogKey(fs::hfsplus::kCnRootFolder, name.data(), 2,
+                                                     key.data(),
+                                                     static_cast<std::uint16_t>(key.size()), len),
+              fs::kFsOk);
+
+    // keyLength excludes the length field itself: 4 + 2 + 2*2.
+    EXPECT_EQ(len, 10u);
+    EXPECT_EQ(fs::hfsplus::loadBe32(key.data() + 0), fs::hfsplus::kCnRootFolder);
+    EXPECT_EQ(fs::hfsplus::loadBe16(key.data() + 4), 2u);
+    EXPECT_EQ(fs::hfsplus::loadBe16(key.data() + 6), static_cast<std::uint16_t>('h'));
+
+    // A 255-character name is exactly the TN1150 maximum key length.
+    std::array<std::uint16_t, fs::hfsplus::kMaxUtf16Name> longName{};
+    ASSERT_EQ(fs::hfsplus::Catalog::encodeCatalogKey(2, longName.data(), fs::hfsplus::kMaxUtf16Name,
+                                                     key.data(),
+                                                     static_cast<std::uint16_t>(key.size()), len),
+              fs::kFsOk);
+    EXPECT_EQ(len, fs::hfsplus::kCatalogKeyMaxLength);
 }

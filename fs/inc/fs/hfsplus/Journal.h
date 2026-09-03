@@ -18,6 +18,14 @@ namespace fs
         static constexpr std::uint32_t kJournalInfoDirty = 1u << 0;
         static constexpr std::uint32_t kMaxJournalEntries = 31;
 
+        // ms-os journal info block: magic, flags, then the journal area geometry.
+        // The magic distinguishes an ms-os journal from an unrelated startup file
+        // on a foreign volume, so replay never acts on someone else's bytes.
+        static constexpr std::uint32_t kJournalInfoMagicOffset = 0;
+        static constexpr std::uint32_t kJournalInfoFlagsOffset = 4;
+        static constexpr std::uint32_t kJournalInfoStartOffset = 8;
+        static constexpr std::uint32_t kJournalInfoSizeOffset = 16;
+
         class Journal
         {
         public:
@@ -46,6 +54,18 @@ namespace fs
                 return m_inTransaction;
             }
 
+            // False for volumes without an ms-os journal area (for example a
+            // Mac-formatted volume). Transactions then degrade to no-ops.
+            bool enabled() const
+            {
+                return m_enabled;
+            }
+
+            // Reports whether a foreign (Apple) journal described by infoBlockAbn has
+            // unreplayed transactions. Never modifies the volume.
+            static std::int32_t probeAppleJournal(BlockIo &io, std::uint32_t infoBlockAbn,
+                                                  std::uint8_t *scratch, bool &clean);
+
         private:
             std::int32_t readInfoBlock();
             std::int32_t writeInfoBlock(bool dirty);
@@ -56,6 +76,7 @@ namespace fs
             std::uint32_t m_journalStartAbn = 0;
             std::uint32_t m_journalBlockCount = 0;
             std::uint8_t *m_staging = nullptr;
+            bool m_enabled = false;
             bool m_dirty = false;
             bool m_inTransaction = false;
             bool m_injectFail = false;

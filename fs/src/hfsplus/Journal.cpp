@@ -16,10 +16,76 @@ namespace fs
             m_staging = staging;
             m_journalStartAbn = journalStartAbn;
             m_journalBlockCount = journalBlockCount;
+            // ABN 0 holds the volume header, so it can never be a journal info block.
+            m_enabled = io != nullptr && staging != nullptr && infoBlockAbn != 0 &&
+                        journalStartAbn != 0 && journalBlockCount >= 2;
             m_dirty = false;
             m_inTransaction = false;
             m_entryCount = 0;
             m_sequence = 0;
+        }
+
+        std::int32_t Journal::probeAppleJournal(BlockIo &io, std::uint32_t infoBlockAbn,
+                                                std::uint8_t *scratch, bool &clean)
+        {
+            clean = false;
+            if (scratch == nullptr || infoBlockAbn == 0)
+            {
+                return kFsErrInvalid;
+            }
+
+            const std::int32_t ri = io.readBlock(infoBlockAbn, scratch, io.blockSize());
+            if (ri != kFsOk)
+            {
+                return ri;
+            }
+
+            const std::uint32_t flags = loadBe32(scratch + kJibFlagsOffset);
+            if ((flags & kJiJournalInFsMask) == 0)
+            {
+                // External journal device; ms-os cannot see it.
+                return kFsOk;
+            }
+
+            if ((flags & kJiJournalNeedInitMask) != 0)
+            {
+                // Apple asked for re-init, so the journal contents are meaningless.
+                clean = true;
+                return kFsOk;
+            }
+
+            const std::uint64_t offset = loadBe64(scratch + kJibOffsetOffset);
+            const std::uint64_t size = loadBe64(scratch + kJibSizeOffset);
+            if (size < kSectorSize)
+            {
+                return kFsErrCorrupt;
+            }
+
+            const std::int32_t rh = io.readBytes(offset, scratch, kSectorSize);
+            if (rh != kFsOk)
+            {
+                return rh;
+            }
+
+            // journal_header is written in the byte order of the machine that created
+            // it, so accept either. start == end means there is nothing to replay.
+            const std::uint32_t beMagic = loadBe32(scratch);
+            const std::uint32_t leMagic = loadLe32(scratch);
+            if (beMagic == kAppleJournalMagic)
+            {
+                clean = loadBe64(scratch + kAppleJnlStartOffset) ==
+                        loadBe64(scratch + kAppleJnlEndOffset);
+                return kFsOk;
+            }
+
+            if (leMagic == kAppleJournalMagic)
+            {
+                clean = loadLe64(scratch + kAppleJnlStartOffset) ==
+                        loadLe64(scratch + kAppleJnlEndOffset);
+                return kFsOk;
+            }
+
+            return kFsErrCorrupt;
         }
 
         std::int32_t Journal::readInfoBlock()
@@ -37,7 +103,16 @@ namespace fs
                 return rc;
             }
 
-            const std::uint32_t flags = loadBe32(block.data());
+            if (loadBe32(block.data() + kJournalInfoMagicOffset) != kJournalMagic)
+            {
+                // Not an ms-os journal info block. Disable rather than interpret
+                // arbitrary bytes as a dirty flag and replay over live metadata.
+                m_enabled = false;
+                m_dirty = false;
+                return kFsOk;
+            }
+
+            const std::uint32_t flags = loadBe32(block.data() + kJournalInfoFlagsOffset);
             m_dirty = (flags & kJournalInfoDirty) != 0;
             return kFsOk;
         }
@@ -51,10 +126,11 @@ namespace fs
 
             std::array<std::uint8_t, kDefaultBlockSize> block{};
             std::memset(block.data(), 0, block.size());
-            storeBe32(block.data(), dirty ? kJournalInfoDirty : 0);
-            storeBe64(block.data() + 4,
+            storeBe32(block.data() + kJournalInfoMagicOffset, kJournalMagic);
+            storeBe32(block.data() + kJournalInfoFlagsOffset, dirty ? kJournalInfoDirty : 0);
+            storeBe64(block.data() + kJournalInfoStartOffset,
                       static_cast<std::uint64_t>(m_journalStartAbn) * m_io->blockSize());
-            storeBe64(block.data() + 12,
+            storeBe64(block.data() + kJournalInfoSizeOffset,
                       static_cast<std::uint64_t>(m_journalBlockCount) * m_io->blockSize());
             m_dirty = dirty;
             return m_io->writeBlock(m_infoBlockAbn, block.data(), m_io->blockSize());
@@ -66,18 +142,27 @@ namespace fs
             m_inTransaction = false;
             m_entryCount = 0;
             m_sequence = 0;
+            if (!m_enabled)
+            {
+                return kFsOk;
+            }
             return writeInfoBlock(false);
         }
 
         std::int32_t Journal::replay()
         {
+            if (!m_enabled)
+            {
+                return kFsOk;
+            }
+
             const std::int32_t ri = readInfoBlock();
             if (ri != kFsOk)
             {
                 return ri;
             }
 
-            if (!m_dirty)
+            if (!m_enabled || !m_dirty)
             {
                 return kFsOk;
             }
@@ -143,7 +228,7 @@ namespace fs
         std::int32_t Journal::logBlock(std::uint32_t abn, const std::uint8_t *data,
                                        std::uint32_t len)
         {
-            if (!m_inTransaction || data == nullptr || m_io == nullptr || m_staging == nullptr)
+            if (!m_inTransaction || data == nullptr || !m_enabled)
             {
                 return kFsErrInvalid;
             }
@@ -162,7 +247,7 @@ namespace fs
             std::memset(m_staging, 0, m_io->blockSize());
             std::memcpy(m_staging, data, len);
             const std::int32_t wr = m_io->writeBlock(m_journalStartAbn + 1 + m_entryCount,
-                                                    m_staging, m_io->blockSize());
+                                                     m_staging, m_io->blockSize());
             if (wr != kFsOk)
             {
                 return wr;
@@ -199,9 +284,10 @@ namespace fs
                 return kFsErrInvalid;
             }
 
-            if (m_entryCount == 0)
+            if (!m_enabled || m_entryCount == 0)
             {
                 m_inTransaction = false;
+                m_entryCount = 0;
                 return kFsOk;
             }
 

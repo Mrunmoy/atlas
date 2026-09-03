@@ -1,7 +1,7 @@
+#include "fs/hfsplus/Journal.h"
 #include "MockBlockDevice.h"
 #include "fs/hfsplus/BlockIo.h"
 #include "fs/hfsplus/HfsPlusVolume.h"
-#include "fs/hfsplus/Journal.h"
 #include "fs/hfsplus/OnDisk.h"
 
 #include <gtest/gtest.h>
@@ -36,24 +36,24 @@ TEST_F(JournalTest, BeginLogBlockCommitRoundTrip)
 {
     std::array<std::uint8_t, fs::hfsplus::kDefaultBlockSize> original{};
     original.fill(0x11);
-    ASSERT_EQ(m_io.writeBlock(kTargetAbn, original.data(),
-                              static_cast<std::uint32_t>(original.size())),
-              fs::kFsOk);
+    ASSERT_EQ(
+        m_io.writeBlock(kTargetAbn, original.data(), static_cast<std::uint32_t>(original.size())),
+        fs::kFsOk);
 
     std::array<std::uint8_t, fs::hfsplus::kDefaultBlockSize> updated{};
     updated.fill(0x22);
 
     ASSERT_EQ(m_journal.begin(), fs::kFsOk);
-    ASSERT_EQ(m_journal.logBlock(kTargetAbn, updated.data(),
-                                 static_cast<std::uint32_t>(updated.size())),
-              fs::kFsOk);
+    ASSERT_EQ(
+        m_journal.logBlock(kTargetAbn, updated.data(), static_cast<std::uint32_t>(updated.size())),
+        fs::kFsOk);
     ASSERT_EQ(m_journal.commit(), fs::kFsOk);
     EXPECT_FALSE(m_journal.dirty());
 
     std::array<std::uint8_t, fs::hfsplus::kDefaultBlockSize> readBack{};
-    ASSERT_EQ(m_io.readBlock(kTargetAbn, readBack.data(),
-                             static_cast<std::uint32_t>(readBack.size())),
-              fs::kFsOk);
+    ASSERT_EQ(
+        m_io.readBlock(kTargetAbn, readBack.data(), static_cast<std::uint32_t>(readBack.size())),
+        fs::kFsOk);
     EXPECT_EQ(std::memcmp(readBack.data(), updated.data(), updated.size()), 0);
 }
 
@@ -61,17 +61,17 @@ TEST_F(JournalTest, InjectFailLeavesDirtyAndReplayRestores)
 {
     std::array<std::uint8_t, fs::hfsplus::kDefaultBlockSize> original{};
     original.fill(0xAA);
-    ASSERT_EQ(m_io.writeBlock(kTargetAbn, original.data(),
-                              static_cast<std::uint32_t>(original.size())),
-              fs::kFsOk);
+    ASSERT_EQ(
+        m_io.writeBlock(kTargetAbn, original.data(), static_cast<std::uint32_t>(original.size())),
+        fs::kFsOk);
 
     std::array<std::uint8_t, fs::hfsplus::kDefaultBlockSize> updated{};
     updated.fill(0xBB);
 
     ASSERT_EQ(m_journal.begin(), fs::kFsOk);
-    ASSERT_EQ(m_journal.logBlock(kTargetAbn, updated.data(),
-                                 static_cast<std::uint32_t>(updated.size())),
-              fs::kFsOk);
+    ASSERT_EQ(
+        m_journal.logBlock(kTargetAbn, updated.data(), static_cast<std::uint32_t>(updated.size())),
+        fs::kFsOk);
     m_journal.setInjectFailAfterJournalWrite(true);
     EXPECT_EQ(m_journal.commit(), fs::kFsErrIo);
     EXPECT_TRUE(m_journal.dirty());
@@ -84,18 +84,18 @@ TEST_F(JournalTest, InjectFailLeavesDirtyAndReplayRestores)
 
     std::array<std::uint8_t, fs::hfsplus::kDefaultBlockSize> cleared{};
     cleared.fill(0);
-    ASSERT_EQ(m_io.writeBlock(kTargetAbn, cleared.data(),
-                              static_cast<std::uint32_t>(cleared.size())),
-              fs::kFsOk);
+    ASSERT_EQ(
+        m_io.writeBlock(kTargetAbn, cleared.data(), static_cast<std::uint32_t>(cleared.size())),
+        fs::kFsOk);
 
     m_journal.setInjectFailAfterJournalWrite(false);
     ASSERT_EQ(m_journal.replay(), fs::kFsOk);
     EXPECT_FALSE(m_journal.dirty());
 
     std::array<std::uint8_t, fs::hfsplus::kDefaultBlockSize> restored{};
-    ASSERT_EQ(m_io.readBlock(kTargetAbn, restored.data(),
-                             static_cast<std::uint32_t>(restored.size())),
-              fs::kFsOk);
+    ASSERT_EQ(
+        m_io.readBlock(kTargetAbn, restored.data(), static_cast<std::uint32_t>(restored.size())),
+        fs::kFsOk);
     EXPECT_EQ(std::memcmp(restored.data(), updated.data(), updated.size()), 0);
 }
 
@@ -107,19 +107,134 @@ TEST_F(JournalTest, ReplayNoopWhenClean)
 
 TEST_F(JournalTest, ReplayDropsDirtyWithoutValidHeader)
 {
-    // Simulate dirty=1 with no JNL2 header (crash between info write and journal area).
+    // Simulate dirty=1 with no JNL2 transaction header in the journal area
+    // (crash between the info block write and the journal area write).
     std::array<std::uint8_t, fs::hfsplus::kDefaultBlockSize> info{};
-    fs::hfsplus::storeBe32(info.data(), fs::hfsplus::kJournalInfoDirty);
+    fs::hfsplus::storeBe32(info.data() + fs::hfsplus::kJournalInfoMagicOffset,
+                           fs::hfsplus::kJournalMagic);
+    fs::hfsplus::storeBe32(info.data() + fs::hfsplus::kJournalInfoFlagsOffset,
+                           fs::hfsplus::kJournalInfoDirty);
     ASSERT_EQ(m_io.writeBlock(kInfoAbn, info.data(), static_cast<std::uint32_t>(info.size())),
               fs::kFsOk);
 
     std::array<std::uint8_t, fs::hfsplus::kDefaultBlockSize> empty{};
-    ASSERT_EQ(m_io.writeBlock(kJournalStartAbn, empty.data(),
-                              static_cast<std::uint32_t>(empty.size())),
+    ASSERT_EQ(
+        m_io.writeBlock(kJournalStartAbn, empty.data(), static_cast<std::uint32_t>(empty.size())),
+        fs::kFsOk);
+
+    ASSERT_EQ(m_journal.replay(), fs::kFsOk);
+    EXPECT_FALSE(m_journal.dirty());
+    EXPECT_TRUE(m_journal.enabled());
+}
+
+TEST_F(JournalTest, ReplayDisablesJournalWithoutMsosInfoMagic)
+{
+    // A foreign volume's startup file must never be replayed as an ms-os journal,
+    // however its bytes happen to line up with the dirty flag.
+    std::array<std::uint8_t, fs::hfsplus::kDefaultBlockSize> info{};
+    info.fill(0xFF);
+    ASSERT_EQ(m_io.writeBlock(kInfoAbn, info.data(), static_cast<std::uint32_t>(info.size())),
+              fs::kFsOk);
+
+    std::array<std::uint8_t, fs::hfsplus::kDefaultBlockSize> target{};
+    target.fill(0x77);
+    ASSERT_EQ(m_io.writeBlock(kTargetAbn, target.data(), static_cast<std::uint32_t>(target.size())),
               fs::kFsOk);
 
     ASSERT_EQ(m_journal.replay(), fs::kFsOk);
     EXPECT_FALSE(m_journal.dirty());
+    EXPECT_FALSE(m_journal.enabled());
+
+    std::array<std::uint8_t, fs::hfsplus::kDefaultBlockSize> after{};
+    ASSERT_EQ(m_io.readBlock(kTargetAbn, after.data(), static_cast<std::uint32_t>(after.size())),
+              fs::kFsOk);
+    EXPECT_EQ(after[0], 0x77);
+}
+
+TEST_F(JournalTest, DisabledJournalTransactionsAreNoOps)
+{
+    fs::hfsplus::Journal unbound;
+    unbound.bind(&m_io, 0, nullptr, 0, 0);
+    EXPECT_FALSE(unbound.enabled());
+    EXPECT_EQ(unbound.createEmpty(), fs::kFsOk);
+    EXPECT_EQ(unbound.replay(), fs::kFsOk);
+    EXPECT_EQ(unbound.begin(), fs::kFsOk);
+    std::array<std::uint8_t, 4> data{};
+    EXPECT_EQ(unbound.logBlock(kTargetAbn, data.data(), 4), fs::kFsErrInvalid);
+    EXPECT_EQ(unbound.commit(), fs::kFsOk);
+}
+
+TEST_F(JournalTest, ProbeAppleJournalDetectsCleanAndDirty)
+{
+    static constexpr std::uint32_t kJibAbn = 200;
+    static constexpr std::uint32_t kAppleJnlAbn = 201;
+
+    std::array<std::uint8_t, fs::hfsplus::kDefaultBlockSize> jib{};
+    fs::hfsplus::storeBe32(jib.data() + fs::hfsplus::kJibFlagsOffset,
+                           fs::hfsplus::kJiJournalInFsMask);
+    fs::hfsplus::storeBe64(jib.data() + fs::hfsplus::kJibOffsetOffset,
+                           static_cast<std::uint64_t>(kAppleJnlAbn) *
+                               fs::hfsplus::kDefaultBlockSize);
+    fs::hfsplus::storeBe64(jib.data() + fs::hfsplus::kJibSizeOffset,
+                           fs::hfsplus::kDefaultBlockSize);
+    ASSERT_EQ(m_io.writeBlock(kJibAbn, jib.data(), static_cast<std::uint32_t>(jib.size())),
+              fs::kFsOk);
+
+    std::array<std::uint8_t, fs::hfsplus::kDefaultBlockSize> hdr{};
+    fs::hfsplus::storeBe32(hdr.data(), fs::hfsplus::kAppleJournalMagic);
+    fs::hfsplus::storeBe64(hdr.data() + fs::hfsplus::kAppleJnlStartOffset, 0x800);
+    fs::hfsplus::storeBe64(hdr.data() + fs::hfsplus::kAppleJnlEndOffset, 0x800);
+    ASSERT_EQ(m_io.writeBlock(kAppleJnlAbn, hdr.data(), static_cast<std::uint32_t>(hdr.size())),
+              fs::kFsOk);
+
+    std::array<std::uint8_t, fs::hfsplus::kDefaultBlockSize> scratch{};
+    bool clean = false;
+    ASSERT_EQ(fs::hfsplus::Journal::probeAppleJournal(m_io, kJibAbn, scratch.data(), clean),
+              fs::kFsOk);
+    EXPECT_TRUE(clean);
+
+    // start != end means Apple left transactions to replay.
+    fs::hfsplus::storeBe64(hdr.data() + fs::hfsplus::kAppleJnlEndOffset, 0x1000);
+    ASSERT_EQ(m_io.writeBlock(kAppleJnlAbn, hdr.data(), static_cast<std::uint32_t>(hdr.size())),
+              fs::kFsOk);
+    ASSERT_EQ(fs::hfsplus::Journal::probeAppleJournal(m_io, kJibAbn, scratch.data(), clean),
+              fs::kFsOk);
+    EXPECT_FALSE(clean);
+}
+
+TEST_F(JournalTest, ProbeAppleJournalAcceptsLittleEndianHeader)
+{
+    static constexpr std::uint32_t kJibAbn = 210;
+    static constexpr std::uint32_t kAppleJnlAbn = 211;
+
+    std::array<std::uint8_t, fs::hfsplus::kDefaultBlockSize> jib{};
+    fs::hfsplus::storeBe32(jib.data() + fs::hfsplus::kJibFlagsOffset,
+                           fs::hfsplus::kJiJournalInFsMask);
+    fs::hfsplus::storeBe64(jib.data() + fs::hfsplus::kJibOffsetOffset,
+                           static_cast<std::uint64_t>(kAppleJnlAbn) *
+                               fs::hfsplus::kDefaultBlockSize);
+    fs::hfsplus::storeBe64(jib.data() + fs::hfsplus::kJibSizeOffset,
+                           fs::hfsplus::kDefaultBlockSize);
+    ASSERT_EQ(m_io.writeBlock(kJibAbn, jib.data(), static_cast<std::uint32_t>(jib.size())),
+              fs::kFsOk);
+
+    // Intel Macs write the journal header little-endian.
+    std::array<std::uint8_t, fs::hfsplus::kDefaultBlockSize> hdr{};
+    const std::uint32_t magic = fs::hfsplus::kAppleJournalMagic;
+    hdr[0] = static_cast<std::uint8_t>(magic & 0xFF);
+    hdr[1] = static_cast<std::uint8_t>((magic >> 8) & 0xFF);
+    hdr[2] = static_cast<std::uint8_t>((magic >> 16) & 0xFF);
+    hdr[3] = static_cast<std::uint8_t>((magic >> 24) & 0xFF);
+    hdr[fs::hfsplus::kAppleJnlStartOffset] = 0x40;
+    hdr[fs::hfsplus::kAppleJnlEndOffset] = 0x40;
+    ASSERT_EQ(m_io.writeBlock(kAppleJnlAbn, hdr.data(), static_cast<std::uint32_t>(hdr.size())),
+              fs::kFsOk);
+
+    std::array<std::uint8_t, fs::hfsplus::kDefaultBlockSize> scratch{};
+    bool clean = false;
+    ASSERT_EQ(fs::hfsplus::Journal::probeAppleJournal(m_io, kJibAbn, scratch.data(), clean),
+              fs::kFsOk);
+    EXPECT_TRUE(clean);
 }
 
 TEST_F(JournalTest, FormattedVolumeJournalReplaysOnMount)

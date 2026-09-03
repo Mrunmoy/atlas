@@ -1,6 +1,8 @@
-#include "MockBlockDevice.h"
 #include "fs/hfsplus/BTree.h"
+#include "MockBlockDevice.h"
 #include "fs/hfsplus/Catalog.h"
+#include "fs/hfsplus/Endian.h"
+#include "fs/hfsplus/Extents.h"
 #include "fs/hfsplus/HfsPlusVolume.h"
 #include "fs/hfsplus/OnDisk.h"
 
@@ -12,6 +14,8 @@
 
 namespace
 {
+    using NodeBuf = std::array<std::uint8_t, fs::hfsplus::kCatalogNodeSize>;
+
     class BTreeTest : public ::testing::Test
     {
     protected:
@@ -29,6 +33,24 @@ namespace
             {
                 (void)m_vol.unmount();
             }
+        }
+
+        // Reads a catalog node straight off the mock disk so assertions see the
+        // real on-disk bytes rather than anything the BTree accessors derive.
+        void readRawNode(std::uint32_t nodeNum, NodeBuf &out)
+        {
+            const std::uint64_t offset =
+                static_cast<std::uint64_t>(nodeNum) * fs::hfsplus::kCatalogNodeSize;
+            ASSERT_EQ(fs::hfsplus::ExtentMap::readFork(m_vol.blockIo(),
+                                                       m_vol.volumeHeader().catalogFile, offset,
+                                                       out.data(), fs::hfsplus::kCatalogNodeSize),
+                      fs::kFsOk);
+        }
+
+        static std::uint16_t rawRecordOffset(const NodeBuf &node, std::uint16_t index)
+        {
+            return fs::hfsplus::loadBe16(node.data() + fs::hfsplus::kCatalogNodeSize -
+                                         2 * (index + 1));
         }
 
         fs::hfsplus::HfsPlusVolume m_vol;
@@ -103,9 +125,8 @@ TEST_F(BTreeTest, DirectBTreeInsertAndSearch)
     rec.fileId = 99;
     std::array<std::uint8_t, 512> recBuf{};
     std::uint16_t recLen = 0;
-    ASSERT_EQ(fs::hfsplus::Catalog::encodeFileRecord(rec, recBuf.data(),
-                                                     static_cast<std::uint16_t>(recBuf.size()),
-                                                     recLen),
+    ASSERT_EQ(fs::hfsplus::Catalog::encodeFileRecord(
+                  rec, recBuf.data(), static_cast<std::uint16_t>(recBuf.size()), recLen),
               fs::kFsOk);
 
     fs::hfsplus::CatalogCompareCtx ctx{};
@@ -121,4 +142,155 @@ TEST_F(BTreeTest, DirectBTreeInsertAndSearch)
                           nodeNum, recIndex, found),
               fs::kFsOk);
     EXPECT_TRUE(found);
+}
+
+TEST_F(BTreeTest, HeaderNodeUsesTn1150ThreeRecordLayout)
+{
+    NodeBuf node{};
+    readRawNode(0, node);
+
+    // BTNodeDescriptor: no siblings, kind = header, height 0, 3 records.
+    EXPECT_EQ(fs::hfsplus::loadBe32(node.data() + 0), 0u);
+    EXPECT_EQ(fs::hfsplus::loadBe32(node.data() + 4), 0u);
+    EXPECT_EQ(node[8], fs::hfsplus::kNodeHeader);
+    EXPECT_EQ(node[9], 0);
+    EXPECT_EQ(fs::hfsplus::loadBe16(node.data() + 10), fs::hfsplus::kBtHeaderNodeRecords);
+
+    // Header record at 14, user data record at 120, map record at 248, and the
+    // free-space offset closes the node just above the offset table.
+    EXPECT_EQ(rawRecordOffset(node, 0), fs::hfsplus::kBtNodeDescSize);
+    EXPECT_EQ(rawRecordOffset(node, 1), fs::hfsplus::kBtHeaderDataOffset);
+    EXPECT_EQ(rawRecordOffset(node, 2), fs::hfsplus::kBtMapRecOffset);
+    EXPECT_EQ(rawRecordOffset(node, 3), fs::hfsplus::kCatalogNodeSize - 8);
+}
+
+TEST_F(BTreeTest, HeaderRecordFieldsAreAtTn1150Offsets)
+{
+    NodeBuf node{};
+    readRawNode(0, node);
+    const std::uint8_t *h = node.data() + fs::hfsplus::kBtNodeDescSize;
+
+    EXPECT_EQ(fs::hfsplus::loadBe16(h + 18), fs::hfsplus::kCatalogNodeSize);
+    EXPECT_EQ(fs::hfsplus::loadBe16(h + 20), fs::hfsplus::kCatalogKeyMaxLength);
+    EXPECT_EQ(fs::hfsplus::loadBe32(h + 22), fs::hfsplus::kFormatCatalogNodes);
+    EXPECT_EQ(fs::hfsplus::loadBe32(h + 26), fs::hfsplus::kFormatCatalogNodes - 2);
+    // btreeType at 36, keyCompareType at 37, attributes at 38 -- not 33/34.
+    EXPECT_EQ(h[36], fs::hfsplus::kBtreeTypeHfs);
+    EXPECT_EQ(h[37], 0xCF);
+    EXPECT_EQ(fs::hfsplus::loadBe32(h + 38),
+              fs::hfsplus::kBtBigKeysMask | fs::hfsplus::kBtVariableIndexKeysMask);
+}
+
+TEST_F(BTreeTest, HeaderNodeMapRecordMarksUsedNodes)
+{
+    NodeBuf node{};
+    readRawNode(0, node);
+    const std::uint8_t *map = node.data() + fs::hfsplus::kBtMapRecOffset;
+
+    // Node 0 (header) and node 1 (root leaf) are allocated, node 2 onward is free.
+    EXPECT_EQ(map[0], 0xC0);
+    EXPECT_EQ(map[1], 0x00);
+}
+
+TEST_F(BTreeTest, LeafRecordsHaveNoDataLengthField)
+{
+    // TN1150 record framing is [keyLen u16][key][pad to even][data]; the data
+    // length comes from the next record's offset. The root folder record is the
+    // first leaf record, so its 88-byte payload must start right after the key.
+    NodeBuf node{};
+    readRawNode(1, node);
+
+    ASSERT_EQ(node[8], fs::hfsplus::kNodeLeaf);
+    ASSERT_EQ(fs::hfsplus::loadBe16(node.data() + 10), 2u);
+
+    const std::uint16_t rec0 = rawRecordOffset(node, 0);
+    EXPECT_EQ(rec0, fs::hfsplus::kBtNodeDescSize);
+
+    const std::uint16_t keyLen = fs::hfsplus::loadBe16(node.data() + rec0);
+    EXPECT_EQ(fs::hfsplus::loadBe32(node.data() + rec0 + 2), fs::hfsplus::kCnRootParent);
+
+    const std::uint16_t dataOff = static_cast<std::uint16_t>(rec0 + 2 + keyLen);
+    ASSERT_EQ(dataOff % 2, 0);
+    // Under the old framing this held the u16 data length instead.
+    EXPECT_EQ(static_cast<std::int16_t>(fs::hfsplus::loadBe16(node.data() + dataOff)),
+              fs::hfsplus::kCatalogFolderRecord);
+
+    const std::uint16_t rec1 = rawRecordOffset(node, 1);
+    EXPECT_EQ(rec1 - dataOff, fs::hfsplus::kCatalogFolderRecordSize);
+
+    // Record 1 is the root thread: key (root folder id, empty name).
+    const std::uint16_t threadKeyLen = fs::hfsplus::loadBe16(node.data() + rec1);
+    EXPECT_EQ(threadKeyLen, 6u);
+    EXPECT_EQ(fs::hfsplus::loadBe32(node.data() + rec1 + 2), fs::hfsplus::kCnRootFolder);
+    const std::uint16_t threadDataOff = static_cast<std::uint16_t>(rec1 + 2 + threadKeyLen);
+    EXPECT_EQ(static_cast<std::int16_t>(fs::hfsplus::loadBe16(node.data() + threadDataOff)),
+              fs::hfsplus::kCatalogFolderThreadRecord);
+}
+
+TEST_F(BTreeTest, IndexRecordDataIsFourByteChildNode)
+{
+    // Force at least one leaf split so the root becomes an index node, then check
+    // that each index record carries exactly a 4-byte child node number.
+    char path[32];
+    for (int i = 0; i < 60; ++i)
+    {
+        std::snprintf(path, sizeof(path), "/idx%03d", i);
+        ASSERT_EQ(m_vol.mkdir(path), fs::kFsOk) << path;
+    }
+
+    fs::hfsplus::BlockIo &io = m_vol.blockIo();
+    fs::hfsplus::ForkData &fork = m_vol.volumeHeader().catalogFile;
+    NodeBuf nodeBuf{};
+    fs::hfsplus::BTree tree;
+    tree.bind(&io, &fork, nodeBuf.data());
+
+    fs::hfsplus::BtHeader hdr{};
+    ASSERT_EQ(tree.readHeader(hdr), fs::kFsOk);
+    ASSERT_GE(hdr.depth, 2u) << "expected a split to promote an index root";
+
+    NodeBuf root{};
+    readRawNode(hdr.root, root);
+    ASSERT_EQ(root[8], fs::hfsplus::kNodeIndex);
+
+    const std::uint16_t numRecords = fs::hfsplus::loadBe16(root.data() + 10);
+    ASSERT_GE(numRecords, 2u);
+    for (std::uint16_t i = 0; i < numRecords; ++i)
+    {
+        const std::uint16_t off = rawRecordOffset(root, i);
+        const std::uint16_t keyLen = fs::hfsplus::loadBe16(root.data() + off);
+        const std::uint16_t dataOff = static_cast<std::uint16_t>((off + 2 + keyLen + 1) & ~1);
+        const std::uint16_t next = rawRecordOffset(root, static_cast<std::uint16_t>(i + 1));
+        EXPECT_EQ(next - dataOff, 4) << "index record " << i;
+
+        const std::uint32_t child = fs::hfsplus::loadBe32(root.data() + dataOff);
+        EXPECT_GT(child, 0u);
+        EXPECT_LT(child, hdr.totalNodes);
+    }
+}
+
+TEST_F(BTreeTest, AllocatedNodesTrackFreeNodeCount)
+{
+    fs::hfsplus::BlockIo &io = m_vol.blockIo();
+    fs::hfsplus::ForkData &fork = m_vol.volumeHeader().catalogFile;
+    NodeBuf nodeBuf{};
+    fs::hfsplus::BTree tree;
+    tree.bind(&io, &fork, nodeBuf.data());
+
+    fs::hfsplus::BtHeader before{};
+    ASSERT_EQ(tree.readHeader(before), fs::kFsOk);
+    EXPECT_EQ(before.totalNodes, fs::hfsplus::kFormatCatalogNodes);
+    EXPECT_EQ(before.freeNodes, fs::hfsplus::kFormatCatalogNodes - 2);
+
+    char path[32];
+    for (int i = 0; i < 60; ++i)
+    {
+        std::snprintf(path, sizeof(path), "/free%03d", i);
+        ASSERT_EQ(m_vol.mkdir(path), fs::kFsOk) << path;
+    }
+
+    fs::hfsplus::BtHeader after{};
+    ASSERT_EQ(tree.readHeader(after), fs::kFsOk);
+    // totalNodes is the fork size and never changes; splits consume free nodes.
+    EXPECT_EQ(after.totalNodes, fs::hfsplus::kFormatCatalogNodes);
+    EXPECT_LT(after.freeNodes, before.freeNodes);
 }

@@ -20,10 +20,11 @@ namespace fs
             bool caseSensitive = false;
         };
 
+        // HFSPlusCatalogFolder, 88 bytes on disk (TN1150).
         struct CatalogFolderRecord
         {
-            std::uint16_t recordType = kCatalogFolderRecord;
-            std::uint16_t flags = 0;
+            std::int16_t recordType = kCatalogFolderRecord;
+            std::uint16_t flags = kCatalogThreadExistsMask;
             std::uint32_t valence = 0;
             std::uint32_t folderId = 0;
             std::uint32_t createDate = 0;
@@ -31,25 +32,39 @@ namespace fs
             std::uint32_t attributeModDate = 0;
             std::uint32_t accessDate = 0;
             std::uint32_t backupDate = 0;
+            BsdInfo permissions{};
+            FinderInfo userInfo{};
+            FinderInfo finderInfo{};
+            std::uint32_t textEncoding = 0;
+            std::uint32_t reserved = 0;
         };
 
+        // HFSPlusCatalogFile, 248 bytes on disk (TN1150).
         struct CatalogFileRecord
         {
-            std::uint16_t recordType = kCatalogFileRecord;
-            std::uint16_t flags = 0;
+            std::int16_t recordType = kCatalogFileRecord;
+            std::uint16_t flags = kCatalogThreadExistsMask;
+            std::uint32_t reserved1 = 0;
             std::uint32_t fileId = 0;
             std::uint32_t createDate = 0;
             std::uint32_t contentModDate = 0;
             std::uint32_t attributeModDate = 0;
             std::uint32_t accessDate = 0;
             std::uint32_t backupDate = 0;
+            BsdInfo permissions{};
+            FinderInfo userInfo{};
+            FinderInfo finderInfo{};
+            std::uint32_t textEncoding = 0;
+            std::uint32_t reserved2 = 0;
             ForkData dataFork{};
+            ForkData resourceFork{};
         };
 
+        // HFSPlusCatalogThread: recordType, reserved u16, parentID, nodeName.
         struct CatalogThreadRecord
         {
-            std::uint16_t recordType = kCatalogThreadRecord;
-            std::uint32_t reserved = 0;
+            std::int16_t recordType = kCatalogFolderThreadRecord;
+            std::uint16_t reserved = 0;
             std::uint32_t parentId = kCnRootFolder;
             std::uint16_t nameLen = 0;
             std::array<std::uint16_t, kMaxUtf16Name> nameBe{};
@@ -59,7 +74,7 @@ namespace fs
         {
             std::uint32_t cnid = 0;
             std::int16_t recordType = 0;
-            std::uint8_t recordBuf[512]{};
+            std::uint8_t recordBuf[kCatalogRecordMax]{};
             std::uint16_t recordLen = 0;
         };
 
@@ -71,12 +86,22 @@ namespace fs
             std::int32_t lookup(std::uint32_t parentCnid, const char *utf8Name,
                                 CatalogLookupResult &out);
 
+            // Looks up the (cnid, empty name) thread record that names a CNID.
+            std::int32_t lookupThread(std::uint32_t cnid, CatalogThreadRecord &out);
+
             std::int32_t statPath(const char *utf8Path, FileStat &out, std::uint32_t &outCnid);
 
             std::int32_t resolvePath(const char *utf8Path, std::uint32_t &outCnid);
 
             std::int32_t createFile(std::uint32_t parentCnid, const char *utf8Name,
                                     std::uint32_t fileId, const ForkData &dataFork);
+
+            // True when the record type is a folder or file thread record.
+            static bool isThreadRecord(std::int16_t recordType)
+            {
+                return recordType == kCatalogFolderThreadRecord ||
+                       recordType == kCatalogFileThreadRecord;
+            }
 
             std::int32_t updateFileFork(std::uint32_t parentCnid, const char *utf8Name,
                                         const ForkData &dataFork);
@@ -123,13 +148,24 @@ namespace fs
             std::int32_t lookupUtf16(std::uint32_t parentCnid, const std::uint16_t *nameBe,
                                      std::uint16_t nameLen, CatalogLookupResult &out);
 
+            // Inserts a folder/file record under (parentCnid, name) plus its
+            // (cnid, empty name) thread record. Both go in or neither does.
+            std::int32_t insertEntry(std::uint32_t parentCnid, const std::uint16_t *nameBe,
+                                     std::uint16_t nameLen, const std::uint8_t *rec,
+                                     std::uint16_t recLen, std::uint32_t cnid,
+                                     std::int16_t threadType);
+
+            // Adds delta to a folder's valence (its immediate child count), which
+            // fsck_hfs and Finder both validate.
+            std::int32_t adjustValence(std::uint32_t folderCnid, std::int32_t delta);
+
             std::int32_t walkPath(const char *utf8Path, std::uint32_t &outCnid, bool wantDir);
 
             BTree *m_tree = nullptr;
             bool m_caseSensitive = false;
             std::array<std::uint16_t, kMaxUtf16Name> m_nameScratch{};
-            std::array<std::uint8_t, 520> m_keyScratch{};
-            std::array<std::uint8_t, 512> m_recScratch{};
+            std::array<std::uint8_t, kCatalogKeyMaxLength> m_keyScratch{};
+            std::array<std::uint8_t, kCatalogRecordMax> m_recScratch{};
         };
 
     }  // namespace hfsplus

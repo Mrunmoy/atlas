@@ -24,6 +24,10 @@ namespace fs
         static constexpr std::uint32_t kFormatExtentsNodes = 4;
         static constexpr std::uint32_t kFormatJournalBlocks = 32;
 
+        // macOS shows this in Finder and it is the nodeName of the root catalog
+        // record; TN1150 requires a non-empty root name.
+        static constexpr const char *kDefaultVolumeName = "Elysium";
+
         struct OpenSlot
         {
             bool inUse = false;
@@ -55,6 +59,14 @@ namespace fs
             std::int32_t rename(const char *oldPath, const char *newPath);
             std::int32_t freeSpace(std::uint32_t &freeBytes);
 
+            // Volume name as stored in the root catalog thread record.
+            std::int32_t volumeName(char *out, std::uint32_t outMax);
+
+            bool isReadOnly() const
+            {
+                return m_readOnly;
+            }
+
             Journal &journal()
             {
                 return m_journal;
@@ -80,6 +92,9 @@ namespace fs
             std::int32_t writeVolumeHeader();
             std::int32_t writeAlternateVolumeHeader();
             std::int32_t initModules();
+            std::int32_t bindJournal();
+            std::int32_t checkForeignJournal();
+            std::int32_t setCleanFlag(bool clean);
             std::int32_t allocateBlocks(std::uint32_t count, std::uint32_t hint,
                                         std::uint32_t &start);
             std::int32_t growFork(ForkData &fork, std::uint64_t newLogicalSize);

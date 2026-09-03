@@ -65,9 +65,16 @@ namespace fs
                 return kFsErrInvalid;
             }
 
+            const std::uint64_t forkBytes =
+                static_cast<std::uint64_t>(m_fork->totalBlocks) * m_io->blockSize();
+            if (forkBytes < bytesNeeded)
+            {
+                return kFsErrCorrupt;
+            }
+
             m_bits.fill(0);
-            const std::uint32_t toRead = bytesNeeded;
-            const std::int32_t rc = ExtentMap::readFork(*m_io, *m_fork, 0, m_bits.data(), toRead);
+            const std::int32_t rc =
+                ExtentMap::readFork(*m_io, *m_fork, 0, m_bits.data(), bytesNeeded);
             if (rc != kFsOk)
             {
                 return rc;
@@ -88,9 +95,17 @@ namespace fs
                 return kFsErrInvalid;
             }
 
+            // The fork geometry is fixed at format time; shrinking it here would
+            // leave allocated-but-unreferenced blocks that fsck_hfs flags.
             const std::uint32_t bytesNeeded = (m_totalBlocks + 7) / 8;
-            m_fork->logicalSize = bytesNeeded;
-            m_fork->totalBlocks = (bytesNeeded + m_io->blockSize() - 1) / m_io->blockSize();
+            const std::uint32_t blockSize = m_io->blockSize();
+            const std::uint32_t blocksNeeded = (bytesNeeded + blockSize - 1) / blockSize;
+            if (m_fork->totalBlocks < blocksNeeded)
+            {
+                return kFsErrNoSpace;
+            }
+
+            m_fork->logicalSize = static_cast<std::uint64_t>(m_fork->totalBlocks) * blockSize;
             return ExtentMap::writeFork(*m_io, *m_fork, 0, m_bits.data(), bytesNeeded);
         }
 

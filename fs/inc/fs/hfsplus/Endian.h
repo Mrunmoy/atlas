@@ -55,5 +55,22 @@ namespace fs
             storeBe32(b + 4, static_cast<std::uint32_t>(v & 0xffffffffu));
         }
 
+        // Apple's journal header is written in the byte order of the machine that
+        // created it, so foreign-journal probing needs little-endian loads too.
+        inline std::uint32_t loadLe32(const void *p)
+        {
+            const auto *b = static_cast<const std::uint8_t *>(p);
+            return (static_cast<std::uint32_t>(b[3]) << 24) |
+                   (static_cast<std::uint32_t>(b[2]) << 16) |
+                   (static_cast<std::uint32_t>(b[1]) << 8) | static_cast<std::uint32_t>(b[0]);
+        }
+
+        inline std::uint64_t loadLe64(const void *p)
+        {
+            const auto *b = static_cast<const std::uint8_t *>(p);
+            return (static_cast<std::uint64_t>(loadLe32(b + 4)) << 32) |
+                   static_cast<std::uint64_t>(loadLe32(b));
+        }
+
     }  // namespace hfsplus
 }  // namespace fs

@@ -1,6 +1,6 @@
+#include "fs/hfsplus/Extents.h"
 #include "MockBlockDevice.h"
 #include "fs/hfsplus/BlockIo.h"
-#include "fs/hfsplus/Extents.h"
 #include "fs/hfsplus/OnDisk.h"
 
 #include <gtest/gtest.h>
@@ -62,10 +62,10 @@ TEST_F(ExtentsTest, ReadWriteForkAcrossExtentBoundary)
     blockB.fill(0xBB);
 
     ASSERT_EQ(m_io.writeBlock(fork.extents[0].startBlock, blockA.data(),
-                             static_cast<std::uint32_t>(blockA.size())),
+                              static_cast<std::uint32_t>(blockA.size())),
               fs::kFsOk);
     ASSERT_EQ(m_io.writeBlock(fork.extents[1].startBlock, blockB.data(),
-                             static_cast<std::uint32_t>(blockB.size())),
+                              static_cast<std::uint32_t>(blockB.size())),
               fs::kFsOk);
 
     const std::uint64_t crossOffset =
@@ -98,13 +98,44 @@ TEST_F(ExtentsTest, ReadWriteForkAcrossExtentBoundary)
 
 TEST(HfsPlusExtents, AppendExtentAddsSlot)
 {
+    // A non-contiguous append takes the next free extent slot.
+    fs::hfsplus::ForkData fork{};
+    fork.extents[0].startBlock = 5;
+    fork.extents[0].blockCount = 1;
+    fork.totalBlocks = 1;
+
+    EXPECT_EQ(fs::hfsplus::ExtentMap::appendExtent(fork, 9, 2), fs::kFsOk);
+    EXPECT_EQ(fork.extents[0].blockCount, 1u);
+    EXPECT_EQ(fork.extents[1].startBlock, 9u);
+    EXPECT_EQ(fork.extents[1].blockCount, 2u);
+    EXPECT_EQ(fork.totalBlocks, 3u);
+}
+
+TEST(HfsPlusExtents, AppendExtentCoalescesContiguousGrowth)
+{
+    // Sequential growth must extend the last extent instead of burning a slot;
+    // a fork only has 8 inline extents.
     fs::hfsplus::ForkData fork{};
     fork.extents[0].startBlock = 5;
     fork.extents[0].blockCount = 1;
     fork.totalBlocks = 1;
 
     EXPECT_EQ(fs::hfsplus::ExtentMap::appendExtent(fork, 6, 2), fs::kFsOk);
-    EXPECT_EQ(fork.extents[1].startBlock, 6u);
-    EXPECT_EQ(fork.extents[1].blockCount, 2u);
+    EXPECT_EQ(fork.extents[0].startBlock, 5u);
+    EXPECT_EQ(fork.extents[0].blockCount, 3u);
+    EXPECT_EQ(fork.extents[1].blockCount, 0u);
     EXPECT_EQ(fork.totalBlocks, 3u);
+}
+
+TEST(HfsPlusExtents, AppendExtentRejectsWhenAllSlotsUsed)
+{
+    fs::hfsplus::ForkData fork{};
+    for (std::uint32_t i = 0; i < 8; ++i)
+    {
+        fork.extents[i].startBlock = 10 + i * 4;
+        fork.extents[i].blockCount = 1;
+    }
+    fork.totalBlocks = 8;
+
+    EXPECT_EQ(fs::hfsplus::ExtentMap::appendExtent(fork, 200, 1), fs::kFsErrNoSpace);
 }

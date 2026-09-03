@@ -17,7 +17,29 @@ namespace fs
             {
                 return loadBe16(key);
             }
+
+            std::uint16_t alignUp2(std::uint32_t v)
+            {
+                return static_cast<std::uint16_t>((v + 1u) & ~1u);
+            }
         }  // namespace
+
+        std::uint16_t BTree::recordBytes(std::uint16_t keyLen, std::uint16_t dataLen)
+        {
+            const std::uint16_t keyEnd = alignUp2(2u + keyLen);
+            return alignUp2(static_cast<std::uint32_t>(keyEnd) + dataLen);
+        }
+
+        std::uint32_t BTree::mapRecordCapacity(std::uint16_t nodeSize)
+        {
+            const std::uint32_t freeOffset =
+                static_cast<std::uint32_t>(nodeSize) - 2u * (kBtHeaderNodeRecords + 1u);
+            if (freeOffset <= kBtMapRecOffset)
+            {
+                return 0;
+            }
+            return (freeOffset - kBtMapRecOffset) * 8u;
+        }
 
         void BTree::bind(BlockIo *io, ForkData *fork, std::uint8_t *nodeBuf)
         {
@@ -61,17 +83,26 @@ namespace fs
             storeBe16(buf + tableBase, off);
         }
 
+        std::uint16_t BTree::recordDataOffset(const std::uint8_t *buf, std::uint16_t index) const
+        {
+            const std::uint16_t off = recordOffset(buf, index);
+            const std::uint16_t keyLen = keyLenField(buf + off);
+            return alignUp2(static_cast<std::uint32_t>(off) + 2u + keyLen);
+        }
+
         std::uint16_t BTree::freeSpace(const std::uint8_t *buf) const
         {
             NodeDesc d{};
             parseDesc(buf, d);
-            if (d.numRecords == 0)
-            {
-                return static_cast<std::uint16_t>(m_header.nodeSize - kBtNodeDescSize - 2);
-            }
-            const std::uint16_t lastRecEnd = recordOffset(buf, d.numRecords);
             const std::uint16_t tableStart =
                 static_cast<std::uint16_t>(m_header.nodeSize - 2 * (d.numRecords + 1));
+            const std::uint16_t lastRecEnd = (d.numRecords == 0)
+                                                 ? static_cast<std::uint16_t>(kBtNodeDescSize)
+                                                 : recordOffset(buf, d.numRecords);
+            if (tableStart <= lastRecEnd)
+            {
+                return 0;
+            }
             return static_cast<std::uint16_t>(tableStart - lastRecEnd);
         }
 
@@ -121,6 +152,8 @@ namespace fs
                 return kFsErrCorrupt;
             }
 
+            // BTHeaderRec (TN1150): reserved1 at 30, clumpSize at 32, btreeType at 36,
+            // keyCompareType at 37, attributes at 38.
             const std::uint8_t *h = m_nodeBuf + kBtNodeDescSize;
             out.depth = loadBe16(h + 0);
             out.root = loadBe32(h + 2);
@@ -131,8 +164,19 @@ namespace fs
             out.maxKeyLength = loadBe16(h + 20);
             out.totalNodes = loadBe32(h + 22);
             out.freeNodes = loadBe32(h + 26);
-            out.keyCompareType = h[33];
-            out.attributes = loadBe32(h + 34);
+            out.clumpSize = loadBe32(h + 32);
+            out.btreeType = h[36];
+            out.keyCompareType = h[37];
+            out.attributes = loadBe32(h + 38);
+            if (out.nodeSize < kBtNodeDescSize + kBtHeaderRecSize || out.nodeSize > kMaxNodeSize ||
+                (out.nodeSize & (out.nodeSize - 1)) != 0)
+            {
+                return kFsErrCorrupt;
+            }
+            if (out.freeNodes > out.totalNodes)
+            {
+                return kFsErrCorrupt;
+            }
             m_header = out;
             return kFsOk;
         }
@@ -144,7 +188,8 @@ namespace fs
 
             NodeDesc d{};
             d.kind = kNodeHeader;
-            d.numRecords = 0;
+            d.height = 0;
+            d.numRecords = kBtHeaderNodeRecords;
             writeDesc(m_nodeBuf, d);
 
             std::uint8_t *h = m_nodeBuf + kBtNodeDescSize;
@@ -157,9 +202,29 @@ namespace fs
             storeBe16(h + 20, hdr.maxKeyLength);
             storeBe32(h + 22, hdr.totalNodes);
             storeBe32(h + 26, hdr.freeNodes);
-            h[32] = 0;
-            h[33] = hdr.keyCompareType;
-            storeBe32(h + 34, hdr.attributes);
+            storeBe16(h + 30, 0);
+            storeBe32(h + 32, hdr.clumpSize);
+            h[36] = hdr.btreeType;
+            h[37] = hdr.keyCompareType;
+            storeBe32(h + 38, hdr.attributes);
+
+            const std::uint16_t freeOffset =
+                static_cast<std::uint16_t>(hdr.nodeSize - 2 * (kBtHeaderNodeRecords + 1));
+            setRecordOffset(m_nodeBuf, 0, kBtNodeDescSize);
+            setRecordOffset(m_nodeBuf, 1, kBtHeaderDataOffset);
+            setRecordOffset(m_nodeBuf, 2, kBtMapRecOffset);
+            setRecordOffset(m_nodeBuf, 3, freeOffset);
+
+            // Map record is the node bitmap: bit i set means node i is allocated.
+            // Nodes are handed out sequentially and never reclaimed, so the used
+            // prefix is exactly totalNodes - freeNodes.
+            const std::uint32_t used = hdr.totalNodes - hdr.freeNodes;
+            const std::uint32_t capacity = mapRecordCapacity(hdr.nodeSize);
+            std::uint8_t *map = m_nodeBuf + kBtMapRecOffset;
+            for (std::uint32_t i = 0; i < used && i < capacity; ++i)
+            {
+                map[i >> 3] |= static_cast<std::uint8_t>(0x80u >> (i & 7u));
+            }
 
             return writeNode(0);
         }
@@ -174,12 +239,11 @@ namespace fs
 
         const std::uint8_t *BTree::recordData(std::uint16_t index, std::uint16_t &dataLen) const
         {
-            const std::uint16_t off = recordOffset(m_nodeBuf, index);
-            const std::uint8_t *rec = m_nodeBuf + off;
-            const std::uint16_t kLen = keyLenField(rec);
-            const std::uint8_t *data = rec + 2 + kLen;
-            dataLen = loadBe16(data);
-            return data + 2;
+            const std::uint16_t dataOff = recordDataOffset(m_nodeBuf, index);
+            const std::uint16_t nextOff =
+                recordOffset(m_nodeBuf, static_cast<std::uint16_t>(index + 1));
+            dataLen = (nextOff > dataOff) ? static_cast<std::uint16_t>(nextOff - dataOff) : 0;
+            return m_nodeBuf + dataOff;
         }
 
         std::int32_t BTree::searchNode(const std::uint8_t *key, std::uint16_t keyLen,
@@ -303,7 +367,7 @@ namespace fs
                 return kFsErrInvalid;
             }
 
-            const std::uint16_t recSize = static_cast<std::uint16_t>(2 + keyLen + 2 + dataLen);
+            const std::uint16_t recSize = recordBytes(keyLen, dataLen);
             if (freeSpace(buf) < recSize + 2)
             {
                 return kFsErrNoSpace;
@@ -328,10 +392,12 @@ namespace fs
                 std::memmove(buf + startOff + recSize, buf + startOff, oldEnd - startOff);
             }
 
+            std::memset(buf + startOff, 0, recSize);
             storeBe16(buf + startOff, keyLen);
             std::memcpy(buf + startOff + 2, key, keyLen);
-            storeBe16(buf + startOff + 2 + keyLen, dataLen);
-            std::memcpy(buf + startOff + 2 + keyLen + 2, data, dataLen);
+            const std::uint16_t dataOff =
+                alignUp2(static_cast<std::uint32_t>(startOff) + 2u + keyLen);
+            std::memcpy(buf + dataOff, data, dataLen);
 
             for (std::uint16_t i = 0; i < index; ++i)
             {
@@ -362,7 +428,8 @@ namespace fs
             }
 
             const std::uint16_t delOff = recordOffset(buf, index);
-            const std::uint16_t nextRecOff = recordOffset(buf, static_cast<std::uint16_t>(index + 1));
+            const std::uint16_t nextRecOff =
+                recordOffset(buf, static_cast<std::uint16_t>(index + 1));
             const std::uint16_t delLen = static_cast<std::uint16_t>(nextRecOff - delOff);
             const std::uint16_t oldEnd = recordOffset(buf, d.numRecords);
             const std::uint16_t tailLen = static_cast<std::uint16_t>(oldEnd - nextRecOff);
@@ -385,18 +452,19 @@ namespace fs
 
         std::uint32_t BTree::allocateNode()
         {
-            if (m_fork == nullptr)
+            if (m_fork == nullptr || m_header.freeNodes == 0 ||
+                m_header.freeNodes > m_header.totalNodes)
             {
                 return 0;
             }
 
-            if (m_header.totalNodes >= m_fork->totalBlocks)
+            const std::uint32_t n = m_header.totalNodes - m_header.freeNodes;
+            if (n >= mapRecordCapacity(m_header.nodeSize))
             {
                 return 0;
             }
 
-            const std::uint32_t n = m_header.totalNodes;
-            ++m_header.totalNodes;
+            --m_header.freeNodes;
             return n;
         }
 
@@ -428,6 +496,7 @@ namespace fs
             }
 
             // Snapshot the full leaf; merged (existing + new) does not fit in one node.
+            static_assert(kCatalogNodeSize == kMaxNodeSize, "split scratch sized for max node");
             std::array<std::uint8_t, kCatalogNodeSize> source{};
             std::memcpy(source.data(), m_nodeBuf, m_header.nodeSize);
 
@@ -462,13 +531,17 @@ namespace fs
             std::uint16_t rightCount = 0;
             for (std::uint16_t p = 0; p < total; ++p)
             {
-                std::array<std::uint8_t, 520> kCopy{};
-                std::array<std::uint8_t, 512> dCopy{};
+                std::array<std::uint8_t, kCatalogKeyMaxLength> kCopy{};
+                std::array<std::uint8_t, kCatalogRecordMax> dCopy{};
                 std::uint16_t kL = 0;
                 std::uint16_t dL = 0;
 
                 if (p == idx)
                 {
+                    if (keyLen > kCopy.size() || dataLen > dCopy.size())
+                    {
+                        return kFsErrInvalid;
+                    }
                     kL = keyLen;
                     dL = dataLen;
                     std::memcpy(kCopy.data(), key, keyLen);
@@ -476,18 +549,21 @@ namespace fs
                 }
                 else
                 {
-                    const std::uint16_t srcIdx =
-                        static_cast<std::uint16_t>(p < idx ? p : (p - 1));
+                    const std::uint16_t srcIdx = static_cast<std::uint16_t>(p < idx ? p : (p - 1));
                     const std::uint8_t *k = recordKey(srcIdx, kL);
                     const std::uint8_t *dat = recordData(srcIdx, dL);
+                    if (kL > kCopy.size() || dL > dCopy.size())
+                    {
+                        return kFsErrCorrupt;
+                    }
                     std::memcpy(kCopy.data(), k, kL);
                     std::memcpy(dCopy.data(), dat, dL);
                 }
 
                 if (p < mid)
                 {
-                    const std::int32_t ir = insertRecord(leftBuf.data(), leftCount, kCopy.data(),
-                                                        kL, dCopy.data(), dL);
+                    const std::int32_t ir =
+                        insertRecord(leftBuf.data(), leftCount, kCopy.data(), kL, dCopy.data(), dL);
                     if (ir != kFsOk)
                     {
                         return ir;
@@ -502,7 +578,7 @@ namespace fs
                         std::memcpy(promoteKey, kCopy.data(), kL);
                     }
                     const std::int32_t ir = insertRecord(rightBuf.data(), rightCount, kCopy.data(),
-                                                        kL, dCopy.data(), dL);
+                                                         kL, dCopy.data(), dL);
                     if (ir != kFsOk)
                     {
                         return ir;
@@ -561,7 +637,7 @@ namespace fs
 
             NodeDesc d{};
             parseDesc(m_nodeBuf, d);
-            const std::uint16_t recSize = static_cast<std::uint16_t>(2 + keyLen + 2 + 4);
+            const std::uint16_t recSize = recordBytes(keyLen, 4);
             if (freeSpace(m_nodeBuf) < recSize + 2)
             {
                 // v1: index split not implemented
@@ -571,8 +647,7 @@ namespace fs
             std::uint16_t idx = 0;
             bool found = false;
             searchNode(key, keyLen, cmp, ctx, idx, found);
-            const std::int32_t ir =
-                insertRecord(m_nodeBuf, idx, key, keyLen, childData, 4);
+            const std::int32_t ir = insertRecord(m_nodeBuf, idx, key, keyLen, childData, 4);
             if (ir != kFsOk)
             {
                 return ir;
@@ -606,7 +681,7 @@ namespace fs
                 return kFsErrExists;
             }
 
-            const std::uint16_t recSize = static_cast<std::uint16_t>(2 + keyLen + 2 + dataLen);
+            const std::uint16_t recSize = recordBytes(keyLen, dataLen);
             if (freeSpace(m_nodeBuf) >= recSize + 2)
             {
                 const std::int32_t ir = insertRecord(m_nodeBuf, idx, key, keyLen, data, dataLen);
@@ -628,8 +703,7 @@ namespace fs
             // Refuse to split if we cannot finish the structural update — a
             // half-applied split remounts as Corrupt.
             const std::uint32_t nodesNeeded = (m_header.depth <= 1) ? 2u : 1u;
-            if (m_fork == nullptr ||
-                m_header.totalNodes + nodesNeeded > m_fork->totalBlocks)
+            if (m_fork == nullptr || m_header.freeNodes < nodesNeeded)
             {
                 return kFsErrDiskFull;
             }
@@ -643,19 +717,18 @@ namespace fs
                     return rr;
                 }
                 // Worst-case index record size; refuse before tearing the leaf.
-                const std::uint16_t maxNeed =
-                    static_cast<std::uint16_t>(2 + 520 + 2 + 4);
+                const std::uint16_t maxNeed = recordBytes(m_header.maxKeyLength, 4);
                 if (freeSpace(rootSave.data()) < maxNeed + 2)
                 {
                     return kFsErrNoSpace;
                 }
             }
 
-            std::array<std::uint8_t, 520> promoteKey{};
+            std::array<std::uint8_t, kCatalogKeyMaxLength> promoteKey{};
             std::uint16_t promoteKeyLen = 0;
             std::uint32_t newRight = 0;
             const std::int32_t sp = splitLeaf(nodeNum, key, keyLen, data, dataLen, cmp, ctx,
-                                             promoteKey.data(), promoteKeyLen, newRight);
+                                              promoteKey.data(), promoteKeyLen, newRight);
             if (sp != kFsOk)
             {
                 return sp;
@@ -681,7 +754,7 @@ namespace fs
                 }
 
                 // First key of left leaf for index record 0.
-                std::array<std::uint8_t, 520> leftKey{};
+                std::array<std::uint8_t, kCatalogKeyMaxLength> leftKey{};
                 std::uint16_t leftKeyLen = 0;
                 const std::int32_t rl = readNode(nodeNum);
                 if (rl != kFsOk)
@@ -692,6 +765,10 @@ namespace fs
                 {
                     std::uint16_t kL = 0;
                     const std::uint8_t *k = recordKey(0, kL);
+                    if (kL > leftKey.size())
+                    {
+                        return kFsErrCorrupt;
+                    }
                     leftKeyLen = kL;
                     std::memcpy(leftKey.data(), k, kL);
                 }
@@ -714,8 +791,8 @@ namespace fs
 
                 std::uint8_t rightChild[4];
                 storeBe32(rightChild, newRight);
-                const std::int32_t i1 = insertRecord(m_nodeBuf, 1, promoteKey.data(), promoteKeyLen,
-                                                    rightChild, 4);
+                const std::int32_t i1 =
+                    insertRecord(m_nodeBuf, 1, promoteKey.data(), promoteKeyLen, rightChild, 4);
                 if (i1 != kFsOk)
                 {
                     return i1;
@@ -749,19 +826,35 @@ namespace fs
 
             if (m_header.root == 0)
             {
+                // Empty tree (header node only): promote node 1 to the first leaf.
+                if (m_header.totalNodes < 2 || m_header.freeNodes < 1)
+                {
+                    return kFsErrNoSpace;
+                }
                 m_header.root = 1;
                 m_header.firstLeaf = 1;
                 m_header.lastLeaf = 1;
                 m_header.depth = 1;
-                m_header.totalNodes = 2;
-                writeHeader(m_header);
+                m_header.freeNodes = m_header.totalNodes - 2;
 
                 std::memset(m_nodeBuf, 0, m_header.nodeSize);
                 NodeDesc ld{};
                 ld.kind = kNodeLeaf;
+                ld.height = 1;
                 ld.numRecords = 0;
                 writeDesc(m_nodeBuf, ld);
-                writeNode(1);
+                setRecordOffset(m_nodeBuf, 0, kBtNodeDescSize);
+                const std::int32_t wl = writeNode(1);
+                if (wl != kFsOk)
+                {
+                    return wl;
+                }
+
+                const std::int32_t wh = writeHeader(m_header);
+                if (wh != kFsOk)
+                {
+                    return wh;
+                }
             }
 
             std::uint32_t nodeNum = 0;
@@ -877,18 +970,17 @@ namespace fs
 
             const std::uint16_t off = recordOffset(m_nodeBuf, recIdx);
             const std::uint16_t recKeyLen = loadBe16(m_nodeBuf + off);
-            const std::uint16_t oldDataLen = loadBe16(m_nodeBuf + off + 2 + recKeyLen);
-            const std::uint16_t oldRecBytes =
-                static_cast<std::uint16_t>(2 + recKeyLen + 2 + oldDataLen);
-            const std::uint16_t newRecBytes =
-                static_cast<std::uint16_t>(2 + recKeyLen + 2 + dataLen);
+            const std::uint16_t nextOff =
+                recordOffset(m_nodeBuf, static_cast<std::uint16_t>(recIdx + 1));
+            const std::uint16_t oldRecBytes = static_cast<std::uint16_t>(nextOff - off);
+            const std::uint16_t newRecBytes = recordBytes(recKeyLen, dataLen);
             if (newRecBytes > oldRecBytes)
             {
                 return kFsErrNoSpace;
             }
 
-            storeBe16(m_nodeBuf + off + 2 + recKeyLen, dataLen);
-            std::memcpy(m_nodeBuf + off + 2 + recKeyLen + 2, data, dataLen);
+            const std::uint16_t dataOff = recordDataOffset(m_nodeBuf, recIdx);
+            std::memcpy(m_nodeBuf + dataOff, data, dataLen);
             if (newRecBytes < oldRecBytes)
             {
                 const std::uint16_t shrink = static_cast<std::uint16_t>(oldRecBytes - newRecBytes);
@@ -901,8 +993,9 @@ namespace fs
                 }
                 for (std::uint16_t i = recIdx + 1; i <= d.numRecords; ++i)
                 {
-                    setRecordOffset(m_nodeBuf, i,
-                                    static_cast<std::uint16_t>(recordOffset(m_nodeBuf, i) - shrink));
+                    setRecordOffset(
+                        m_nodeBuf, i,
+                        static_cast<std::uint16_t>(recordOffset(m_nodeBuf, i) - shrink));
                 }
             }
 

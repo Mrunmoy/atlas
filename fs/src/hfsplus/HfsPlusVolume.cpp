@@ -13,13 +13,16 @@ namespace fs
         {
             static constexpr std::uint32_t kAbnVolumeHeader = 0;
             static constexpr std::uint32_t kAbnAllocation = 1;
-            static constexpr std::uint32_t kAbnExtentsTree = 2;
-            static constexpr std::uint32_t kAbnCatalogTree = 2 + kFormatExtentsNodes;
-            static constexpr std::uint32_t kAbnJournalInfo =
-                kAbnCatalogTree + kFormatCatalogNodes;
+            // Reserve enough allocation-file blocks for the largest bitmap the
+            // static cache can hold, so the fork never has to grow.
+            static constexpr std::uint32_t kFormatAllocationBlocks =
+                (kBitmapBytes + kDefaultBlockSize - 1) / kDefaultBlockSize;
+            static constexpr std::uint32_t kAbnExtentsTree =
+                kAbnAllocation + kFormatAllocationBlocks;
+            static constexpr std::uint32_t kAbnCatalogTree = kAbnExtentsTree + kFormatExtentsNodes;
+            static constexpr std::uint32_t kAbnJournalInfo = kAbnCatalogTree + kFormatCatalogNodes;
             static constexpr std::uint32_t kAbnJournalStart = kAbnJournalInfo + 1;
-            static constexpr std::uint32_t kAbnUserStart =
-                kAbnJournalStart + kFormatJournalBlocks;
+            static constexpr std::uint32_t kAbnUserStart = kAbnJournalStart + kFormatJournalBlocks;
 
             std::uint32_t hfsNow()
             {
@@ -74,11 +77,93 @@ namespace fs
 
         std::int32_t HfsPlusVolume::writeAlternateVolumeHeader()
         {
+            // TN1150: the alternate volume header starts 1024 bytes before the end
+            // of the volume, leaving the final 512 bytes reserved.
             const std::uint64_t volBytes =
                 static_cast<std::uint64_t>(m_vh.totalBlocks) * m_vh.blockSize;
-            const std::uint64_t altOff = volBytes - kVolumeHeaderOffset - kVolumeHeaderSize;
+            if (volBytes < kVolumeHeaderOffset + kVolumeHeaderSize)
+            {
+                return kFsErrInvalid;
+            }
+            const std::uint64_t altOff = volBytes - kAlternateVolumeHeaderOffset;
             encodeVolumeHeader(m_blockScratch.data(), m_vh);
             return m_io.writeBytes(altOff, m_blockScratch.data(), kVolumeHeaderSize);
+        }
+
+        std::int32_t HfsPlusVolume::bindJournal()
+        {
+            // The ms-os journal lives in the startup file so its blocks are accounted
+            // for by fsck_hfs while the volume itself stays unjournaled for macOS.
+            const std::uint32_t infoAbn = m_vh.startupFile.extents[0].startBlock;
+            const std::uint32_t blocks = m_vh.startupFile.extents[0].blockCount;
+            if (infoAbn == 0 || blocks < 2 || infoAbn + blocks > m_vh.totalBlocks)
+            {
+                // Foreign volume: no ms-os journal area, transactions become no-ops.
+                m_journal.bind(&m_io, 0, m_journalStaging.data(), 0, 0);
+                return kFsOk;
+            }
+
+            m_journal.bind(&m_io, infoAbn, m_journalStaging.data(), infoAbn + 1, blocks - 1);
+            return kFsOk;
+        }
+
+        std::int32_t HfsPlusVolume::checkForeignJournal()
+        {
+            if ((m_vh.attributes & kAttrJournaled) == 0)
+            {
+                return kFsOk;
+            }
+
+            if (m_vh.journalInfoBlock == 0 || m_vh.journalInfoBlock >= m_vh.totalBlocks)
+            {
+                return kFsErrCorrupt;
+            }
+
+            bool clean = false;
+            const std::int32_t pr = Journal::probeAppleJournal(m_io, m_vh.journalInfoBlock,
+                                                               m_blockScratch.data(), clean);
+            if (pr != kFsOk)
+            {
+                return pr;
+            }
+
+            // A clean Apple journal has nothing to replay, so plain HFS+ access is
+            // safe. A dirty one needs Apple replay semantics ms-os does not implement.
+            if (!clean)
+            {
+                m_readOnly = true;
+            }
+            return kFsOk;
+        }
+
+        std::int32_t HfsPlusVolume::setCleanFlag(bool clean)
+        {
+            if (m_readOnly)
+            {
+                return kFsOk;
+            }
+
+            const std::uint32_t before = m_vh.attributes;
+            if (clean)
+            {
+                m_vh.attributes |= kAttrUnmounted;
+            }
+            else
+            {
+                m_vh.attributes &= ~kAttrUnmounted;
+            }
+
+            if (m_vh.attributes == before)
+            {
+                return kFsOk;
+            }
+
+            const std::int32_t wh = writeVolumeHeader();
+            if (wh != kFsOk)
+            {
+                return wh;
+            }
+            return writeAlternateVolumeHeader();
         }
 
         std::int32_t HfsPlusVolume::initModules()
@@ -103,8 +188,11 @@ namespace fs
             const bool caseSensitive = (m_vh.signature == kSigHfsX);
             m_catalog.bind(&m_catalogTree, caseSensitive);
 
-            m_journal.bind(&m_io, m_vh.journalInfoBlock, m_journalStaging.data(), kAbnJournalStart,
-                           kFormatJournalBlocks);
+            const std::int32_t jr = bindJournal();
+            if (jr != kFsOk)
+            {
+                return jr;
+            }
             m_catalogTree.setJournal(&m_journal);
             m_extentsTree.setJournal(&m_journal);
 
@@ -135,7 +223,13 @@ namespace fs
                 return vr;
             }
 
-            m_readOnly = false;
+            m_readOnly = (m_vh.attributes & kAttrSoftwareLock) != 0;
+            const std::int32_t fj = checkForeignJournal();
+            if (fj != kFsOk)
+            {
+                return fj;
+            }
+
             const std::int32_t im = initModules();
             if (im != kFsOk)
             {
@@ -146,6 +240,15 @@ namespace fs
             {
                 s = {};
             }
+
+            // Clear the unmounted bit so a power cut is visible to the next mounter
+            // (macOS treats a set bit as "cleanly unmounted, safe to write").
+            const std::int32_t cf = setCleanFlag(false);
+            if (cf != kFsOk)
+            {
+                return cf;
+            }
+
             m_mounted = true;
             return kFsOk;
         }
@@ -164,8 +267,32 @@ namespace fs
                     return kFsErrInvalid;
                 }
             }
+
+            const std::int32_t cf = setCleanFlag(true);
+            if (cf != kFsOk)
+            {
+                return cf;
+            }
+
             m_mounted = false;
             return kFsOk;
+        }
+
+        std::int32_t HfsPlusVolume::volumeName(char *out, std::uint32_t outMax)
+        {
+            if (out == nullptr || outMax == 0 || !m_mounted)
+            {
+                return kFsErrInvalid;
+            }
+
+            CatalogThreadRecord tr{};
+            const std::int32_t lk = m_catalog.lookupThread(kCnRootFolder, tr);
+            if (lk != kFsOk)
+            {
+                return lk;
+            }
+
+            return UnicodeConverter::utf16BeToUtf8(tr.nameBe.data(), tr.nameLen, out, outMax);
         }
 
         std::int32_t HfsPlusVolume::allocateBlocks(std::uint32_t count, std::uint32_t hint,
@@ -178,8 +305,7 @@ namespace fs
             }
             // Never hand out metadata ABNs even if the bitmap is wrong — that overwrites
             // catalog/extents and remounts as Corrupt.
-            if (start < kAbnUserStart || start + count < start ||
-                start + count > m_vh.totalBlocks)
+            if (start < kAbnUserStart || start + count < start || start + count > m_vh.totalBlocks)
             {
                 return kFsErrCorrupt;
             }
@@ -210,8 +336,7 @@ namespace fs
                 return kFsErrInvalid;
             }
 
-            std::uint32_t totalBlocks =
-                static_cast<std::uint32_t>(volBytes / kDefaultBlockSize);
+            std::uint32_t totalBlocks = static_cast<std::uint32_t>(volBytes / kDefaultBlockSize);
             // Bitmap is a fixed 8192-block static buffer; use a prefix of large cards.
             if (totalBlocks > kMaxBitmapBlocks)
             {
@@ -233,29 +358,39 @@ namespace fs
             m_vh = {};
             m_vh.signature = kSigHfsPlus;
             m_vh.version = kVersionHfsPlus;
-            m_vh.attributes = kAttrJournaled;
-            m_vh.lastMountedVersion = kMountVersionHfsJ;
-            m_vh.journalInfoBlock = kAbnJournalInfo;
+            // Journaled bit stays clear and journalInfoBlock stays zero so macOS
+            // mounts this as plain HFS+ instead of trying to replay a foreign
+            // journal. kAttrUnmounted marks the volume cleanly closed.
+            m_vh.attributes = kAttrUnmounted;
+            m_vh.lastMountedVersion = kMountVersionHfsPlus;
+            m_vh.journalInfoBlock = 0;
             m_vh.createDate = hfsNow();
             m_vh.modifyDate = m_vh.createDate;
             m_vh.blockSize = kDefaultBlockSize;
             m_vh.totalBlocks = totalBlocks;
-            m_vh.freeBlocks = totalBlocks - kAbnUserStart;
+            // The final allocation block holds the alternate volume header, so it is
+            // never available to files.
+            m_vh.freeBlocks = totalBlocks - kAbnUserStart - 1;
             m_vh.nextAllocation = kAbnUserStart;
             m_vh.dataClumpSize = kDefaultBlockSize * 64u;  // 256 KiB grow clumps
             m_vh.rsrcClumpSize = kDefaultBlockSize * 64u;
             m_vh.nextCatalogId = kCnFirstUser;
-            m_vh.folderCount = 1;
+            // TN1150: folderCount excludes the root folder.
+            m_vh.folderCount = 0;
             m_vh.fileCount = 0;
 
-            const std::uint32_t allocBlocks = 1;
-            setSingleExtent(m_vh.allocationFile, kAbnAllocation, allocBlocks);
+            setSingleExtent(m_vh.allocationFile, kAbnAllocation, kFormatAllocationBlocks);
 
             const std::uint32_t extBlocks = kFormatExtentsNodes;
             setSingleExtent(m_vh.extentsFile, kAbnExtentsTree, extBlocks);
 
             const std::uint32_t catBlocks = kFormatCatalogNodes;
             setSingleExtent(m_vh.catalogFile, kAbnCatalogTree, catBlocks);
+
+            // The ms-os journal info block plus its data area become the startup
+            // file, so those blocks are reachable from the volume header and
+            // fsck_hfs does not see them as orphaned bitmap bits.
+            setSingleExtent(m_vh.startupFile, kAbnJournalInfo, 1 + kFormatJournalBlocks);
 
             m_alloc.bind(&m_io, &m_vh.allocationFile, totalBlocks);
             const std::int32_t clr = m_alloc.clearRange(0, totalBlocks);
@@ -268,6 +403,14 @@ namespace fs
             if (sr != kFsOk)
             {
                 return sr;
+            }
+
+            // TN1150 requires the blocks holding the volume header and the
+            // alternate volume header to be permanently allocated.
+            const std::int32_t sa = m_alloc.setRange(totalBlocks - 1, 1);
+            if (sa != kFsOk)
+            {
+                return sa;
             }
 
             const std::int32_t af = m_alloc.flush();
@@ -283,9 +426,15 @@ namespace fs
             ch.firstLeaf = 1;
             ch.lastLeaf = 1;
             ch.nodeSize = kCatalogNodeSize;
-            ch.maxKeyLength = 520;
-            ch.totalNodes = 2;
-            ch.keyCompareType = 0xCF;
+            ch.maxKeyLength = kCatalogKeyMaxLength;
+            // totalNodes covers the whole fork; node 0 (header) and node 1 (root
+            // leaf) are in use and the rest are free.
+            ch.totalNodes = catBlocks;
+            ch.freeNodes = catBlocks - 2;
+            ch.clumpSize = kCatalogNodeSize;
+            ch.btreeType = kBtreeTypeHfs;
+            ch.keyCompareType = static_cast<std::uint8_t>(kHfsPlusHashKey);
+            ch.attributes = kBtBigKeysMask | kBtVariableIndexKeysMask;
             const std::int32_t whCat = m_catalogTree.writeHeader(ch);
             if (whCat != kFsOk)
             {
@@ -316,31 +465,33 @@ namespace fs
                 }
             }
 
+            // Extents overflow tree starts empty: header node only, no root, and
+            // fixed-length keys. This is what newfs_hfs writes.
             m_extentsTree.bind(&m_io, &m_vh.extentsFile, m_extentsNodeBuf.data());
-            BtHeader eh = ch;
-            eh.root = 1;
-            eh.firstLeaf = 1;
-            eh.lastLeaf = 1;
-            eh.totalNodes = 2;
+            BtHeader eh{};
+            eh.depth = 0;
+            eh.root = 0;
+            eh.firstLeaf = 0;
+            eh.lastLeaf = 0;
+            eh.nodeSize = kCatalogNodeSize;
+            eh.maxKeyLength = kExtentKeyMaxLength;
+            eh.totalNodes = extBlocks;
+            eh.freeNodes = extBlocks - 1;
+            eh.clumpSize = kCatalogNodeSize;
+            eh.btreeType = kBtreeTypeHfs;
+            eh.keyCompareType = 0;
+            eh.attributes = kBtBigKeysMask;
             const std::int32_t whExt = m_extentsTree.writeHeader(eh);
             if (whExt != kFsOk)
             {
                 return whExt;
             }
 
-            std::memset(m_extentsNodeBuf.data(), 0, kCatalogNodeSize);
-            m_extentsNodeBuf[8] = kNodeLeaf;
-            m_extentsNodeBuf[9] = 1;
-            storeBe16(m_extentsNodeBuf.data() + 10, 0);
-            storeBe16(m_extentsNodeBuf.data() + kCatalogNodeSize - 2, kBtNodeDescSize);
-            const std::int32_t wnExt = m_extentsTree.writeNode(1);
-            if (wnExt != kFsOk)
+            const std::int32_t bj = bindJournal();
+            if (bj != kFsOk)
             {
-                return wnExt;
+                return bj;
             }
-
-            m_journal.bind(&m_io, kAbnJournalInfo, m_journalStaging.data(), kAbnJournalStart,
-                           kFormatJournalBlocks);
             const std::int32_t jn = m_journal.createEmpty();
             if (jn != kFsOk)
             {
@@ -353,12 +504,26 @@ namespace fs
 
             m_catalog.bind(&m_catalogTree, false);
 
+            // TN1150: the root folder record key is (kHFSRootParentID, volume name)
+            // and the root thread carries the same name. macOS reads the volume name
+            // from these records, so an empty name makes the volume unnamed.
+            std::array<std::uint16_t, kMaxUtf16Name> volName{};
+            const std::uint16_t volNameLen = UnicodeConverter::utf8ToUtf16Be(
+                kDefaultVolumeName, volName.data(), static_cast<std::uint16_t>(volName.size()));
+            if (volNameLen == 0)
+            {
+                return kFsErrInvalid;
+            }
+
             CatalogFolderRecord rootFolder{};
             rootFolder.folderId = kCnRootFolder;
             rootFolder.valence = 0;
             rootFolder.createDate = hfsNow();
+            rootFolder.contentModDate = rootFolder.createDate;
+            rootFolder.attributeModDate = rootFolder.createDate;
+            rootFolder.accessDate = rootFolder.createDate;
 
-            std::array<std::uint8_t, 512> rec{};
+            std::array<std::uint8_t, kCatalogRecordMax> rec{};
             std::uint16_t recLen = 0;
             const std::int32_t er = Catalog::encodeFolderRecord(
                 rootFolder, rec.data(), static_cast<std::uint16_t>(rec.size()), recLen);
@@ -367,13 +532,11 @@ namespace fs
                 return er;
             }
 
-            std::array<std::uint16_t, 1> emptyName{};
-            std::array<std::uint8_t, 520> key{};
+            std::array<std::uint8_t, kCatalogKeyMaxLength> key{};
             std::uint16_t keyLen = 0;
-            // Root folder record key is (parent-of-root, empty name) — TN1150 / Linux.
-            const std::int32_t ek = Catalog::encodeCatalogKey(
-                kCnRootParent, emptyName.data(), 0, key.data(),
-                static_cast<std::uint16_t>(key.size()), keyLen);
+            const std::int32_t ek =
+                Catalog::encodeCatalogKey(kCnRootParent, volName.data(), volNameLen, key.data(),
+                                          static_cast<std::uint16_t>(key.size()), keyLen);
             if (ek != kFsOk)
             {
                 return ek;
@@ -381,16 +544,21 @@ namespace fs
 
             CatalogCompareCtx ctx{};
             ctx.caseSensitive = false;
-            const std::int32_t ir = m_catalogTree.insert(
-                key.data(), keyLen, rec.data(), recLen, Catalog::catalogKeyCompare, &ctx);
+            const std::int32_t ir = m_catalogTree.insert(key.data(), keyLen, rec.data(), recLen,
+                                                         Catalog::catalogKeyCompare, &ctx);
             if (ir != kFsOk)
             {
                 return ir;
             }
 
             CatalogThreadRecord rootThread{};
+            rootThread.recordType = kCatalogFolderThreadRecord;
             rootThread.parentId = kCnRootParent;
-            rootThread.nameLen = 0;
+            rootThread.nameLen = volNameLen;
+            for (std::uint16_t i = 0; i < volNameLen; ++i)
+            {
+                rootThread.nameBe[i] = volName[i];
+            }
             std::uint16_t tLen = 0;
             const std::int32_t et = Catalog::encodeThreadRecord(
                 rootThread, rec.data(), static_cast<std::uint16_t>(rec.size()), tLen);
@@ -400,16 +568,16 @@ namespace fs
             }
 
             std::uint16_t threadKeyLen = 0;
-            const std::int32_t etk = Catalog::encodeCatalogKey(
-                kCnRootFolder, emptyName.data(), 0, key.data(),
-                static_cast<std::uint16_t>(key.size()), threadKeyLen);
+            const std::int32_t etk =
+                Catalog::encodeCatalogKey(kCnRootFolder, nullptr, 0, key.data(),
+                                          static_cast<std::uint16_t>(key.size()), threadKeyLen);
             if (etk != kFsOk)
             {
                 return etk;
             }
 
-            const std::int32_t it = m_catalogTree.insert(
-                key.data(), threadKeyLen, rec.data(), tLen, Catalog::catalogKeyCompare, &ctx);
+            const std::int32_t it = m_catalogTree.insert(key.data(), threadKeyLen, rec.data(), tLen,
+                                                         Catalog::catalogKeyCompare, &ctx);
             if (it != kFsOk)
             {
                 return it;
@@ -442,7 +610,7 @@ namespace fs
                 {
                     return vr;
                 }
-                if (m_vh.journalInfoBlock != kAbnJournalInfo ||
+                if (m_vh.startupFile.extents[0].startBlock != kAbnJournalInfo ||
                     m_vh.catalogFile.extents[0].startBlock != kAbnCatalogTree ||
                     m_vh.catalogFile.extents[0].blockCount != catBlocks)
                 {
@@ -457,7 +625,7 @@ namespace fs
                     return cr;
                 }
                 if (verify.root == 0 || verify.nodeSize != kCatalogNodeSize ||
-                    verify.totalNodes < 2)
+                    verify.totalNodes != catBlocks || verify.leafRecords != 2)
                 {
                     return kFsErrCorrupt;
                 }
@@ -751,15 +919,19 @@ namespace fs
             }
 
             const std::uint32_t extraNeeded = needBlocks - fork.totalBlocks;
-            // Allocate in clumps so sequential writes do not burn all 8 extent slots
-            // one block at a time (would cap files at 8 * blockSize).
             std::uint32_t clumpBlocks = m_vh.dataClumpSize / blockSize;
             if (clumpBlocks == 0)
             {
                 clumpBlocks = 1;
             }
+
+            // Grow by whole clumps only once the fork is already clump-sized. Small
+            // files then grow exactly, which matters on the 1 MiB class of media
+            // where a 256 KiB clump per file exhausts the volume after a handful of
+            // creates. Sequential growth is contiguous, so appendExtent coalesces it
+            // into a single extent either way.
             std::uint32_t extra = extraNeeded;
-            if (extra < clumpBlocks)
+            if (fork.totalBlocks >= clumpBlocks && extra < clumpBlocks)
             {
                 extra = clumpBlocks;
             }

@@ -1,7 +1,10 @@
 #pragma once
 
 // Allocation bitmap over the HFS+ allocation file fork.
-// Static 8192-block (1 KiB) bitmap buffer; no heap.
+// Static 65536-block (8 KiB) bitmap buffer; no heap. At the 4 KiB allocation
+// block size ms-os formats with, that covers volumes up to 256 MiB. Larger
+// media are formatted as a 256 MiB prefix, and larger foreign volumes are
+// rejected at mount until the bitmap becomes a windowed cache.
 
 #include "fs/Types.h"
 #include "fs/hfsplus/BlockIo.h"
@@ -14,7 +17,7 @@ namespace fs
 {
     namespace hfsplus
     {
-        static constexpr std::uint32_t kMaxBitmapBlocks = 8192;
+        static constexpr std::uint32_t kMaxBitmapBlocks = 65536;
         static constexpr std::uint32_t kBitmapBytes = kMaxBitmapBlocks / 8;
 
         class AllocationBitmap

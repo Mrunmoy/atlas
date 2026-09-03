@@ -17,10 +17,13 @@ namespace fs
         static constexpr std::uint16_t kSigHfsX = 0x4858u;     // 'HX'
         static constexpr std::uint16_t kVersionHfsPlus = 4;
         static constexpr std::uint16_t kVersionHfsX = 5;
-        static constexpr std::uint32_t kMountVersionHfsJ = 0x4846534Au;  // 'HFSJ'
+        static constexpr std::uint32_t kMountVersionHfsJ = 0x4846534Au;     // 'HFSJ'
+        static constexpr std::uint32_t kMountVersionHfsPlus = 0x31302E30u;  // '10.0'
 
         static constexpr std::uint32_t kVolumeHeaderOffset = 1024;
         static constexpr std::uint32_t kVolumeHeaderSize = 512;
+        // Bytes from the end of the volume to the start of the alternate header.
+        static constexpr std::uint32_t kAlternateVolumeHeaderOffset = 1024;
         static constexpr std::uint32_t kDefaultBlockSize = 4096;
         static constexpr std::uint32_t kCatalogNodeSize = 4096;
         static constexpr std::uint32_t kMaxNodeSize = 4096;
@@ -40,19 +43,68 @@ namespace fs
         static constexpr std::uint32_t kCnBogusExtent = 15;
         static constexpr std::uint32_t kCnFirstUser = 16;
 
+        // HFSPlusVolumeHeader.attributes bits (TN1150 / hfs_format.h).
+        static constexpr std::uint32_t kAttrUnmounted = 1u << 8;
+        static constexpr std::uint32_t kAttrSparedBlocks = 1u << 9;
+        static constexpr std::uint32_t kAttrNoCacheRequired = 1u << 10;
+        static constexpr std::uint32_t kAttrBootVolumeInconsistent = 1u << 11;
+        static constexpr std::uint32_t kAttrCatalogNodeIdsReused = 1u << 12;
         static constexpr std::uint32_t kAttrJournaled = 1u << 13;
+        static constexpr std::uint32_t kAttrSoftwareLock = 1u << 15;
 
         static constexpr std::uint8_t kNodeLeaf = 0xFF;
         static constexpr std::uint8_t kNodeIndex = 0x00;
         static constexpr std::uint8_t kNodeHeader = 0x01;
         static constexpr std::uint8_t kNodeMap = 0x02;
 
+        // BTHeaderRec.attributes bits (TN1150).
+        static constexpr std::uint32_t kBtBadCloseMask = 0x00000001;
+        static constexpr std::uint32_t kBtBigKeysMask = 0x00000002;
+        static constexpr std::uint32_t kBtVariableIndexKeysMask = 0x00000004;
+
+        // BTHeaderRec.btreeType values.
+        static constexpr std::uint8_t kBtreeTypeHfs = 0;
+
         static constexpr std::int16_t kCatalogFolderRecord = 1;
         static constexpr std::int16_t kCatalogFileRecord = 2;
-        static constexpr std::int16_t kCatalogThreadRecord = 3;
+        static constexpr std::int16_t kCatalogFolderThreadRecord = 3;
+        static constexpr std::int16_t kCatalogFileThreadRecord = 4;
+        // Retained spelling for folder threads; file threads use type 4.
+        static constexpr std::int16_t kCatalogThreadRecord = kCatalogFolderThreadRecord;
+
+        // HFSPlusCatalogFolder/File.flags bits.
+        static constexpr std::uint16_t kCatalogFileLockedMask = 0x0001;
+        static constexpr std::uint16_t kCatalogThreadExistsMask = 0x0002;
+
+        // TN1150 fixed record and key sizes. These are the sizes macOS expects; a
+        // shorter folder/file record makes the volume unreadable on a Mac.
+        static constexpr std::uint32_t kForkDataSize = 80;
+        static constexpr std::uint32_t kBsdInfoSize = 16;
+        static constexpr std::uint32_t kFinderInfoSize = 16;
+        static constexpr std::uint16_t kCatalogFolderRecordSize = 88;
+        static constexpr std::uint16_t kCatalogFileRecordSize = 248;
+        static constexpr std::uint16_t kCatalogThreadMinSize = 10;
+        static constexpr std::uint16_t kCatalogKeyMaxLength = 516;
+        static constexpr std::uint16_t kExtentKeyMaxLength = 10;
+        // Largest catalog record: a thread with a 255-character name.
+        static constexpr std::uint32_t kCatalogRecordMax = 520;
 
         static constexpr std::uint32_t kHfsPlusHashKey = 0x000000CF;  // case-folding
         static constexpr std::uint32_t kHfsPlusBinaryKey = 0x000000BC;
+
+        // Apple JournalInfoBlock (hfs_format.h): flags, device_signature[8],
+        // offset at 0x24, size at 0x2C.
+        static constexpr std::uint32_t kJibFlagsOffset = 0;
+        static constexpr std::uint32_t kJibOffsetOffset = 0x24;
+        static constexpr std::uint32_t kJibSizeOffset = 0x2C;
+        static constexpr std::uint32_t kJiJournalInFsMask = 0x00000001;
+        static constexpr std::uint32_t kJiJournalNeedInitMask = 0x00000004;
+
+        // Apple journal_header (vfs_journal.h): magic, endian, start, end, size.
+        static constexpr std::uint32_t kAppleJournalMagic = 0x4A4E4C78u;  // 'JNLx'
+        static constexpr std::uint32_t kAppleJournalEndian = 0x12345678u;
+        static constexpr std::uint32_t kAppleJnlStartOffset = 8;
+        static constexpr std::uint32_t kAppleJnlEndOffset = 16;
 
         struct Extent
         {
@@ -67,6 +119,22 @@ namespace fs
             std::uint32_t totalBlocks = 0;
             std::array<Extent, 8> extents{};
         };
+
+        // HFSPlusBSDInfo (16 bytes). A zero fileMode tells macOS the volume carries
+        // no POSIX permissions, so mount-time uid/gid/mode defaults apply.
+        struct BsdInfo
+        {
+            std::uint32_t ownerId = 0;
+            std::uint32_t groupId = 0;
+            std::uint8_t adminFlags = 0;
+            std::uint8_t ownerFlags = 0;
+            std::uint16_t fileMode = 0;
+            std::uint32_t special = 0;  // iNodeNum / linkCount / rawDevice union
+        };
+
+        // FndrDirInfo / FndrFileInfo / FndrOpaqueInfo are opaque to ms-os; they are
+        // carried through verbatim so Finder metadata survives a round trip.
+        using FinderInfo = std::array<std::uint8_t, kFinderInfoSize>;
 
         struct VolumeHeader
         {
@@ -108,6 +176,26 @@ namespace fs
         {
             storeBe32(p, e.startBlock);
             storeBe32(p + 4, e.blockCount);
+        }
+
+        inline void readBsdInfo(const std::uint8_t *p, BsdInfo &b)
+        {
+            b.ownerId = loadBe32(p + 0);
+            b.groupId = loadBe32(p + 4);
+            b.adminFlags = p[8];
+            b.ownerFlags = p[9];
+            b.fileMode = loadBe16(p + 10);
+            b.special = loadBe32(p + 12);
+        }
+
+        inline void writeBsdInfo(std::uint8_t *p, const BsdInfo &b)
+        {
+            storeBe32(p + 0, b.ownerId);
+            storeBe32(p + 4, b.groupId);
+            p[8] = b.adminFlags;
+            p[9] = b.ownerFlags;
+            storeBe16(p + 10, b.fileMode);
+            storeBe32(p + 12, b.special);
         }
 
         inline void readForkData(const std::uint8_t *p, ForkData &f)
