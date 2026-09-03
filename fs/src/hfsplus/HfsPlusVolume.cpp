@@ -11,7 +11,6 @@ namespace fs
     {
         namespace
         {
-            static constexpr std::uint32_t kAbnVolumeHeader = 0;
             static constexpr std::uint32_t kAbnAllocation = 1;
 
             std::uint32_t hfsNow()
