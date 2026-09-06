@@ -725,6 +725,7 @@ namespace fs
             }
 
             m_hotFilesFork = {};
+            m_hotFilesCnid = 0;
             m_hotFilesBound = false;
             {
                 CatalogLookupResult hotLr{};
@@ -736,6 +737,7 @@ namespace fs
                         kFsOk)
                     {
                         m_hotFilesFork = hotFr.dataFork;
+                        m_hotFilesCnid = hotFr.fileId;
                         m_hotFilesBound = true;
                     }
                 }
@@ -895,7 +897,8 @@ namespace fs
             const std::uint32_t abnAttributes = abnCatalog + kFormatCatalogNodes;
             const std::uint32_t abnJournalInfo = abnAttributes + kFormatAttributesNodes;
             const std::uint32_t abnJournalStart = abnJournalInfo + 1;
-            const std::uint32_t abnUserStart = abnJournalStart + kFormatJournalBlocks;
+            const std::uint32_t abnHotFiles = abnJournalStart + kFormatJournalBlocks;
+            const std::uint32_t abnUserStart = abnHotFiles + kFormatHotFilesNodes;
 
             if (totalBlocks <= abnUserStart)
             {
@@ -1201,6 +1204,8 @@ namespace fs
             }
 
             // TN1150 Hot Files File: empty B-tree living as ".hotfiles.btree" in root.
+            // Blocks are reserved in the format bitmap (abnHotFiles..); do not allocate
+            // from the user pool or the extents collide after a remount reload.
             {
                 std::uint32_t hotId = 0;
                 const std::int32_t aid = allocateCatalogId(hotId);
@@ -1208,15 +1213,9 @@ namespace fs
                 {
                     return aid;
                 }
-                std::uint32_t hotAbn = 0;
-                const std::int32_t ab = allocateBlocks(2, firstUserAbn(), hotAbn);
-                if (ab != kFsOk)
-                {
-                    return ab;
-                }
                 ForkData hotFork{};
-                setSingleExtent(hotFork, hotAbn, 2);
-                hotFork.logicalSize = kCatalogNodeSize * 2u;
+                setSingleExtent(hotFork, abnHotFiles, kFormatHotFilesNodes);
+                hotFork.logicalSize = kCatalogNodeSize * kFormatHotFilesNodes;
 
                 BTree hotTree{};
                 hotTree.bind(&m_io, &hotFork, m_attributesNodeBuf.data());
@@ -1225,8 +1224,8 @@ namespace fs
                 hh.root = 0;
                 hh.nodeSize = kCatalogNodeSize;
                 hh.maxKeyLength = kHotFileKeyLength;
-                hh.totalNodes = 2;
-                hh.freeNodes = 1;
+                hh.totalNodes = kFormatHotFilesNodes;
+                hh.freeNodes = kFormatHotFilesNodes - 1;
                 hh.clumpSize = kCatalogNodeSize;
                 hh.btreeType = kBtreeTypeHfs;
                 hh.keyCompareType = static_cast<std::uint8_t>(kHfsPlusBinaryKey);
@@ -1977,17 +1976,25 @@ namespace fs
             {
                 return kFsErrReadOnly;
             }
-            if (!m_hotFilesBound || cnid < kCnFirstUser)
+            if (!m_hotFilesBound || cnid < kCnFirstUser || cnid == m_hotFilesCnid)
             {
                 return kFsErrInvalid;
             }
 
+            const std::int32_t jb = m_journal.begin();
+            if (jb != kFsOk)
+            {
+                return jb;
+            }
+
             BTree hotTree{};
             hotTree.bind(&m_io, &m_hotFilesFork, g_hotFilesNodeBuf.data());
+            hotTree.setJournal(&m_journal);
             BtHeader hh{};
             const std::int32_t rh = hotTree.readHeader(hh);
             if (rh != kFsOk)
             {
+                (void)m_journal.abort();
                 return rh;
             }
 
@@ -2000,10 +2007,12 @@ namespace fs
                                                    nullptr, nodeNum, recIdx, found);
             if (sr != kFsOk)
             {
+                (void)m_journal.abort();
                 return sr;
             }
             if (found)
             {
+                (void)m_journal.abort();
                 return kFsOk;
             }
 
@@ -2013,6 +2022,7 @@ namespace fs
                                                    hotFileKeyCompare, nullptr);
             if (it != kFsOk)
             {
+                (void)m_journal.abort();
                 return it;
             }
             std::uint8_t hotKey[kHotFileKeyLength]{};
@@ -2021,9 +2031,10 @@ namespace fs
                                                    hotFileKeyCompare, nullptr);
             if (ih != kFsOk && ih != kFsErrExists)
             {
+                (void)m_journal.abort();
                 return ih;
             }
-            return kFsOk;
+            return m_journal.commit();
         }
 
         std::int32_t HfsPlusVolume::listxattr(const char *path, char *buf, std::uint32_t bufSize)
@@ -2172,6 +2183,10 @@ namespace fs
                 std::memcpy(buf, g_decmpfsCache.data() + static_cast<std::size_t>(s->position),
                             toRead);
                 s->position += toRead;
+                if (!m_readOnly)
+                {
+                    (void)recordHotFileAccess(s->cnid, kForkTypeData);
+                }
                 return static_cast<std::int32_t>(toRead);
             }
 
@@ -2185,6 +2200,10 @@ namespace fs
                 return rr;
             }
             s->position += toRead;
+            if (!m_readOnly)
+            {
+                (void)recordHotFileAccess(s->cnid, forkType);
+            }
             return static_cast<std::int32_t>(toRead);
         }
 

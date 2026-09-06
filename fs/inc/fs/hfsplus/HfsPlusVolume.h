@@ -26,6 +26,7 @@ namespace fs
         static constexpr std::uint32_t kFormatExtentsNodes = 16;
         static constexpr std::uint32_t kFormatAttributesNodes = 16;
         static constexpr std::uint32_t kFormatJournalBlocks = 32;
+        static constexpr std::uint32_t kFormatHotFilesNodes = 2;
 
         // macOS shows this in Finder and it is the nodeName of the root catalog
         // record; TN1150 requires a non-empty root name.
@@ -257,6 +258,7 @@ namespace fs
             std::array<std::uint8_t, kMaxAllocationBlockSize> m_blockScratch{};
             std::int32_t m_decmpfsOwner = -1;
             ForkData m_hotFilesFork{};
+            std::uint32_t m_hotFilesCnid = 0;
             bool m_hotFilesBound = false;
         };
 

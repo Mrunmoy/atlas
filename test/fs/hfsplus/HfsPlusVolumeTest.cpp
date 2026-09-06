@@ -1098,12 +1098,37 @@ TEST_F(HfsPlusVolumeTest, ReadRecordsHotFileThread)
               static_cast<std::int32_t>(sizeof(msg) - 1));
     ASSERT_EQ(m_vol.close(w), fs::kFsOk);
 
+    // Auto-record on read() must not collide with user data extents.
+    {
+        fs::hfsplus::CatalogLookupResult hl{};
+        ASSERT_EQ(m_vol.catalog().lookup(fs::hfsplus::kCnRootFolder, ".hotfiles.btree", hl),
+                  fs::kFsOk);
+        fs::hfsplus::CatalogFileRecord hf{};
+        ASSERT_EQ(fs::hfsplus::Catalog::decodeFileRecord(hl.recordBuf, hl.recordLen, hf),
+                  fs::kFsOk);
+        fs::hfsplus::CatalogLookupResult fl{};
+        ASSERT_EQ(m_vol.catalog().lookup(fs::hfsplus::kCnRootFolder, "hot.txt", fl), fs::kFsOk);
+        fs::hfsplus::CatalogFileRecord ff{};
+        ASSERT_EQ(fs::hfsplus::Catalog::decodeFileRecord(fl.recordBuf, fl.recordLen, ff),
+                  fs::kFsOk);
+        const std::uint32_t hotStart = hf.dataFork.extents[0].startBlock;
+        const std::uint32_t hotEnd = hotStart + hf.dataFork.extents[0].blockCount;
+        const std::uint32_t fileStart = ff.dataFork.extents[0].startBlock;
+        EXPECT_GE(fileStart, hotEnd);
+    }
+
     fs::hfsplus::CatalogLookupResult fileLr{};
     ASSERT_EQ(m_vol.catalog().lookup(fs::hfsplus::kCnRootFolder, "hot.txt", fileLr), fs::kFsOk);
     fs::hfsplus::CatalogFileRecord fileFr{};
     ASSERT_EQ(fs::hfsplus::Catalog::decodeFileRecord(fileLr.recordBuf, fileLr.recordLen, fileFr),
               fs::kFsOk);
-    ASSERT_EQ(m_vol.recordHotFileAccess(fileFr.fileId, fs::hfsplus::kForkTypeData), fs::kFsOk);
+
+    const std::int32_t r = m_vol.open("/hot.txt", fs::kFsRead);
+    ASSERT_GE(r, 0);
+    char buf[8]{};
+    ASSERT_EQ(m_vol.read(r, reinterpret_cast<std::uint8_t *>(buf), sizeof(buf)), 3);
+    EXPECT_STREQ(buf, "hot");
+    ASSERT_EQ(m_vol.close(r), fs::kFsOk);
 
     fs::hfsplus::CatalogLookupResult lr{};
     ASSERT_EQ(m_vol.catalog().lookup(fs::hfsplus::kCnRootFolder, ".hotfiles.btree", lr),
