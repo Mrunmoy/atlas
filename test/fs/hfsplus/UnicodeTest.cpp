@@ -186,6 +186,75 @@ TEST(HfsPlusUnicode, IgnorablesHfsPlusVsHfsx)
     EXPECT_NE(UnicodeConverter::compareUtf16Be(withIgn.data(), 3, plain.data(), 2, true), 0);
 }
 
+TEST(HfsPlusUnicode, Utf8HiraganaGaToNfd)
+{
+    const char utf8[] = "\xe3\x81\x8c";  // U+304C GA (NFC)
+    std::array<std::uint16_t, 8> out{};
+    const std::uint16_t n = UnicodeConverter::utf8ToHfsPlusUtf16(
+        utf8, out.data(), static_cast<std::uint16_t>(out.size()));
+    ASSERT_EQ(n, 2u);
+    EXPECT_EQ(out[0], 0x304B);
+    EXPECT_EQ(out[1], 0x3099);
+}
+
+TEST(HfsPlusUnicode, NfdDecomposesHiraganaKatakana)
+{
+    // U+304C HIRAGANA LETTER GA -> KA + combining voiced sound mark
+    {
+        const std::array<std::uint16_t, 1> nfc = {0x304C};
+        std::array<std::uint16_t, 4> nfd{};
+        const std::uint16_t n = UnicodeConverter::toHfsPlusNfd(
+            nfc.data(), 1, nfd.data(), static_cast<std::uint16_t>(nfd.size()));
+        ASSERT_EQ(n, 2u);
+        EXPECT_EQ(nfd[0], 0x304B);
+        EXPECT_EQ(nfd[1], 0x3099);
+    }
+    // U+30AC KATAKANA LETTER GA
+    {
+        const std::array<std::uint16_t, 1> nfc = {0x30AC};
+        std::array<std::uint16_t, 4> nfd{};
+        const std::uint16_t n = UnicodeConverter::toHfsPlusNfd(
+            nfc.data(), 1, nfd.data(), static_cast<std::uint16_t>(nfd.size()));
+        ASSERT_EQ(n, 2u);
+        EXPECT_EQ(nfd[0], 0x30AB);
+        EXPECT_EQ(nfd[1], 0x3099);
+    }
+    // U+3071 HIRAGANA LETTER PA -> HA + semi-voiced
+    {
+        const std::array<std::uint16_t, 1> nfc = {0x3071};
+        std::array<std::uint16_t, 4> nfd{};
+        const std::uint16_t n = UnicodeConverter::toHfsPlusNfd(
+            nfc.data(), 1, nfd.data(), static_cast<std::uint16_t>(nfd.size()));
+        ASSERT_EQ(n, 2u);
+        EXPECT_EQ(nfd[0], 0x306F);
+        EXPECT_EQ(nfd[1], 0x309A);
+    }
+}
+
+TEST(HfsPlusUnicode, NfdDecomposesArabicAndIndic)
+{
+    // U+0622 ARABIC LETTER ALEF WITH MADDA ABOVE
+    {
+        const std::array<std::uint16_t, 1> nfc = {0x0622};
+        std::array<std::uint16_t, 4> nfd{};
+        const std::uint16_t n = UnicodeConverter::toHfsPlusNfd(
+            nfc.data(), 1, nfd.data(), static_cast<std::uint16_t>(nfd.size()));
+        ASSERT_EQ(n, 2u);
+        EXPECT_EQ(nfd[0], 0x0627);
+        EXPECT_EQ(nfd[1], 0x0653);
+    }
+    // U+0929 DEVANAGARI LETTER NNNA
+    {
+        const std::array<std::uint16_t, 1> nfc = {0x0929};
+        std::array<std::uint16_t, 4> nfd{};
+        const std::uint16_t n = UnicodeConverter::toHfsPlusNfd(
+            nfc.data(), 1, nfd.data(), static_cast<std::uint16_t>(nfd.size()));
+        ASSERT_EQ(n, 2u);
+        EXPECT_EQ(nfd[0], 0x0928);
+        EXPECT_EQ(nfd[1], 0x093C);
+    }
+}
+
 TEST(HfsPlusUnicode, HangulSyllableDecomposes)
 {
     // U+AC00 (가) -> U+1100 U+1161

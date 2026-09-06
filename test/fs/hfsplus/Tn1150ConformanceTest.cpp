@@ -84,6 +84,14 @@ TEST_F(Tn1150ConformanceTest, JournaledFormatChecklist)
         EXPECT_NE(st.attributes & fs::kAttrDirectory, 0);
     }
 
+    // Hiragana GA: NFC U+304C vs NFD KA+voiced mark
+    {
+        ASSERT_EQ(m_vol.mkdir("/gate/\xe3\x81\x8c"), fs::kFsOk);
+        fs::FileStat st{};
+        EXPECT_EQ(m_vol.stat("/gate/\xe3\x81\x8b\xe3\x82\x99", st), fs::kFsOk);
+        EXPECT_NE(st.attributes & fs::kAttrDirectory, 0);
+    }
+
     std::uint32_t errors = 0;
     EXPECT_EQ(m_vol.check(errors), fs::kFsOk);
     EXPECT_EQ(errors, 0u);
