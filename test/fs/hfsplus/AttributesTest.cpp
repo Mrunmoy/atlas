@@ -201,6 +201,27 @@ TEST_F(AttributesTest, MultipleAttributesListAndReplace)
     EXPECT_TRUE(sawB);
 }
 
+TEST_F(AttributesTest, LargeInlineValueRoundTrip)
+{
+    ASSERT_EQ(m_vol.open("/wide.txt", fs::kFsCreate | fs::kFsWrite | fs::kFsRead), 0);
+    ASSERT_EQ(m_vol.close(0), fs::kFsOk);
+
+    std::array<std::uint8_t, 1500> payload{};
+    for (std::size_t i = 0; i < payload.size(); ++i)
+    {
+        payload[i] = static_cast<std::uint8_t>(i & 0xffu);
+    }
+    ASSERT_EQ(m_vol.setxattr("/wide.txt", "user.wide", payload.data(),
+                             static_cast<std::uint32_t>(payload.size())),
+              fs::kFsOk);
+
+    std::array<std::uint8_t, 1500> got{};
+    const std::int32_t n = m_vol.getxattr("/wide.txt", "user.wide", got.data(),
+                                          static_cast<std::uint32_t>(got.size()));
+    ASSERT_EQ(n, static_cast<std::int32_t>(payload.size()));
+    EXPECT_EQ(std::memcmp(got.data(), payload.data(), payload.size()), 0);
+}
+
 TEST_F(AttributesTest, RejectsOversizedInlineValue)
 {
     ASSERT_EQ(m_vol.open("/big.txt", fs::kFsCreate | fs::kFsWrite | fs::kFsRead), 0);

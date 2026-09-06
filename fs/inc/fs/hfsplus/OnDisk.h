@@ -148,8 +148,10 @@ namespace fs
             static_cast<std::uint16_t>(kAttrKeyMinLength + kMaxAttrNameLen * 2);
         // HFSPlusAttrData header: recordType + reserved[2] + attrSize.
         static constexpr std::uint16_t kAttrInlineHeaderSize = 16;
-        // MVP inline cap (node still has room for larger values; enlarge later).
-        static constexpr std::uint16_t kAttrInlineMaxSize = 512;
+        // Inline attr payload cap: fits in a 4 KiB attributes leaf with a max-length
+        // key and AttrData header (TN1150 inline records; fork-data still available
+        // for larger values via encodeForkDataRecord).
+        static constexpr std::uint16_t kAttrInlineMaxSize = 2048;
         static constexpr std::uint16_t kAttrInlineRecordMax =
             static_cast<std::uint16_t>(kAttrInlineHeaderSize + kAttrInlineMaxSize);
         // HFSPlusAttrForkData: recordType + reserved + ForkData.
