@@ -7,6 +7,7 @@
 
 #include <array>
 #include <cstring>
+#include <vector>
 
 namespace
 {
@@ -222,15 +223,79 @@ TEST_F(AttributesTest, LargeInlineValueRoundTrip)
     EXPECT_EQ(std::memcmp(got.data(), payload.data(), payload.size()), 0);
 }
 
-TEST_F(AttributesTest, RejectsOversizedInlineValue)
+TEST_F(AttributesTest, ForkDataRoundTripAndRemount)
 {
     ASSERT_EQ(m_vol.open("/big.txt", fs::kFsCreate | fs::kFsWrite | fs::kFsRead), 0);
     ASSERT_EQ(m_vol.close(0), fs::kFsOk);
 
-    std::array<std::uint8_t, fs::hfsplus::kAttrInlineMaxSize + 1> big{};
-    big.fill(0xAB);
-    EXPECT_EQ(m_vol.setxattr("/big.txt", "user.big", big.data(),
+    constexpr std::uint32_t kSize = fs::hfsplus::kAttrInlineMaxSize + 1;
+    std::array<std::uint8_t, kSize> big{};
+    for (std::uint32_t i = 0; i < kSize; ++i)
+    {
+        big[i] = static_cast<std::uint8_t>(i & 0xffu);
+    }
+
+    const std::uint32_t freeBefore = m_vol.volumeHeader().freeBlocks;
+    ASSERT_EQ(m_vol.setxattr("/big.txt", "user.big", big.data(), kSize), fs::kFsOk);
+    EXPECT_LT(m_vol.volumeHeader().freeBlocks, freeBefore);
+
+    const std::int32_t need = m_vol.getxattr("/big.txt", "user.big", nullptr, 0);
+    ASSERT_EQ(need, static_cast<std::int32_t>(kSize));
+
+    std::array<std::uint8_t, kSize> got{};
+    ASSERT_EQ(m_vol.getxattr("/big.txt", "user.big", got.data(), kSize),
+              static_cast<std::int32_t>(kSize));
+    EXPECT_EQ(std::memcmp(got.data(), big.data(), kSize), 0);
+
+    ASSERT_EQ(m_vol.unmount(), fs::kFsOk);
+    ASSERT_EQ(m_vol.mount(), fs::kFsOk);
+    std::array<std::uint8_t, kSize> again{};
+    ASSERT_EQ(m_vol.getxattr("/big.txt", "user.big", again.data(), kSize),
+              static_cast<std::int32_t>(kSize));
+    EXPECT_EQ(std::memcmp(again.data(), big.data(), kSize), 0);
+
+    const std::uint32_t freeMid = m_vol.volumeHeader().freeBlocks;
+    ASSERT_EQ(m_vol.removexattr("/big.txt", "user.big"), fs::kFsOk);
+    EXPECT_GT(m_vol.volumeHeader().freeBlocks, freeMid);
+    EXPECT_EQ(m_vol.getxattr("/big.txt", "user.big", nullptr, 0), fs::kFsErrNotFound);
+}
+
+TEST_F(AttributesTest, ForkDataReplaceWithInlineFreesBlocks)
+{
+    ASSERT_EQ(m_vol.open("/swap.txt", fs::kFsCreate | fs::kFsWrite | fs::kFsRead), 0);
+    ASSERT_EQ(m_vol.close(0), fs::kFsOk);
+
+    std::array<std::uint8_t, fs::hfsplus::kAttrInlineMaxSize + 16> big{};
+    big.fill(0x5A);
+    ASSERT_EQ(m_vol.setxattr("/swap.txt", "user.v", big.data(),
                              static_cast<std::uint32_t>(big.size())),
+              fs::kFsOk);
+    const std::uint32_t freeAfterFork = m_vol.volumeHeader().freeBlocks;
+
+    const std::uint8_t small[] = {'o', 'k'};
+    ASSERT_EQ(m_vol.setxattr("/swap.txt", "user.v", small, 2), fs::kFsOk);
+    EXPECT_GT(m_vol.volumeHeader().freeBlocks, freeAfterFork);
+
+    std::uint8_t got[4]{};
+    ASSERT_EQ(m_vol.getxattr("/swap.txt", "user.v", got, 4), 2);
+    EXPECT_EQ(got[0], 'o');
+    EXPECT_EQ(got[1], 'k');
+}
+
+TEST_F(AttributesTest, RejectsOversizedForkDataValue)
+{
+    ASSERT_EQ(m_vol.open("/huge.txt", fs::kFsCreate | fs::kFsWrite | fs::kFsRead), 0);
+    ASSERT_EQ(m_vol.close(0), fs::kFsOk);
+
+    // Size query path: allocate on stack only the max+1 would be huge; use set with
+    // a reported size via a small buffer is invalid — call allocate path by size
+    // through setxattr which checks kAttrForkDataMaxSize before reading all bytes.
+    // Use a heap-free pattern: pass nullptr with size > max is rejected as Invalid;
+    // pass a 1-byte buffer with oversized length is also Invalid. Cap check uses
+    // bufSize alone when buf non-null — fill max+1 would need 64KiB+1 stack.
+    std::vector<std::uint8_t> huge(fs::hfsplus::kAttrForkDataMaxSize + 1u, 0xCD);
+    EXPECT_EQ(m_vol.setxattr("/huge.txt", "user.huge", huge.data(),
+                             static_cast<std::uint32_t>(huge.size())),
               fs::kFsErrNoSpace);
 }
 

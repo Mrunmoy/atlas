@@ -2013,6 +2013,39 @@ namespace fs
             return m_catalog.resolvePath(path, outCnid);
         }
 
+        std::int32_t HfsPlusVolume::allocateAttrFork(std::uint32_t byteSize, ForkData &outFork)
+        {
+            outFork = {};
+            if (byteSize == 0 || m_io.blockSize() == 0)
+            {
+                return kFsErrInvalid;
+            }
+            if (byteSize > kAttrForkDataMaxSize)
+            {
+                return kFsErrNoSpace;
+            }
+
+            const std::uint32_t bs = m_io.blockSize();
+            const std::uint32_t needBlocks = (byteSize + bs - 1) / bs;
+            std::uint32_t start = 0;
+            const std::int32_t al = allocateBlocks(needBlocks, m_vh.nextAllocation, start);
+            if (al != kFsOk)
+            {
+                return al;
+            }
+            const std::int32_t ae = ExtentMap::appendExtent(outFork, start, needBlocks);
+            if (ae != kFsOk)
+            {
+                (void)m_alloc.clearRange(start, needBlocks);
+                m_vh.freeBlocks += needBlocks;
+                return ae;
+            }
+            outFork.logicalSize = byteSize;
+            outFork.clumpSize = bs;
+            m_vh.nextAllocation = start + needBlocks;
+            return kFsOk;
+        }
+
         std::int32_t HfsPlusVolume::loadDecmpfsIntoSlot(OpenSlot &slot)
         {
             std::array<std::uint8_t, kAttrInlineMaxSize> attr{};
@@ -2208,6 +2241,38 @@ namespace fs
             {
                 return rp;
             }
+
+            std::uint32_t recType = 0;
+            ForkData fork{};
+            const std::int32_t ir = m_attributes.inspect(cnid, name, recType, fork);
+            if (ir != kFsOk)
+            {
+                return ir;
+            }
+
+            if (recType == kAttrRecForkData)
+            {
+                if (bufSize == 0 || buf == nullptr)
+                {
+                    return static_cast<std::int32_t>(fork.logicalSize);
+                }
+                if (bufSize < fork.logicalSize)
+                {
+                    return kFsErrNoSpace;
+                }
+                if (fork.logicalSize == 0)
+                {
+                    return 0;
+                }
+                const std::int32_t rr =
+                    ExtentMap::readFork(m_io, fork, 0, buf, static_cast<std::uint32_t>(fork.logicalSize));
+                if (rr != kFsOk)
+                {
+                    return rr;
+                }
+                return static_cast<std::int32_t>(fork.logicalSize);
+            }
+
             return m_attributes.get(cnid, name, buf, bufSize);
         }
 
@@ -2218,6 +2283,10 @@ namespace fs
             {
                 return kFsErrReadOnly;
             }
+            if (bufSize > 0 && buf == nullptr)
+            {
+                return kFsErrInvalid;
+            }
             std::uint32_t cnid = 0;
             const std::int32_t rp = resolveXattrCnid(path, cnid);
             if (rp != kFsOk)
@@ -2225,16 +2294,63 @@ namespace fs
                 return rp;
             }
 
+            std::uint32_t oldType = 0;
+            ForkData oldFork{};
+            bool hadOld = false;
+            {
+                const std::int32_t ir = m_attributes.inspect(cnid, name, oldType, oldFork);
+                if (ir == kFsOk)
+                {
+                    hadOld = true;
+                }
+                else if (ir != kFsErrNotFound)
+                {
+                    return ir;
+                }
+            }
+
             const std::int32_t jb = m_journal.begin();
             if (jb != kFsOk)
             {
                 return jb;
             }
-            const std::int32_t sx = m_attributes.set(cnid, name, buf, bufSize);
+
+            ForkData newFork{};
+            std::int32_t sx = kFsOk;
+            if (bufSize <= kAttrInlineMaxSize)
+            {
+                sx = m_attributes.set(cnid, name, buf, bufSize);
+            }
+            else
+            {
+                sx = allocateAttrFork(bufSize, newFork);
+                if (sx == kFsOk)
+                {
+                    sx = ExtentMap::writeFork(m_io, newFork, 0, buf, bufSize);
+                }
+                if (sx == kFsOk)
+                {
+                    sx = m_attributes.setForkData(cnid, name, newFork);
+                }
+                if (sx != kFsOk && newFork.totalBlocks != 0)
+                {
+                    (void)freeInlineForkExtents(newFork);
+                }
+            }
             if (sx != kFsOk)
             {
                 (void)m_journal.abort();
                 return sx;
+            }
+
+            if (hadOld && oldType == kAttrRecForkData)
+            {
+                const std::int32_t fr = freeInlineForkExtents(oldFork);
+                if (fr != kFsOk)
+                {
+                    (void)m_journal.abort();
+                    return fr;
+                }
             }
 
             // Reflect attribute presence in the catalog file flags (TN1150 / Apple).
@@ -2302,6 +2418,14 @@ namespace fs
                 return rp;
             }
 
+            std::uint32_t recType = 0;
+            ForkData fork{};
+            const std::int32_t ir = m_attributes.inspect(cnid, name, recType, fork);
+            if (ir != kFsOk)
+            {
+                return ir;
+            }
+
             const std::int32_t jb = m_journal.begin();
             if (jb != kFsOk)
             {
@@ -2312,6 +2436,15 @@ namespace fs
             {
                 (void)m_journal.abort();
                 return rx;
+            }
+            if (recType == kAttrRecForkData)
+            {
+                const std::int32_t fr = freeInlineForkExtents(fork);
+                if (fr != kFsOk)
+                {
+                    (void)m_journal.abort();
+                    return fr;
+                }
             }
             const std::int32_t af = m_alloc.flush();
             if (af != kFsOk)

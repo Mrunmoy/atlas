@@ -286,12 +286,67 @@ namespace fs
                 return static_cast<std::int32_t>(payloadSize);
             }
 
-            if (recType == kAttrRecForkData || recType == kAttrRecExtents)
+            if (recType == kAttrRecForkData)
             {
-                // Fork-backed attributes are sketched but not read in M12 MVP.
+                ForkData fork{};
+                const std::int32_t dr = decodeForkDataRecord(data, dataLen, fork);
+                if (dr != kFsOk)
+                {
+                    return dr;
+                }
+                if (bufSize == 0 || buf == nullptr)
+                {
+                    return static_cast<std::int32_t>(fork.logicalSize);
+                }
+                // Payload lives in the attr fork; volume layer streams via BlockIo.
+                return kFsErrInvalid;
+            }
+
+            if (recType == kAttrRecExtents)
+            {
                 return kFsErrInvalid;
             }
             return kFsErrCorrupt;
+        }
+
+        std::int32_t Attributes::replaceRecord(std::uint32_t fileId, const std::uint16_t *nameBe,
+                                               std::uint16_t nameLen, const std::uint8_t *rec,
+                                               std::uint16_t recLen)
+        {
+            if (m_tree == nullptr || rec == nullptr || recLen == 0)
+            {
+                return kFsErrInvalid;
+            }
+
+            std::uint16_t keyLen = 0;
+            const std::int32_t ek =
+                encodeAttrKey(fileId, 0, nameBe, nameLen, m_keyScratch.data(),
+                              static_cast<std::uint16_t>(m_keyScratch.size()), keyLen);
+            if (ek != kFsOk)
+            {
+                return ek;
+            }
+
+            std::uint32_t nodeNum = 0;
+            std::uint16_t recIndex = 0;
+            bool found = false;
+            const std::int32_t lk = lookup(fileId, nameBe, nameLen, nodeNum, recIndex, found);
+            if (lk != kFsOk)
+            {
+                return lk;
+            }
+
+            if (found)
+            {
+                const std::int32_t rm =
+                    m_tree->remove(m_keyScratch.data(), keyLen, attrKeyCompare, nullptr);
+                if (rm != kFsOk)
+                {
+                    return rm;
+                }
+            }
+
+            return m_tree->insert(m_keyScratch.data(), keyLen, rec, recLen, attrKeyCompare, nullptr);
         }
 
         std::int32_t Attributes::set(std::uint32_t fileId, const char *utf8Name,
@@ -313,15 +368,6 @@ namespace fs
                 return nk;
             }
 
-            std::uint16_t keyLen = 0;
-            const std::int32_t ek =
-                encodeAttrKey(fileId, 0, m_nameScratch.data(), nameLen, m_keyScratch.data(),
-                              static_cast<std::uint16_t>(m_keyScratch.size()), keyLen);
-            if (ek != kFsOk)
-            {
-                return ek;
-            }
-
             std::uint16_t recLen = 0;
             const std::int32_t er =
                 encodeInlineRecord(data, dataLen, m_recScratch.data(),
@@ -329,6 +375,53 @@ namespace fs
             if (er != kFsOk)
             {
                 return er;
+            }
+
+            return replaceRecord(fileId, m_nameScratch.data(), nameLen, m_recScratch.data(), recLen);
+        }
+
+        std::int32_t Attributes::setForkData(std::uint32_t fileId, const char *utf8Name,
+                                             const ForkData &fork)
+        {
+            if (m_tree == nullptr)
+            {
+                return kFsErrInvalid;
+            }
+
+            std::uint16_t nameLen = 0;
+            const std::int32_t nk = nameToUtf16(utf8Name, nameLen);
+            if (nk != kFsOk)
+            {
+                return nk;
+            }
+
+            std::uint16_t recLen = 0;
+            const std::int32_t er =
+                encodeForkDataRecord(fork, m_recScratch.data(),
+                                     static_cast<std::uint16_t>(m_recScratch.size()), recLen);
+            if (er != kFsOk)
+            {
+                return er;
+            }
+
+            return replaceRecord(fileId, m_nameScratch.data(), nameLen, m_recScratch.data(), recLen);
+        }
+
+        std::int32_t Attributes::inspect(std::uint32_t fileId, const char *utf8Name,
+                                         std::uint32_t &recType, ForkData &forkOut)
+        {
+            recType = 0;
+            forkOut = {};
+            if (m_tree == nullptr)
+            {
+                return kFsErrInvalid;
+            }
+
+            std::uint16_t nameLen = 0;
+            const std::int32_t nk = nameToUtf16(utf8Name, nameLen);
+            if (nk != kFsOk)
+            {
+                return nk;
             }
 
             std::uint32_t nodeNum = 0;
@@ -340,19 +433,38 @@ namespace fs
             {
                 return lk;
             }
-
-            if (found)
+            if (!found)
             {
-                const std::int32_t rm =
-                    m_tree->remove(m_keyScratch.data(), keyLen, attrKeyCompare, nullptr);
-                if (rm != kFsOk)
-                {
-                    return rm;
-                }
+                return kFsErrNotFound;
             }
 
-            return m_tree->insert(m_keyScratch.data(), keyLen, m_recScratch.data(), recLen,
-                                  attrKeyCompare, nullptr);
+            const std::int32_t rn = m_tree->readNode(nodeNum);
+            if (rn != kFsOk)
+            {
+                return rn;
+            }
+
+            std::uint16_t dataLen = 0;
+            const std::uint8_t *data = m_tree->recordData(recIndex, dataLen);
+            if (data == nullptr || dataLen < 4)
+            {
+                return kFsErrCorrupt;
+            }
+
+            recType = loadBe32(data);
+            if (recType == kAttrRecInlineData)
+            {
+                return kFsOk;
+            }
+            if (recType == kAttrRecForkData)
+            {
+                return decodeForkDataRecord(data, dataLen, forkOut);
+            }
+            if (recType == kAttrRecExtents)
+            {
+                return kFsOk;
+            }
+            return kFsErrCorrupt;
         }
 
         std::int32_t Attributes::remove(std::uint32_t fileId, const char *utf8Name)

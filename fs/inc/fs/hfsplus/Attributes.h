@@ -1,8 +1,8 @@
 #pragma once
 
 // HFS+ Attributes File B-tree (TN1150 CNID 8): extended attributes.
-// Keys: file CNID + UTF-16 BE name (+ startBlock). Inline data MVP;
-// fork-data / extents record layouts are encoded for future use.
+// Keys: file CNID + UTF-16 BE name (+ startBlock). Inline (≤2 KiB) or
+// AttrForkData (payload in ABNs). AttrExtents records are not written yet.
 // Static scratch; no heap.
 
 #include "fs/Types.h"
@@ -29,11 +29,23 @@ namespace fs
 
             // Returns value size (>=0), or a negative kFsErr*.
             // bufSize==0 (or buf==nullptr): size query only.
+            // Inline values are copied here; fork-data size queries return
+            // logicalSize — callers must read fork bytes via BlockIo.
             std::int32_t get(std::uint32_t fileId, const char *utf8Name, std::uint8_t *buf,
                              std::uint32_t bufSize);
 
             std::int32_t set(std::uint32_t fileId, const char *utf8Name, const std::uint8_t *data,
                              std::uint32_t dataLen);
+
+            // Insert/replace an AttrForkData record (caller owns ABN allocation).
+            std::int32_t setForkData(std::uint32_t fileId, const char *utf8Name,
+                                     const ForkData &fork);
+
+            // Classify an existing attribute. On success sets recType to
+            // kAttrRecInlineData / kAttrRecForkData / ...; forkOut is filled for
+            // fork-data records only.
+            std::int32_t inspect(std::uint32_t fileId, const char *utf8Name,
+                                 std::uint32_t &recType, ForkData &forkOut);
 
             std::int32_t remove(std::uint32_t fileId, const char *utf8Name);
 
@@ -54,7 +66,6 @@ namespace fs
                                                    const std::uint8_t *&outData,
                                                    std::uint32_t &outSize);
 
-            // Sketched for large attrs (M12 MVP does not allocate forks).
             static std::int32_t encodeForkDataRecord(const ForkData &fork, std::uint8_t *out,
                                                      std::uint16_t outMax, std::uint16_t &outLen);
 
@@ -69,6 +80,9 @@ namespace fs
             std::int32_t lookup(std::uint32_t fileId, const std::uint16_t *nameBe,
                                 std::uint16_t nameLen, std::uint32_t &nodeNum,
                                 std::uint16_t &recIndex, bool &found);
+            std::int32_t replaceRecord(std::uint32_t fileId, const std::uint16_t *nameBe,
+                                       std::uint16_t nameLen, const std::uint8_t *rec,
+                                       std::uint16_t recLen);
 
             BTree *m_tree = nullptr;
             std::array<std::uint16_t, kMaxAttrNameLen> m_nameScratch{};

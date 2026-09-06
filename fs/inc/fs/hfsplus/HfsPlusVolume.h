@@ -213,6 +213,7 @@ namespace fs
             static std::int32_t extendAttributesHandler(void *ctx, std::uint32_t addNodes);
             std::int32_t persistVolumeHeaderAt(std::uint64_t byteOffset);
             std::int32_t resolveXattrCnid(const char *path, std::uint32_t &outCnid);
+            std::int32_t allocateAttrFork(std::uint32_t byteSize, ForkData &outFork);
             std::int32_t loadDecmpfsIntoSlot(OpenSlot &slot);
             std::int32_t parentAndName(const char *path, std::uint32_t &parent, char *nameOut);
             std::int32_t findOpenSlot();
