@@ -71,6 +71,10 @@ namespace fs
 
             std::int32_t removeOverflowForFile(std::uint32_t fileId, std::uint8_t forkType);
 
+            // TN1150 bad-block file: overflow extents keyed by kCnBadBlockFile (no catalog).
+            // key.startBlock == physical ABN (sparse identity).
+            std::int32_t addBadBlockExtent(std::uint32_t startAbn, std::uint32_t blockCount);
+
             static std::uint16_t encodeExtentKey(std::uint8_t forkType, std::uint32_t fileId,
                                                  std::uint32_t startBlock, std::uint8_t *out,
                                                  std::uint16_t outMax);

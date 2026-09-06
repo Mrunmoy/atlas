@@ -201,7 +201,7 @@ TEST_F(BTreeTest, LeafRecordsHaveNoDataLengthField)
     readRawNode(1, node);
 
     ASSERT_EQ(node[8], fs::hfsplus::kNodeLeaf);
-    ASSERT_EQ(fs::hfsplus::loadBe16(node.data() + 10), 2u);
+    ASSERT_EQ(fs::hfsplus::loadBe16(node.data() + 10), 4u);
 
     const std::uint16_t rec0 = rawRecordOffset(node, 0);
     EXPECT_EQ(rec0, fs::hfsplus::kBtNodeDescSize);
@@ -388,3 +388,194 @@ TEST_F(BTreeTest, DeleteAllRecordsInLeafCollapsesAndReclaimsNode)
     }
     EXPECT_EQ(setBits, after.totalNodes - after.freeNodes);
 }
+
+namespace
+{
+    struct ExtendTestCtx
+    {
+        fs::hfsplus::ForkData *fork = nullptr;
+        std::uint16_t nodeSize = 0;
+        std::uint32_t calls = 0;
+        std::uint32_t lastAddNodes = 0;
+    };
+
+    std::int32_t extendTestHandler(void *ctx, std::uint32_t addNodes)
+    {
+        auto *c = static_cast<ExtendTestCtx *>(ctx);
+        ++c->calls;
+        c->lastAddNodes = addNodes;
+        const std::uint32_t currentNodes =
+            static_cast<std::uint32_t>(c->fork->logicalSize / c->nodeSize);
+        const std::uint64_t need =
+            static_cast<std::uint64_t>(currentNodes + addNodes) * c->nodeSize;
+        const std::uint64_t capacityBytes =
+            static_cast<std::uint64_t>(c->fork->totalBlocks) * fs::hfsplus::kDefaultBlockSize;
+        if (need > capacityBytes)
+        {
+            return fs::kFsErrNoSpace;
+        }
+        c->fork->logicalSize = need;
+        return fs::kFsOk;
+    }
+}  // namespace
+
+TEST(BTree, AllocateNodeExtendsWithinMapCapacity)
+{
+    // Physical fork holds 16 nodes; header claims only 3 used with no free nodes.
+    test::initMockDisk(256);
+    fs::hfsplus::BlockIo io;
+    io.bind(&test::g_mockBlockDev, fs::hfsplus::kDefaultBlockSize);
+
+    constexpr std::uint16_t kNodeSize = fs::hfsplus::kCatalogNodeSize;
+    constexpr std::uint32_t kPhysNodes = 16;
+    fs::hfsplus::ForkData fork{};
+    fork.extents[0].startBlock = 8;
+    fork.extents[0].blockCount = kPhysNodes;
+    fork.totalBlocks = kPhysNodes;
+    fork.logicalSize = static_cast<std::uint64_t>(3) * kNodeSize;
+    fork.clumpSize = kNodeSize;
+
+    NodeBuf nodeBuf{};
+    fs::hfsplus::BTree tree;
+    tree.bind(&io, &fork, nodeBuf.data());
+
+    fs::hfsplus::BtHeader hdr{};
+    hdr.depth = 1;
+    hdr.root = 1;
+    hdr.leafRecords = 0;
+    hdr.firstLeaf = 1;
+    hdr.lastLeaf = 1;
+    hdr.nodeSize = kNodeSize;
+    hdr.maxKeyLength = fs::hfsplus::kCatalogKeyMaxLength;
+    hdr.totalNodes = 3;
+    hdr.freeNodes = 0;
+    hdr.clumpSize = kNodeSize;
+    hdr.btreeType = fs::hfsplus::kBtreeTypeHfs;
+    hdr.keyCompareType = 0xCF;
+    hdr.attributes = fs::hfsplus::kBtBigKeysMask | fs::hfsplus::kBtVariableIndexKeysMask;
+    ASSERT_EQ(tree.writeHeader(hdr), fs::kFsOk);
+
+    // writeHeader with freeNodes=0 marks nodes 0..2 used in the map.
+    ASSERT_EQ(tree.readHeader(hdr), fs::kFsOk);
+    EXPECT_EQ(hdr.totalNodes, 3u);
+    EXPECT_EQ(hdr.freeNodes, 0u);
+    EXPECT_EQ(tree.allocateNode(), 0u) << "no extend handler yet";
+
+    ExtendTestCtx ctx{};
+    ctx.fork = &fork;
+    ctx.nodeSize = kNodeSize;
+    tree.setExtendHandler(extendTestHandler, &ctx);
+
+    const std::uint32_t beforeTotal = hdr.totalNodes;
+    const std::uint32_t n = tree.allocateNode();
+    ASSERT_NE(n, 0u);
+    EXPECT_EQ(n, 3u) << "first newly extended free node";
+    EXPECT_EQ(ctx.calls, 1u);
+    EXPECT_GE(ctx.lastAddNodes, 8u);
+
+    ASSERT_EQ(tree.readHeader(hdr), fs::kFsOk);
+    EXPECT_EQ(hdr.totalNodes, beforeTotal + ctx.lastAddNodes);
+    EXPECT_EQ(hdr.freeNodes, ctx.lastAddNodes - 1);
+    EXPECT_EQ(fork.logicalSize, static_cast<std::uint64_t>(hdr.totalNodes) * kNodeSize);
+
+    // New map bits beyond the old total must be free (clear) except the allocated node.
+    NodeBuf raw{};
+    ASSERT_EQ(fs::hfsplus::ExtentMap::readFork(io, fork, 0, raw.data(), kNodeSize), fs::kFsOk);
+    const std::uint8_t *map = raw.data() + fs::hfsplus::kBtMapRecOffset;
+    for (std::uint32_t i = 0; i < hdr.totalNodes; ++i)
+    {
+        const bool used = (map[i >> 3] & static_cast<std::uint8_t>(0x80u >> (i & 7u))) != 0;
+        if (i < 3 || i == n)
+        {
+            EXPECT_TRUE(used) << "node " << i;
+        }
+        else
+        {
+            EXPECT_FALSE(used) << "node " << i;
+        }
+    }
+}
+
+TEST(BTree, AllocateNodeCreatesMapNodePastHeaderCapacity)
+{
+    // nodeSize=512 => header map capacity 2048; force growth into kNodeMap chain.
+    constexpr std::uint16_t kNodeSize = 512;
+    const std::uint32_t headerCap = fs::hfsplus::BTree::mapRecordCapacity(kNodeSize);
+    const std::uint32_t mapNodeBits = fs::hfsplus::BTree::mapNodeBitCapacity(kNodeSize);
+    ASSERT_EQ(headerCap, 2048u);
+    ASSERT_GT(mapNodeBits, 0u);
+
+    // Allocation blocks are 4096 bytes; each holds 8 nodes of 512.
+    const std::uint32_t kPhysNodes = headerCap + 64;
+    const std::uint32_t physBlocks =
+        (kPhysNodes * kNodeSize + fs::hfsplus::kDefaultBlockSize - 1) /
+        fs::hfsplus::kDefaultBlockSize;
+    test::initMockDisk(4096);
+    fs::hfsplus::BlockIo io;
+    io.bind(&test::g_mockBlockDev, fs::hfsplus::kDefaultBlockSize);
+
+    fs::hfsplus::ForkData fork{};
+    fork.extents[0].startBlock = 8;
+    fork.extents[0].blockCount = physBlocks;
+    fork.totalBlocks = physBlocks;
+    fork.logicalSize = static_cast<std::uint64_t>(headerCap) * kNodeSize;
+    fork.clumpSize = kNodeSize;
+
+    std::array<std::uint8_t, fs::hfsplus::kMaxNodeSize> nodeBuf{};
+    fs::hfsplus::BTree tree;
+    tree.bind(&io, &fork, nodeBuf.data());
+
+    fs::hfsplus::BtHeader hdr{};
+    hdr.depth = 1;
+    hdr.root = 1;
+    hdr.firstLeaf = 1;
+    hdr.lastLeaf = 1;
+    hdr.nodeSize = kNodeSize;
+    hdr.maxKeyLength = fs::hfsplus::kCatalogKeyMaxLength;
+    hdr.totalNodes = headerCap;
+    hdr.freeNodes = 0;
+    hdr.clumpSize = kNodeSize;
+    hdr.btreeType = fs::hfsplus::kBtreeTypeHfs;
+    hdr.keyCompareType = 0xCF;
+    hdr.attributes = fs::hfsplus::kBtBigKeysMask | fs::hfsplus::kBtVariableIndexKeysMask;
+    ASSERT_EQ(tree.writeHeader(hdr), fs::kFsOk);
+
+    // Exhausted with no extender.
+    EXPECT_EQ(tree.allocateNode(), 0u);
+
+    ExtendTestCtx ctx{};
+    ctx.fork = &fork;
+    ctx.nodeSize = kNodeSize;
+    tree.setExtendHandler(extendTestHandler, &ctx);
+
+    const std::uint32_t n = tree.allocateNode();
+    ASSERT_NE(n, 0u);
+    EXPECT_EQ(n, headerCap + 1u) << "first free data node after new map node at headerCap";
+    EXPECT_EQ(ctx.calls, 1u);
+    EXPECT_GE(ctx.lastAddNodes, 9u);  // >= 8 data + 1 map
+
+    ASSERT_EQ(tree.readHeader(hdr), fs::kFsOk);
+    EXPECT_GT(hdr.totalNodes, headerCap);
+    EXPECT_EQ(hdr.freeNodes, ctx.lastAddNodes - 2u);  // map + allocated data used
+
+    // Header fLink points at the map node.
+    std::array<std::uint8_t, kNodeSize> headerRaw{};
+    ASSERT_EQ(fs::hfsplus::ExtentMap::readFork(io, fork, 0, headerRaw.data(), kNodeSize),
+              fs::kFsOk);
+    EXPECT_EQ(headerRaw[8], fs::hfsplus::kNodeHeader);
+    const std::uint32_t mapNodeNum = fs::hfsplus::loadBe32(headerRaw.data());
+    EXPECT_EQ(mapNodeNum, headerCap);
+
+    std::array<std::uint8_t, kNodeSize> mapRaw{};
+    ASSERT_EQ(fs::hfsplus::ExtentMap::readFork(
+                  io, fork, static_cast<std::uint64_t>(mapNodeNum) * kNodeSize, mapRaw.data(),
+                  kNodeSize),
+              fs::kFsOk);
+    EXPECT_EQ(mapRaw[8], fs::hfsplus::kNodeMap);
+    EXPECT_EQ(fs::hfsplus::loadBe32(mapRaw.data()), 0u) << "last map node fLink is zero";
+
+    const std::uint32_t n2 = tree.allocateNode();
+    ASSERT_NE(n2, 0u);
+    EXPECT_EQ(n2, headerCap + 2u);
+}
+

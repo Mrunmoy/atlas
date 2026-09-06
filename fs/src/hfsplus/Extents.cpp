@@ -827,5 +827,45 @@ namespace fs
             }
         }
 
+        std::int32_t ExtentMap::addBadBlockExtent(std::uint32_t startAbn, std::uint32_t blockCount)
+        {
+            if (m_overflowTree == nullptr || blockCount == 0)
+            {
+                return kFsErrInvalid;
+            }
+
+            // Sparse identity: key.startBlock matches physical start (TN1150 bad-block file).
+            std::array<std::uint8_t, kExtentOverflowRecordSize> rec{};
+            std::memset(rec.data(), 0, rec.size());
+            Extent neu{};
+            neu.startBlock = startAbn;
+            neu.blockCount = blockCount;
+            encodeExtentDescriptor(rec.data(), neu);
+
+            std::array<std::uint8_t, kExtentKeyMaxLength> key{};
+            encodeExtentKey(kForkTypeData, kCnBadBlockFile, startAbn, key.data(),
+                            static_cast<std::uint16_t>(key.size()));
+
+            // Replace if the same physical range was already spared.
+            std::uint32_t nodeNum = 0;
+            std::uint16_t recIndex = 0;
+            bool found = false;
+            const std::int32_t sr =
+                m_overflowTree->search(key.data(), kExtentKeyMaxLength, extentKeyCompare, nullptr,
+                                       nodeNum, recIndex, found);
+            if (sr != kFsOk)
+            {
+                return sr;
+            }
+            if (found)
+            {
+                return m_overflowTree->replaceRecordData(key.data(), kExtentKeyMaxLength, rec.data(),
+                                                         kExtentOverflowRecordSize, extentKeyCompare,
+                                                         nullptr);
+            }
+            return m_overflowTree->insert(key.data(), kExtentKeyMaxLength, rec.data(),
+                                          kExtentOverflowRecordSize, extentKeyCompare, nullptr);
+        }
+
     }  // namespace hfsplus
 }  // namespace fs

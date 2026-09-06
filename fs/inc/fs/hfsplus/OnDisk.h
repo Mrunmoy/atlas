@@ -3,6 +3,7 @@
 // HFS+ on-disk constants and packed layout helpers (TN1150 / hfs_format.h).
 // Host-endian structs are filled via Endian load/store -- no packed ABI reliance.
 
+#include "fs/Types.h"
 #include "fs/hfsplus/Endian.h"
 
 #include <array>
@@ -15,10 +16,48 @@ namespace fs
     {
         static constexpr std::uint16_t kSigHfsPlus = 0x482Bu;  // 'H+'
         static constexpr std::uint16_t kSigHfsX = 0x4858u;     // 'HX'
+        static constexpr std::uint16_t kSigHfsMdb = 0x4244u;   // 'BD' classic HFS MDB
         static constexpr std::uint16_t kVersionHfsPlus = 4;
         static constexpr std::uint16_t kVersionHfsX = 5;
         static constexpr std::uint32_t kMountVersionHfsJ = 0x4846534Au;     // 'HFSJ'
         static constexpr std::uint32_t kMountVersionHfsPlus = 0x31302E30u;  // '10.0'
+
+        // Classic HFS Master Directory Block (wrapper) field offsets.
+        static constexpr std::uint32_t kMdbSigOffset = 0;
+        static constexpr std::uint32_t kMdbAlBlkSizOffset = 0x14;
+        static constexpr std::uint32_t kMdbAlBlStOffset = 0x1C;
+        static constexpr std::uint32_t kMdbEmbedSigOffset = 0x7C;
+        static constexpr std::uint32_t kMdbEmbedExtentOffset = 0x7E;
+
+        // VH finderInfo slots used by Mac OS X for hot-file recording times (Mac epoch).
+        static constexpr std::uint32_t kFinderInfoHotFileStart = 5;
+        static constexpr std::uint32_t kFinderInfoHotFileEnd = 6;
+
+        // Hot Files B-tree (TN1150 / Apple hfs_hotfiles.h).
+        static constexpr const char *kHotFilesFileName = ".hotfiles.btree";
+        static constexpr std::uint32_t kHotFileLookupTag = 0xFFFFFFFFu;
+        static constexpr std::uint32_t kHotFileMinTemperature = 24;
+        static constexpr std::uint32_t kHotFileDefaultDuration = 3600u * 60u;  // 60 hours
+        static constexpr std::uint32_t kHotFileDefaultThreshold = 24;
+        static constexpr std::uint32_t kHotFileDefaultMaxFileCount = 1000;
+        // HotFileKey after B-tree keyLength: forkType(1)+pad(1)+temperature(4)+fileID(4).
+        static constexpr std::uint16_t kHotFileKeyLength = 10;
+        // HotFilesInfo in header user-data record (big-endian fields).
+        static constexpr std::uint32_t kHotFilesInfoSize = 32;
+
+        struct HotFilesInfo
+        {
+            std::uint32_t magic = 0;       // 'HOTF' / 0x484F5446 when stamped
+            std::uint32_t version = 1;
+            std::uint32_t duration = 0;    // sample period (seconds)
+            std::uint32_t timebase = 0;    // recording start (Mac epoch)
+            std::uint32_t timeleft = 0;    // remaining in period
+            std::uint32_t threshold = 0;   // admission temperature
+            std::uint32_t maxFileCount = 0;
+            std::uint32_t reserved = 0;
+        };
+
+        static constexpr std::uint32_t kHotFilesInfoMagic = 0x484F5446u;  // 'HOTF'
 
         static constexpr std::uint32_t kVolumeHeaderOffset = 1024;
         static constexpr std::uint32_t kVolumeHeaderSize = 512;
@@ -91,12 +130,47 @@ namespace fs
         // Largest catalog record: a thread with a 255-character name.
         static constexpr std::uint32_t kCatalogRecordMax = 520;
 
+        // Attributes B-tree (TN1150 / hfs_format.h HFSPlusAttr*).
+        static constexpr std::uint32_t kAttrRecInlineData = 0x10;
+        static constexpr std::uint32_t kAttrRecForkData = 0x20;
+        static constexpr std::uint32_t kAttrRecExtents = 0x30;
+        static constexpr std::uint16_t kMaxAttrNameLen = 127;
+        // Key bytes after the B-tree keyLength field: pad(2)+fileID(4)+startBlock(4)+
+        // attrNameLen(2)+name(2*N). Empty name => 12; max name => 266.
+        static constexpr std::uint16_t kAttrKeyMinLength = 12;
+        static constexpr std::uint16_t kAttrKeyMaxLength =
+            static_cast<std::uint16_t>(kAttrKeyMinLength + kMaxAttrNameLen * 2);
+        // HFSPlusAttrData header: recordType + reserved[2] + attrSize.
+        static constexpr std::uint16_t kAttrInlineHeaderSize = 16;
+        // MVP inline cap (node still has room for larger values; enlarge later).
+        static constexpr std::uint16_t kAttrInlineMaxSize = 512;
+        static constexpr std::uint16_t kAttrInlineRecordMax =
+            static_cast<std::uint16_t>(kAttrInlineHeaderSize + kAttrInlineMaxSize);
+        // HFSPlusAttrForkData: recordType + reserved + ForkData.
+        static constexpr std::uint16_t kAttrForkDataRecordSize =
+            static_cast<std::uint16_t>(4 + 4 + kForkDataSize);
+        // HFSPlusAttrExtents: recordType + reserved + 8 extents.
+        static constexpr std::uint16_t kAttrExtentsRecordSize = 4 + 4 + 64;
+
         static constexpr std::uint32_t kHfsPlusHashKey = 0x000000CF;  // case-folding
         static constexpr std::uint32_t kHfsPlusBinaryKey = 0x000000BC;
 
         // Catalog record textEncoding hint (Carbon TextEncoding).
         // HFS+ names are Unicode; MacRoman (0) is the wrong hint for NFD UTF-16.
         static constexpr std::uint32_t kTextEncodingMacUnicode = 0x7Eu;
+
+        // TN1150 hard-link / symlink Finder type+creator (FileInfo in userInfo).
+        static constexpr std::uint32_t kHardLinkFileType = 0x686C6E6Bu;  // 'hlnk'
+        static constexpr std::uint32_t kHfsPlusCreator = 0x6866732Bu;    // 'hfs+'
+        static constexpr std::uint32_t kSymLinkFileType = 0x736C6E6Bu;   // 'slnk'
+        static constexpr std::uint32_t kSymLinkCreator = 0x72686170u;    // 'rhap'
+        static constexpr std::uint16_t kFinderHasBeenInited = 0x0100;
+        static constexpr std::uint16_t kFinderIsInvisible = 0x4000;
+        static constexpr std::uint16_t kFinderNameLocked = 0x1000;
+        // Private metadata folder: four U+0000 + "HFS+ Private Data" (21 units).
+        static constexpr std::uint16_t kPrivateDataNameLen = 21;
+        static constexpr const char *kFirstLinkXattrName = "com.apple.system.hfs.firstlink";
+        static constexpr std::uint32_t kMinLinkReference = 100;
 
         // Apple JournalInfoBlock (hfs_format.h): flags, device_signature[8],
         // offset at 0x24, size at 0x2C.
@@ -106,11 +180,21 @@ namespace fs
         static constexpr std::uint32_t kJiJournalInFsMask = 0x00000001;
         static constexpr std::uint32_t kJiJournalNeedInitMask = 0x00000004;
 
-        // Apple journal_header (vfs_journal.h): magic, endian, start, end, size.
+        // Apple journal_header (vfs_journal.h / TN1150): magic, endian, start, end,
+        // size, blhdr_size, checksum, jhdr_size. Written in host endian of the
+        // creator; ms-os writes big-endian.
         static constexpr std::uint32_t kAppleJournalMagic = 0x4A4E4C78u;  // 'JNLx'
         static constexpr std::uint32_t kAppleJournalEndian = 0x12345678u;
         static constexpr std::uint32_t kAppleJnlStartOffset = 8;
         static constexpr std::uint32_t kAppleJnlEndOffset = 16;
+        static constexpr std::uint32_t kAppleJnlSizeOffset = 24;
+        static constexpr std::uint32_t kAppleJnlBlhdrSizeOffset = 32;
+        static constexpr std::uint32_t kAppleJnlChecksumOffset = 36;
+        static constexpr std::uint32_t kAppleJnlJhdrSizeOffset = 40;
+        // Default sizes for our Apple journal stub (sector-sized header; 1 KiB
+        // block-list header holds dummy + up to 63 block_info entries).
+        static constexpr std::uint32_t kAppleJnlHdrSize = kSectorSize;
+        static constexpr std::uint32_t kAppleBlhdrSize = 1024;
 
         struct Extent
         {
@@ -202,6 +286,87 @@ namespace fs
             p[9] = b.ownerFlags;
             storeBe16(p + 10, b.fileMode);
             storeBe32(p + 12, b.special);
+        }
+
+        inline BsdInfo defaultFileBsdInfo()
+        {
+            BsdInfo b{};
+            b.ownerId = 0;
+            b.groupId = 0;
+            b.fileMode = static_cast<std::uint16_t>(kSIfReg | 0644);
+            return b;
+        }
+
+        inline BsdInfo defaultDirBsdInfo()
+        {
+            BsdInfo b{};
+            b.ownerId = 0;
+            b.groupId = 0;
+            b.fileMode = static_cast<std::uint16_t>(kSIfDir | 0755);
+            return b;
+        }
+
+        inline BsdInfo defaultSymlinkBsdInfo()
+        {
+            BsdInfo b{};
+            b.ownerId = 0;
+            b.groupId = 0;
+            b.fileMode = static_cast<std::uint16_t>(kSIfLnk | 0777);
+            return b;
+        }
+
+        inline void setFinderFileTypeCreator(FinderInfo &info, std::uint32_t type,
+                                             std::uint32_t creator)
+        {
+            storeBe32(info.data() + 0, type);
+            storeBe32(info.data() + 4, creator);
+        }
+
+        inline std::uint32_t finderFileType(const FinderInfo &info)
+        {
+            return loadBe32(info.data() + 0);
+        }
+
+        inline std::uint32_t finderFileCreator(const FinderInfo &info)
+        {
+            return loadBe32(info.data() + 4);
+        }
+
+        inline void setFinderFlags(FinderInfo &info, std::uint16_t flags)
+        {
+            storeBe16(info.data() + 8, flags);
+        }
+
+        inline void fillPrivateDataFolderName(std::uint16_t *out, std::uint16_t outMax,
+                                              std::uint16_t &outLen)
+        {
+            static constexpr char kTail[] = "HFS+ Private Data";
+            outLen = 0;
+            if (out == nullptr || outMax < kPrivateDataNameLen)
+            {
+                return;
+            }
+            out[0] = 0;
+            out[1] = 0;
+            out[2] = 0;
+            out[3] = 0;
+            for (std::uint16_t i = 0; kTail[i] != '\0'; ++i)
+            {
+                out[static_cast<std::uint16_t>(4 + i)] =
+                    static_cast<std::uint16_t>(static_cast<unsigned char>(kTail[i]));
+            }
+            outLen = kPrivateDataNameLen;
+        }
+
+        inline bool isHardLinkFile(const FinderInfo &userInfo)
+        {
+            return finderFileType(userInfo) == kHardLinkFileType &&
+                   finderFileCreator(userInfo) == kHfsPlusCreator;
+        }
+
+        inline bool isSymLinkMode(std::uint16_t fileMode)
+        {
+            return (fileMode & kSIfmt) == kSIfLnk;
         }
 
         inline void readForkData(const std::uint8_t *p, ForkData &f)

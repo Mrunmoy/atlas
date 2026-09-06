@@ -109,10 +109,59 @@ namespace fs
             return s_volume.closedir(dirHandle);
         }
 
+        std::int32_t hfsListxattr(const char *path, char *buf, std::uint32_t bufSize)
+        {
+            return s_volume.listxattr(path, buf, bufSize);
+        }
+
+        std::int32_t hfsGetxattr(const char *path, const char *name, std::uint8_t *buf,
+                                 std::uint32_t bufSize)
+        {
+            return s_volume.getxattr(path, name, buf, bufSize);
+        }
+
+        std::int32_t hfsSetxattr(const char *path, const char *name, const std::uint8_t *buf,
+                                 std::uint32_t bufSize)
+        {
+            return s_volume.setxattr(path, name, buf, bufSize);
+        }
+
+        std::int32_t hfsRemovexattr(const char *path, const char *name)
+        {
+            return s_volume.removexattr(path, name);
+        }
+
+        std::int32_t hfsSymlink(const char *target, const char *linkPath)
+        {
+            return s_volume.symlink(target, linkPath);
+        }
+
+        std::int32_t hfsReadlink(const char *path, char *buf, std::uint32_t bufSize)
+        {
+            return s_volume.readlink(path, buf, bufSize);
+        }
+
+        std::int32_t hfsLink(const char *existingPath, const char *newPath)
+        {
+            return s_volume.link(existingPath, newPath);
+        }
+
+        std::int32_t hfsChmod(const char *path, std::uint16_t mode)
+        {
+            return s_volume.chmod(path, mode);
+        }
+
+        std::int32_t hfsChown(const char *path, std::uint32_t uid, std::uint32_t gid)
+        {
+            return s_volume.chown(path, uid, gid);
+        }
+
         const VolumeOps kHfsPlusOps = {
-            hfsBind,   hfsMount,  hfsUnmount, hfsOpen,     hfsClose,   hfsRead,
-            hfsWrite,  hfsSeek,   hfsStat,    hfsMkdir,    hfsRemove,  hfsFreeSpace,
-            hfsFormat, hfsOpendir, hfsReaddir, hfsClosedir,
+            hfsBind,     hfsMount,   hfsUnmount, hfsOpen,     hfsClose,   hfsRead,
+            hfsWrite,    hfsSeek,    hfsStat,    hfsMkdir,    hfsRemove,  hfsFreeSpace,
+            hfsFormat,   hfsOpendir, hfsReaddir, hfsClosedir, hfsListxattr, hfsGetxattr,
+            hfsSetxattr, hfsRemovexattr, hfsSymlink, hfsReadlink, hfsLink, hfsChmod,
+            hfsChown,
         };
 
         std::int32_t registerHfsPlusBackend()
@@ -123,6 +172,11 @@ namespace fs
 
         [[maybe_unused]] const std::int32_t s_registered = registerHfsPlusBackend();
     }  // namespace
+
+    std::int32_t formatHfsPlus(bool caseSensitive)
+    {
+        return s_volume.format(caseSensitive);
+    }
 }  // namespace fs
 
 extern "C" __attribute__((used)) void msos_fs_register_hfsplus() {}

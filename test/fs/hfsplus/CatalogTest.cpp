@@ -176,12 +176,14 @@ TEST_F(CatalogTest, RenameAcrossFoldersKeepsForkContents)
 TEST_F(CatalogTest, FolderValenceTracksImmediateChildren)
 {
     // fsck_hfs treats a stale valence as a repairable error, so every create,
-    // delete and move has to keep it in step.
-    EXPECT_EQ(folderValenceOnDisk(fs::hfsplus::kCnRootFolder), 0);
+    // delete and move has to keep it in step. Format seeds ".hotfiles.btree".
+    EXPECT_EQ(folderValenceOnDisk(fs::hfsplus::kCnRootFolder), 1);
 
     ASSERT_EQ(m_vol.mkdir("/docs"), fs::kFsOk);
-    EXPECT_EQ(folderValenceOnDisk(fs::hfsplus::kCnRootFolder), 1);
-    EXPECT_EQ(folderValenceOnDisk(16), 0);
+    std::uint32_t docsCnid = 0;
+    ASSERT_EQ(m_vol.catalog().resolvePath("/docs", docsCnid), fs::kFsOk);
+    EXPECT_EQ(folderValenceOnDisk(fs::hfsplus::kCnRootFolder), 2);
+    EXPECT_EQ(folderValenceOnDisk(docsCnid), 0);
 
     for (int i = 0; i < 3; ++i)
     {
@@ -191,33 +193,35 @@ TEST_F(CatalogTest, FolderValenceTracksImmediateChildren)
         ASSERT_GE(h, 0);
         ASSERT_EQ(m_vol.close(h), fs::kFsOk);
     }
-    EXPECT_EQ(folderValenceOnDisk(16), 3);
-    EXPECT_EQ(folderValenceOnDisk(fs::hfsplus::kCnRootFolder), 1);
+    EXPECT_EQ(folderValenceOnDisk(docsCnid), 3);
+    EXPECT_EQ(folderValenceOnDisk(fs::hfsplus::kCnRootFolder), 2);
 
     // Nested folders count once in their parent, not in the grandparent.
     ASSERT_EQ(m_vol.mkdir("/docs/sub"), fs::kFsOk);
-    EXPECT_EQ(folderValenceOnDisk(16), 4);
-    EXPECT_EQ(folderValenceOnDisk(fs::hfsplus::kCnRootFolder), 1);
+    EXPECT_EQ(folderValenceOnDisk(docsCnid), 4);
+    EXPECT_EQ(folderValenceOnDisk(fs::hfsplus::kCnRootFolder), 2);
 
     ASSERT_EQ(m_vol.remove("/docs/f1.bin"), fs::kFsOk);
-    EXPECT_EQ(folderValenceOnDisk(16), 3);
+    EXPECT_EQ(folderValenceOnDisk(docsCnid), 3);
 
     // A move must decrement the old parent and increment the new one.
     ASSERT_EQ(m_vol.rename("/docs/f0.bin", "/moved.bin"), fs::kFsOk);
-    EXPECT_EQ(folderValenceOnDisk(16), 2);
-    EXPECT_EQ(folderValenceOnDisk(fs::hfsplus::kCnRootFolder), 2);
+    EXPECT_EQ(folderValenceOnDisk(docsCnid), 2);
+    EXPECT_EQ(folderValenceOnDisk(fs::hfsplus::kCnRootFolder), 3);
 
     // Renaming in place leaves the count alone.
     ASSERT_EQ(m_vol.rename("/moved.bin", "/still-here.bin"), fs::kFsOk);
-    EXPECT_EQ(folderValenceOnDisk(fs::hfsplus::kCnRootFolder), 2);
+    EXPECT_EQ(folderValenceOnDisk(fs::hfsplus::kCnRootFolder), 3);
 
     ASSERT_EQ(m_vol.remove("/docs/sub"), fs::kFsOk);
-    EXPECT_EQ(folderValenceOnDisk(16), 1);
+    EXPECT_EQ(folderValenceOnDisk(docsCnid), 1);
 }
 
 TEST_F(CatalogTest, ValenceSurvivesRemount)
 {
     ASSERT_EQ(m_vol.mkdir("/keep"), fs::kFsOk);
+    std::uint32_t keepCnid = 0;
+    ASSERT_EQ(m_vol.catalog().resolvePath("/keep", keepCnid), fs::kFsOk);
     const std::int32_t h = m_vol.open("/keep/a.bin", fs::kFsCreate | fs::kFsWrite);
     ASSERT_GE(h, 0);
     ASSERT_EQ(m_vol.close(h), fs::kFsOk);
@@ -225,8 +229,9 @@ TEST_F(CatalogTest, ValenceSurvivesRemount)
     ASSERT_EQ(m_vol.unmount(), fs::kFsOk);
     ASSERT_EQ(m_vol.mount(), fs::kFsOk);
 
-    EXPECT_EQ(folderValenceOnDisk(fs::hfsplus::kCnRootFolder), 1);
-    EXPECT_EQ(folderValenceOnDisk(16), 1);
+    // Root already contains ".hotfiles.btree" from format.
+    EXPECT_EQ(folderValenceOnDisk(fs::hfsplus::kCnRootFolder), 2);
+    EXPECT_EQ(folderValenceOnDisk(keepCnid), 1);
 }
 
 TEST_F(CatalogTest, RemoveNonEmptyDirectoryFails)

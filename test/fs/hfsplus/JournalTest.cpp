@@ -6,6 +6,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <cstring>
 
@@ -243,6 +244,147 @@ TEST_F(JournalTest, FormattedVolumeJournalReplaysOnMount)
     vol.bind(&test::g_mockBlockDev);
     ASSERT_EQ(vol.format(), fs::kFsOk);
     EXPECT_EQ(vol.mount(), fs::kFsOk);
+    EXPECT_EQ(vol.journal().mode(), fs::hfsplus::JournalMode::Apple);
     EXPECT_FALSE(vol.journal().dirty());
     EXPECT_EQ(vol.unmount(), fs::kFsOk);
 }
+
+TEST_F(JournalTest, AppleJournalInjectFailLeavesDirtyAndReplayRestores)
+{
+    static constexpr std::uint32_t kJibAbn = 100;
+    static constexpr std::uint32_t kJournalAbn = 101;
+    static constexpr std::uint32_t kJournalBlocks = 32;
+    static constexpr std::uint32_t kTargetAbn = 50;
+
+    const std::uint64_t jOff =
+        static_cast<std::uint64_t>(kJournalAbn) * fs::hfsplus::kDefaultBlockSize;
+    const std::uint64_t jSize =
+        static_cast<std::uint64_t>(kJournalBlocks) * fs::hfsplus::kDefaultBlockSize;
+
+    fs::hfsplus::Journal apple;
+    apple.bindApple(&m_io, kJibAbn, m_staging.data(), jOff, jSize);
+    ASSERT_EQ(apple.createEmpty(), fs::kFsOk);
+    EXPECT_EQ(apple.mode(), fs::hfsplus::JournalMode::Apple);
+    EXPECT_FALSE(apple.dirty());
+
+    std::array<std::uint8_t, fs::hfsplus::kDefaultBlockSize> original{};
+    original.fill(0xAA);
+    ASSERT_EQ(
+        m_io.writeBlock(kTargetAbn, original.data(), static_cast<std::uint32_t>(original.size())),
+        fs::kFsOk);
+
+    std::array<std::uint8_t, fs::hfsplus::kDefaultBlockSize> updated{};
+    updated.fill(0xBB);
+
+    ASSERT_EQ(apple.begin(), fs::kFsOk);
+    ASSERT_EQ(apple.logBlock(kTargetAbn, updated.data(), static_cast<std::uint32_t>(updated.size())),
+              fs::kFsOk);
+    apple.setInjectFailAfterJournalWrite(true);
+    EXPECT_EQ(apple.commit(), fs::kFsErrIo);
+    EXPECT_TRUE(apple.dirty());
+
+    std::array<std::uint8_t, fs::hfsplus::kDefaultBlockSize> cleared{};
+    cleared.fill(0);
+    ASSERT_EQ(
+        m_io.writeBlock(kTargetAbn, cleared.data(), static_cast<std::uint32_t>(cleared.size())),
+        fs::kFsOk);
+
+    apple.setInjectFailAfterJournalWrite(false);
+    ASSERT_EQ(apple.replay(), fs::kFsOk);
+    EXPECT_FALSE(apple.dirty());
+
+    std::array<std::uint8_t, fs::hfsplus::kDefaultBlockSize> restored{};
+    ASSERT_EQ(
+        m_io.readBlock(kTargetAbn, restored.data(), static_cast<std::uint32_t>(restored.size())),
+        fs::kFsOk);
+    EXPECT_EQ(std::memcmp(restored.data(), updated.data(), updated.size()), 0);
+}
+
+TEST_F(JournalTest, AppleJournalWrappedTransactionReplays)
+{
+    static constexpr std::uint32_t kJibAbn = 100;
+    static constexpr std::uint32_t kJournalAbn = 101;
+    static constexpr std::uint32_t kJournalBlocks = 8;
+    static constexpr std::uint32_t kTargetAbn = 50;
+
+    const std::uint64_t jOff =
+        static_cast<std::uint64_t>(kJournalAbn) * fs::hfsplus::kDefaultBlockSize;
+    const std::uint64_t jSize =
+        static_cast<std::uint64_t>(kJournalBlocks) * fs::hfsplus::kDefaultBlockSize;
+    const std::uint32_t jhdr = fs::hfsplus::kAppleJnlHdrSize;
+    const std::uint32_t blhdr = fs::hfsplus::kAppleBlhdrSize;
+    const std::uint32_t bsize = fs::hfsplus::kDefaultBlockSize;
+
+    fs::hfsplus::Journal apple;
+    apple.bindApple(&m_io, kJibAbn, m_staging.data(), jOff, jSize);
+    ASSERT_EQ(apple.createEmpty(), fs::kFsOk);
+
+    std::array<std::uint8_t, fs::hfsplus::kDefaultBlockSize> updated{};
+    updated.fill(0x5A);
+
+    const std::uint64_t start = jSize - 2048;
+    const std::uint64_t txnLen = blhdr + bsize;
+    const std::uint64_t end = jhdr + ((start - jhdr + txnLen) % (jSize - jhdr));
+
+    std::array<std::uint8_t, fs::hfsplus::kAppleBlhdrSize> hdr{};
+    fs::hfsplus::storeBe16(hdr.data() + 0, 32);
+    fs::hfsplus::storeBe16(hdr.data() + 2, 2);
+    fs::hfsplus::storeBe32(hdr.data() + 4, static_cast<std::uint32_t>(txnLen));
+    fs::hfsplus::storeBe64(hdr.data() + 16 + 16,
+                           static_cast<std::uint64_t>(kTargetAbn) *
+                               (fs::hfsplus::kDefaultBlockSize / fs::kSectorSize));
+    fs::hfsplus::storeBe32(hdr.data() + 16 + 16 + 8, bsize);
+
+    const std::uint32_t first = static_cast<std::uint32_t>(
+        std::min(static_cast<std::uint64_t>(blhdr), jSize - start));
+    ASSERT_EQ(m_io.writeBytes(jOff + start, hdr.data(), first), fs::kFsOk);
+    if (first < blhdr)
+    {
+        ASSERT_EQ(m_io.writeBytes(jOff + jhdr, hdr.data() + first, blhdr - first), fs::kFsOk);
+    }
+
+    std::uint64_t dataOff = 0;
+    if (start + blhdr <= jSize)
+    {
+        dataOff = start + blhdr;
+    }
+    else
+    {
+        dataOff = jhdr + (blhdr - (jSize - start));
+    }
+    const std::uint32_t dfirst = static_cast<std::uint32_t>(
+        std::min(static_cast<std::uint64_t>(bsize), jSize - dataOff));
+    ASSERT_EQ(m_io.writeBytes(jOff + dataOff, updated.data(), dfirst), fs::kFsOk);
+    if (dfirst < bsize)
+    {
+        ASSERT_EQ(m_io.writeBytes(jOff + jhdr, updated.data() + dfirst, bsize - dfirst),
+                  fs::kFsOk);
+    }
+
+    std::array<std::uint8_t, fs::hfsplus::kAppleJnlHdrSize> jh{};
+    fs::hfsplus::storeBe32(jh.data(), fs::hfsplus::kAppleJournalMagic);
+    fs::hfsplus::storeBe32(jh.data() + 4, fs::hfsplus::kAppleJournalEndian);
+    fs::hfsplus::storeBe64(jh.data() + fs::hfsplus::kAppleJnlStartOffset, start);
+    fs::hfsplus::storeBe64(jh.data() + fs::hfsplus::kAppleJnlEndOffset, end);
+    fs::hfsplus::storeBe64(jh.data() + fs::hfsplus::kAppleJnlSizeOffset, jSize);
+    fs::hfsplus::storeBe32(jh.data() + fs::hfsplus::kAppleJnlBlhdrSizeOffset, blhdr);
+    fs::hfsplus::storeBe32(jh.data() + fs::hfsplus::kAppleJnlJhdrSizeOffset, jhdr);
+    const std::uint32_t ck =
+        fs::hfsplus::Journal::appleChecksum(jh.data(), fs::hfsplus::kAppleJnlJhdrSizeOffset + 4);
+    fs::hfsplus::storeBe32(jh.data() + fs::hfsplus::kAppleJnlChecksumOffset, ck);
+    ASSERT_EQ(m_io.writeBytes(jOff, jh.data(), static_cast<std::uint32_t>(jh.size())), fs::kFsOk);
+
+    std::array<std::uint8_t, fs::hfsplus::kDefaultBlockSize> cleared{};
+    cleared.fill(0);
+    ASSERT_EQ(m_io.writeBlock(kTargetAbn, cleared.data(), static_cast<std::uint32_t>(cleared.size())),
+              fs::kFsOk);
+
+    ASSERT_EQ(apple.replay(), fs::kFsOk);
+    EXPECT_FALSE(apple.dirty());
+
+    std::array<std::uint8_t, fs::hfsplus::kDefaultBlockSize> restored{};
+    ASSERT_EQ(m_io.readBlock(kTargetAbn, restored.data(), static_cast<std::uint32_t>(restored.size())),
+              fs::kFsOk);
+    EXPECT_EQ(std::memcmp(restored.data(), updated.data(), updated.size()), 0);
+}
+

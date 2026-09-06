@@ -12,6 +12,7 @@ namespace fs
         {
             m_io = io;
             m_fork = fork;
+            m_journal = nullptr;
             m_totalBlocks = totalBlocks;
             m_windowIndex = 0;
             m_windowValid = false;
@@ -32,6 +33,34 @@ namespace fs
 
             const std::uint64_t off =
                 static_cast<std::uint64_t>(m_windowIndex) * kBitmapWindowBytes;
+
+            if (m_journal != nullptr && m_journal->enabled() && m_journal->inTransaction())
+            {
+                const std::uint32_t blockSize = m_io->blockSize();
+                if (blockSize == 0 || (kBitmapWindowBytes % blockSize) != 0)
+                {
+                    return kFsErrCorrupt;
+                }
+                const std::uint32_t blocksPerWindow = kBitmapWindowBytes / blockSize;
+                const std::uint32_t firstLogical = static_cast<std::uint32_t>(off / blockSize);
+                for (std::uint32_t i = 0; i < blocksPerWindow; ++i)
+                {
+                    std::uint32_t phys = 0;
+                    const std::int32_t rr =
+                        ExtentMap::resolve(*m_fork, firstLogical + i, phys);
+                    if (rr != kFsOk)
+                    {
+                        return rr;
+                    }
+                    const std::int32_t lr =
+                        m_journal->logBlock(phys, m_window.data() + i * blockSize, blockSize);
+                    if (lr != kFsOk)
+                    {
+                        return lr;
+                    }
+                }
+            }
+
             const std::int32_t rc =
                 ExtentMap::writeFork(*m_io, *m_fork, off, m_window.data(), kBitmapWindowBytes);
             if (rc != kFsOk)
@@ -98,6 +127,15 @@ namespace fs
             const std::uint32_t local = byte - m_windowIndex * kBitmapWindowBytes;
             const std::uint8_t mask = static_cast<std::uint8_t>(1u << (7 - (abn % 8)));
             return (m_window[local] & mask) == 0;
+        }
+
+        bool AllocationBitmap::isUsed(std::uint32_t abn)
+        {
+            if (abn >= m_totalBlocks || ensureWindow(abn) != kFsOk)
+            {
+                return false;
+            }
+            return !isFree(abn);
         }
 
         std::int32_t AllocationBitmap::setBit(std::uint32_t abn, bool used)

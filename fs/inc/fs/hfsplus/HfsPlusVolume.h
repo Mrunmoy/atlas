@@ -5,9 +5,11 @@
 
 #include "fs/Types.h"
 #include "fs/hfsplus/Allocation.h"
+#include "fs/hfsplus/Attributes.h"
 #include "fs/hfsplus/BTree.h"
 #include "fs/hfsplus/BlockIo.h"
 #include "fs/hfsplus/Catalog.h"
+#include "fs/hfsplus/Decmpfs.h"
 #include "fs/hfsplus/Extents.h"
 #include "fs/hfsplus/Journal.h"
 #include "fs/hfsplus/OnDisk.h"
@@ -22,6 +24,7 @@ namespace fs
         static constexpr std::uint32_t kMinVolumeBytes = 768 * 1024;
         static constexpr std::uint32_t kFormatCatalogNodes = 128;
         static constexpr std::uint32_t kFormatExtentsNodes = 16;
+        static constexpr std::uint32_t kFormatAttributesNodes = 16;
         static constexpr std::uint32_t kFormatJournalBlocks = 32;
 
         // macOS shows this in Finder and it is the nodeName of the root catalog
@@ -34,10 +37,20 @@ namespace fs
             std::uint32_t cnid = 0;
             std::uint32_t parentCnid = 0;
             std::array<char, kMaxPathLen> name{};
+            // Selected fork for read/write/seek/trunc; companion is the other.
             ForkData fork{};
+            ForkData companionFork{};
+            bool resourceFork = false;
+            bool hardLink = false;
+            // When hardLink, forks live on the indirect node under dataParent/dataName.
+            std::uint32_t dataParentCnid = 0;
+            std::array<char, kMaxPathLen> dataName{};
             std::uint64_t position = 0;
             std::uint32_t flags = 0;
             bool dirty = false;
+            // When true, data-fork reads come from m_decmpfsCache (shared volume buffer).
+            bool compressed = false;
+            std::uint32_t compressedSize = 0;
         };
 
         struct DirSlot
@@ -50,7 +63,13 @@ namespace fs
         {
         public:
             std::int32_t bind(BlockDevice *dev);
-            std::int32_t format();
+            // caseSensitive=true formats HFSX (HX / binary keyCompareType).
+            // journaled=true (default) writes Apple JournalInfoBlock + empty JNLx.
+            // embedByteOffset>0 places the HFS+ volume after a classic HFS wrapper MDB.
+            std::int32_t format(bool caseSensitive = false, bool journaled = true,
+                                std::uint64_t embedByteOffset = 0);
+            // Format with a classic HFS wrapper (MDB at byte 1024, HFS+ at 4096).
+            std::int32_t formatWrapped(bool caseSensitive = false, bool journaled = true);
             std::int32_t mount();
             std::int32_t unmount();
 
@@ -69,12 +88,49 @@ namespace fs
             std::int32_t readdir(std::int32_t dirHandle, DirEnt &out);
             std::int32_t closedir(std::int32_t dirHandle);
 
+            // Extended attributes (Attributes File). Size-query: bufSize==0.
+            // listxattr/getxattr return byte count (>=0) or negative error.
+            std::int32_t listxattr(const char *path, char *buf, std::uint32_t bufSize);
+            std::int32_t getxattr(const char *path, const char *name, std::uint8_t *buf,
+                                  std::uint32_t bufSize);
+            std::int32_t setxattr(const char *path, const char *name, const std::uint8_t *buf,
+                                  std::uint32_t bufSize);
+            std::int32_t removexattr(const char *path, const char *name);
+
+            // ACL blob stored as com.apple.system.Security (opaque round-trip).
+            std::int32_t setAclBlob(const char *path, const std::uint8_t *buf, std::uint32_t bufSize);
+            std::int32_t getAclBlob(const char *path, std::uint8_t *buf, std::uint32_t bufSize);
+
+            // Symlink: target UTF-8 in data fork; open follows one absolute same-volume hop.
+            std::int32_t symlink(const char *target, const char *linkPath);
+            // Returns bytes written (excl. NUL) or needed size when bufSize==0.
+            std::int32_t readlink(const char *path, char *buf, std::uint32_t bufSize);
+            std::int32_t link(const char *existingPath, const char *newPath);
+            std::int32_t chmod(const char *path, std::uint16_t mode);
+            std::int32_t chown(const char *path, std::uint32_t uid, std::uint32_t gid);
+
+            // Mark an allocation block as bad (TN1150 bad-block file / CNID 5).
+            // Sets kAttrSparedBlocks, allocates the ABN, and records an overflow extent.
+            std::int32_t spareBlock(std::uint32_t abn);
+
+            // TN1150 consistency checks (see Fsck.cpp). Returns kFsOk when clean.
+            std::int32_t check(std::uint32_t &errorCount);
+
             // Volume name as stored in the root catalog thread record.
             std::int32_t volumeName(char *out, std::uint32_t outMax);
 
             bool isReadOnly() const
             {
                 return m_readOnly;
+            }
+
+            // First ABN past format-time metadata forks (allocation/catalog/etc.).
+            std::uint32_t firstUserAbn() const;
+
+            // End of the reserved metadata zone (nextAllocation hint for user data).
+            std::uint32_t metadataZoneEnd() const
+            {
+                return m_metadataZoneEnd;
             }
 
             Journal &journal()
@@ -102,6 +158,19 @@ namespace fs
                 return m_extentsTree;
             }
 
+            Attributes &attributes()
+            {
+                return m_attributes;
+            }
+
+            // TN1150 Hot Files: record a file access (thread + temperature keys).
+            std::int32_t recordHotFileAccess(std::uint32_t cnid, std::uint8_t forkType);
+
+            BTree &attributesTree()
+            {
+                return m_attributesTree;
+            }
+
             bool isMounted() const
             {
                 return m_mounted;
@@ -117,48 +186,78 @@ namespace fs
                 return m_vh;
             }
 
-            // First ABN past format-time metadata forks (allocation/catalog/etc.).
-            std::uint32_t firstUserAbn() const;
-
         private:
             std::int32_t readVolumeHeader();
             std::int32_t writeVolumeHeader();
             std::int32_t writeAlternateVolumeHeader();
             std::int32_t initModules();
             std::int32_t bindJournal();
-            std::int32_t checkForeignJournal();
             std::int32_t setCleanFlag(bool clean);
+            std::int32_t detectAndUnwrapHfsWrapper();
+            std::int32_t allocateCatalogId(std::uint32_t &outId);
             std::int32_t allocateBlocks(std::uint32_t count, std::uint32_t hint,
                                         std::uint32_t &start);
+            void refreshMetadataZoneEnd();
             std::int32_t freeInlineForkExtents(const ForkData &fork);
             std::int32_t freeForkExtents(std::uint32_t cnid, std::uint8_t forkType,
                                          const ForkData &fork);
-            std::int32_t growFork(ForkData &fork, std::uint32_t cnid, std::uint64_t newLogicalSize);
+            std::int32_t growFork(ForkData &fork, std::uint32_t cnid, std::uint8_t forkType,
+                                  std::uint64_t newLogicalSize);
+            std::int32_t extendBTreeFork(ForkData &fork, std::uint32_t cnid, std::uint32_t addNodes,
+                                         std::uint16_t nodeSize);
+            static std::int32_t extendCatalogHandler(void *ctx, std::uint32_t addNodes);
+            static std::int32_t extendExtentsHandler(void *ctx, std::uint32_t addNodes);
+            static std::int32_t extendAttributesHandler(void *ctx, std::uint32_t addNodes);
+            std::int32_t persistVolumeHeaderAt(std::uint64_t byteOffset);
+            std::int32_t resolveXattrCnid(const char *path, std::uint32_t &outCnid);
+            std::int32_t loadDecmpfsIntoSlot(OpenSlot &slot);
             std::int32_t parentAndName(const char *path, std::uint32_t &parent, char *nameOut);
             std::int32_t findOpenSlot();
             OpenSlot *slotForHandle(std::int32_t handle);
             bool isFileOpen(std::uint32_t cnid, std::uint32_t parentCnid, const char *name) const;
             std::int32_t renameWouldCycle(std::uint32_t movingCnid, std::uint32_t newParent);
+            std::int32_t ensurePrivateDataFolder(std::uint32_t &outCnid);
+            std::int32_t lookupIndirectNode(std::uint32_t linkRef, CatalogLookupResult &out,
+                                            std::uint32_t &privateCnid, char *inodeNameOut);
+            std::int32_t makeHardLinkRecord(CatalogFileRecord &out, std::uint32_t fileId,
+                                            std::uint32_t linkRef, std::uint32_t createDate);
+            std::int32_t writeTargetFork(std::uint32_t parent, const char *name, std::uint32_t cnid,
+                                         const char *target, std::uint32_t targetLen);
+            std::int32_t loadFileAtPath(const char *path, std::uint32_t &parent, char *nameOut,
+                                        CatalogFileRecord &fr);
+            std::int32_t resolveHardLinkTarget(const CatalogFileRecord &linkFr,
+                                               CatalogFileRecord &inodeFr, std::uint32_t &inodeParent,
+                                               char *inodeNameOut);
+            std::int32_t updatePermissionsAtPath(const char *path, bool setMode, std::uint16_t mode,
+                                                 bool setOwner, std::uint32_t uid,
+                                                 std::uint32_t gid);
 
             BlockDevice *m_dev = nullptr;
             BlockIo m_io{};
             VolumeHeader m_vh{};
             bool m_mounted = false;
             bool m_readOnly = false;
+            std::uint32_t m_metadataZoneEnd = 0;
 
             AllocationBitmap m_alloc{};
             BTree m_catalogTree{};
             BTree m_extentsTree{};
+            BTree m_attributesTree{};
             Catalog m_catalog{};
+            Attributes m_attributes{};
             Journal m_journal{};
             ExtentMap m_extentMap{};
 
             std::array<std::uint8_t, kMaxNodeSize> m_catalogNodeBuf{};
             std::array<std::uint8_t, kMaxNodeSize> m_extentsNodeBuf{};
+            std::array<std::uint8_t, kMaxNodeSize> m_attributesNodeBuf{};
             std::array<std::uint8_t, kJournalStagingSize> m_journalStaging{};
             std::array<OpenSlot, kMaxOpenFiles> m_openFiles{};
             std::array<DirSlot, kMaxOpenDirs> m_openDirs{};
             std::array<std::uint8_t, kMaxAllocationBlockSize> m_blockScratch{};
+            std::int32_t m_decmpfsOwner = -1;
+            ForkData m_hotFilesFork{};
+            bool m_hotFilesBound = false;
         };
 
     }  // namespace hfsplus

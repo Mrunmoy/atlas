@@ -15,103 +15,8 @@ namespace fs
             // Shared scratch for utf8ToHfsPlusUtf16 (FS access is serialized).
             std::array<std::uint16_t, kMaxUtf16Name> g_utf16Scratch{};
 
-            struct DecompEntry
-            {
-                std::uint16_t cp;
-                std::uint8_t count;  // 1..3
-                std::uint16_t d0;
-                std::uint16_t d1;
-                std::uint16_t d2;
-            };
-
-            // Canonical decompositions for Latin-1 + common Latin Extended-A (sorted by cp).
-            // Enough for Western European Mac/HFS+ name interop without a full UCD.
-            constexpr DecompEntry kDecompTable[] = {
-                {0x00C0, 2, 0x0041, 0x0300, 0}, {0x00C1, 2, 0x0041, 0x0301, 0},
-                {0x00C2, 2, 0x0041, 0x0302, 0}, {0x00C3, 2, 0x0041, 0x0303, 0},
-                {0x00C4, 2, 0x0041, 0x0308, 0}, {0x00C5, 2, 0x0041, 0x030A, 0},
-                {0x00C7, 2, 0x0043, 0x0327, 0}, {0x00C8, 2, 0x0045, 0x0300, 0},
-                {0x00C9, 2, 0x0045, 0x0301, 0}, {0x00CA, 2, 0x0045, 0x0302, 0},
-                {0x00CB, 2, 0x0045, 0x0308, 0}, {0x00CC, 2, 0x0049, 0x0300, 0},
-                {0x00CD, 2, 0x0049, 0x0301, 0}, {0x00CE, 2, 0x0049, 0x0302, 0},
-                {0x00CF, 2, 0x0049, 0x0308, 0}, {0x00D1, 2, 0x004E, 0x0303, 0},
-                {0x00D2, 2, 0x004F, 0x0300, 0}, {0x00D3, 2, 0x004F, 0x0301, 0},
-                {0x00D4, 2, 0x004F, 0x0302, 0}, {0x00D5, 2, 0x004F, 0x0303, 0},
-                {0x00D6, 2, 0x004F, 0x0308, 0}, {0x00D9, 2, 0x0055, 0x0300, 0},
-                {0x00DA, 2, 0x0055, 0x0301, 0}, {0x00DB, 2, 0x0055, 0x0302, 0},
-                {0x00DC, 2, 0x0055, 0x0308, 0}, {0x00DD, 2, 0x0059, 0x0301, 0},
-                {0x00E0, 2, 0x0061, 0x0300, 0}, {0x00E1, 2, 0x0061, 0x0301, 0},
-                {0x00E2, 2, 0x0061, 0x0302, 0}, {0x00E3, 2, 0x0061, 0x0303, 0},
-                {0x00E4, 2, 0x0061, 0x0308, 0}, {0x00E5, 2, 0x0061, 0x030A, 0},
-                {0x00E7, 2, 0x0063, 0x0327, 0}, {0x00E8, 2, 0x0065, 0x0300, 0},
-                {0x00E9, 2, 0x0065, 0x0301, 0}, {0x00EA, 2, 0x0065, 0x0302, 0},
-                {0x00EB, 2, 0x0065, 0x0308, 0}, {0x00EC, 2, 0x0069, 0x0300, 0},
-                {0x00ED, 2, 0x0069, 0x0301, 0}, {0x00EE, 2, 0x0069, 0x0302, 0},
-                {0x00EF, 2, 0x0069, 0x0308, 0}, {0x00F1, 2, 0x006E, 0x0303, 0},
-                {0x00F2, 2, 0x006F, 0x0300, 0}, {0x00F3, 2, 0x006F, 0x0301, 0},
-                {0x00F4, 2, 0x006F, 0x0302, 0}, {0x00F5, 2, 0x006F, 0x0303, 0},
-                {0x00F6, 2, 0x006F, 0x0308, 0}, {0x00F9, 2, 0x0075, 0x0300, 0},
-                {0x00FA, 2, 0x0075, 0x0301, 0}, {0x00FB, 2, 0x0075, 0x0302, 0},
-                {0x00FC, 2, 0x0075, 0x0308, 0}, {0x00FD, 2, 0x0079, 0x0301, 0},
-                {0x00FF, 2, 0x0079, 0x0308, 0}, {0x0100, 2, 0x0041, 0x0304, 0},
-                {0x0101, 2, 0x0061, 0x0304, 0}, {0x0102, 2, 0x0041, 0x0306, 0},
-                {0x0103, 2, 0x0061, 0x0306, 0}, {0x0104, 2, 0x0041, 0x0328, 0},
-                {0x0105, 2, 0x0061, 0x0328, 0}, {0x0106, 2, 0x0043, 0x0301, 0},
-                {0x0107, 2, 0x0063, 0x0301, 0}, {0x0108, 2, 0x0043, 0x0302, 0},
-                {0x0109, 2, 0x0063, 0x0302, 0}, {0x010A, 2, 0x0043, 0x0307, 0},
-                {0x010B, 2, 0x0063, 0x0307, 0}, {0x010C, 2, 0x0043, 0x030C, 0},
-                {0x010D, 2, 0x0063, 0x030C, 0}, {0x010E, 2, 0x0044, 0x030C, 0},
-                {0x010F, 2, 0x0064, 0x030C, 0}, {0x0112, 2, 0x0045, 0x0304, 0},
-                {0x0113, 2, 0x0065, 0x0304, 0}, {0x0114, 2, 0x0045, 0x0306, 0},
-                {0x0115, 2, 0x0065, 0x0306, 0}, {0x0116, 2, 0x0045, 0x0307, 0},
-                {0x0117, 2, 0x0065, 0x0307, 0}, {0x0118, 2, 0x0045, 0x0328, 0},
-                {0x0119, 2, 0x0065, 0x0328, 0}, {0x011A, 2, 0x0045, 0x030C, 0},
-                {0x011B, 2, 0x0065, 0x030C, 0}, {0x011C, 2, 0x0047, 0x0302, 0},
-                {0x011D, 2, 0x0067, 0x0302, 0}, {0x011E, 2, 0x0047, 0x0306, 0},
-                {0x011F, 2, 0x0067, 0x0306, 0}, {0x0120, 2, 0x0047, 0x0307, 0},
-                {0x0121, 2, 0x0067, 0x0307, 0}, {0x0122, 2, 0x0047, 0x0327, 0},
-                {0x0123, 2, 0x0067, 0x0327, 0}, {0x0124, 2, 0x0048, 0x0302, 0},
-                {0x0125, 2, 0x0068, 0x0302, 0}, {0x0128, 2, 0x0049, 0x0303, 0},
-                {0x0129, 2, 0x0069, 0x0303, 0}, {0x012A, 2, 0x0049, 0x0304, 0},
-                {0x012B, 2, 0x0069, 0x0304, 0}, {0x012C, 2, 0x0049, 0x0306, 0},
-                {0x012D, 2, 0x0069, 0x0306, 0}, {0x012E, 2, 0x0049, 0x0328, 0},
-                {0x012F, 2, 0x0069, 0x0328, 0}, {0x0130, 2, 0x0049, 0x0307, 0},
-                {0x0134, 2, 0x004A, 0x0302, 0}, {0x0135, 2, 0x006A, 0x0302, 0},
-                {0x0136, 2, 0x004B, 0x0327, 0}, {0x0137, 2, 0x006B, 0x0327, 0},
-                {0x0139, 2, 0x004C, 0x0301, 0}, {0x013A, 2, 0x006C, 0x0301, 0},
-                {0x013B, 2, 0x004C, 0x0327, 0}, {0x013C, 2, 0x006C, 0x0327, 0},
-                {0x013D, 2, 0x004C, 0x030C, 0}, {0x013E, 2, 0x006C, 0x030C, 0},
-                {0x0143, 2, 0x004E, 0x0301, 0}, {0x0144, 2, 0x006E, 0x0301, 0},
-                {0x0145, 2, 0x004E, 0x0327, 0}, {0x0146, 2, 0x006E, 0x0327, 0},
-                {0x0147, 2, 0x004E, 0x030C, 0}, {0x0148, 2, 0x006E, 0x030C, 0},
-                {0x014C, 2, 0x004F, 0x0304, 0}, {0x014D, 2, 0x006F, 0x0304, 0},
-                {0x014E, 2, 0x004F, 0x0306, 0}, {0x014F, 2, 0x006F, 0x0306, 0},
-                {0x0150, 2, 0x004F, 0x030B, 0}, {0x0151, 2, 0x006F, 0x030B, 0},
-                {0x0154, 2, 0x0052, 0x0301, 0}, {0x0155, 2, 0x0072, 0x0301, 0},
-                {0x0156, 2, 0x0052, 0x0327, 0}, {0x0157, 2, 0x0072, 0x0327, 0},
-                {0x0158, 2, 0x0052, 0x030C, 0}, {0x0159, 2, 0x0072, 0x030C, 0},
-                {0x015A, 2, 0x0053, 0x0301, 0}, {0x015B, 2, 0x0073, 0x0301, 0},
-                {0x015C, 2, 0x0053, 0x0302, 0}, {0x015D, 2, 0x0073, 0x0302, 0},
-                {0x015E, 2, 0x0053, 0x0327, 0}, {0x015F, 2, 0x0073, 0x0327, 0},
-                {0x0160, 2, 0x0053, 0x030C, 0}, {0x0161, 2, 0x0073, 0x030C, 0},
-                {0x0162, 2, 0x0054, 0x0327, 0}, {0x0163, 2, 0x0074, 0x0327, 0},
-                {0x0164, 2, 0x0054, 0x030C, 0}, {0x0165, 2, 0x0074, 0x030C, 0},
-                {0x0168, 2, 0x0055, 0x0303, 0}, {0x0169, 2, 0x0075, 0x0303, 0},
-                {0x016A, 2, 0x0055, 0x0304, 0}, {0x016B, 2, 0x0075, 0x0304, 0},
-                {0x016C, 2, 0x0055, 0x0306, 0}, {0x016D, 2, 0x0075, 0x0306, 0},
-                {0x016E, 2, 0x0055, 0x030A, 0}, {0x016F, 2, 0x0075, 0x030A, 0},
-                {0x0170, 2, 0x0055, 0x030B, 0}, {0x0171, 2, 0x0075, 0x030B, 0},
-                {0x0172, 2, 0x0055, 0x0328, 0}, {0x0173, 2, 0x0075, 0x0328, 0},
-                {0x0174, 2, 0x0057, 0x0302, 0}, {0x0175, 2, 0x0077, 0x0302, 0},
-                {0x0176, 2, 0x0059, 0x0302, 0}, {0x0177, 2, 0x0079, 0x0302, 0},
-                {0x0178, 2, 0x0059, 0x0308, 0}, {0x0179, 2, 0x005A, 0x0301, 0},
-                {0x017A, 2, 0x007A, 0x0301, 0}, {0x017B, 2, 0x005A, 0x0307, 0},
-                {0x017C, 2, 0x007A, 0x0307, 0}, {0x017D, 2, 0x005A, 0x030C, 0},
-                {0x017E, 2, 0x007A, 0x030C, 0},
-            };
-
-            constexpr std::uint16_t kDecompCount =
-                static_cast<std::uint16_t>(sizeof(kDecompTable) / sizeof(kDecompTable[0]));
+#include "UnicodeCaseFold.inc"
+#include "UnicodeNfd.inc"
 
             const DecompEntry *findDecomp(std::uint16_t cp)
             {
@@ -136,20 +41,43 @@ namespace fs
                 return nullptr;
             }
 
-            // Combining class for marks we emit (0 = starter).
+            // Combining class for marks we emit (0 = starter). Subset of UCD CCC.
             std::uint8_t combiningClass(std::uint16_t cu)
             {
                 if (cu >= 0x0300 && cu <= 0x0315)
                 {
                     return 230;
                 }
+                if (cu == 0x031B || (cu >= 0x0323 && cu <= 0x0326))
+                {
+                    return 220;
+                }
                 if (cu == 0x0327 || cu == 0x0328)
                 {
                     return 202;
                 }
+                if (cu >= 0x0329 && cu <= 0x0334)
+                {
+                    return 220;
+                }
+                if (cu == 0x0342)
+                {
+                    return 230;
+                }
+                if (cu == 0x0345)
+                {
+                    return 240;  // iota subscript
+                }
+                if (cu >= 0x0363 && cu <= 0x036F)
+                {
+                    return 230;
+                }
+                if (cu >= 0x0483 && cu <= 0x0487)
+                {
+                    return 230;
+                }
                 if (cu >= 0x1100 && cu <= 0x11FF)
                 {
-                    // Hangul jamo: L=0, V=0, T=0 for ordering purposes in HFS+ (already ordered).
                     return 0;
                 }
                 return 0;
@@ -157,7 +85,6 @@ namespace fs
 
             void reorderCanonical(std::uint16_t *buf, std::uint16_t len)
             {
-                // Stable pairwise swaps of adjacent marks when CCC out of order.
                 bool swapped = true;
                 while (swapped)
                 {
@@ -191,6 +118,12 @@ namespace fs
             bool decomposeOne(std::uint16_t cp, std::uint16_t *out, std::uint16_t &n,
                               std::uint16_t max)
             {
+                // TN1150: leave punctuation/symbol and CJK compatibility ideograph ranges alone.
+                if ((cp >= 0x2000 && cp <= 0x2FFF) || (cp >= 0xF900 && cp <= 0xFAFF))
+                {
+                    return appendUnit(out, n, max, cp);
+                }
+
                 // Hangul syllables (Unicode 3.0 algorithmic NFD).
                 constexpr std::uint16_t kSBase = 0xAC00;
                 constexpr std::uint16_t kLBase = 0x1100;
@@ -237,45 +170,22 @@ namespace fs
                 {
                     return false;
                 }
+                if (e->count >= 4 && !appendUnit(out, n, max, e->d3))
+                {
+                    return false;
+                }
                 return true;
             }
         }  // namespace
 
         std::uint16_t UnicodeConverter::caseFold(std::uint16_t cu)
         {
-            if (cu >= 'a' && cu <= 'z')
+            // FastUnicodeCompare two-level table: high-byte index, then subtable.
+            // Returns 0 for ignorable characters (case-insensitive HFS+ / HFSX).
+            const std::uint16_t temp = kLowerCaseTable[cu >> 8];
+            if (temp != 0)
             {
-                return static_cast<std::uint16_t>(cu - ('a' - 'A'));
-            }
-            // Latin-1 lowercase -> uppercase (FastUnicodeCompare subset).
-            if (cu >= 0x00E0 && cu <= 0x00F6)
-            {
-                return static_cast<std::uint16_t>(cu - 0x20);
-            }
-            if (cu >= 0x00F8 && cu <= 0x00FE)
-            {
-                return static_cast<std::uint16_t>(cu - 0x20);
-            }
-            if (cu == 0x00FF)
-            {
-                return 0x0178;
-            }
-            // Latin Extended-A lowercase pairs (even/odd pattern for many).
-            if (cu >= 0x0101 && cu <= 0x0137 && (cu & 1u) != 0)
-            {
-                return static_cast<std::uint16_t>(cu - 1);
-            }
-            if (cu >= 0x013A && cu <= 0x0148 && (cu & 1u) == 0)
-            {
-                return static_cast<std::uint16_t>(cu - 1);
-            }
-            if (cu >= 0x014B && cu <= 0x0177 && (cu & 1u) != 0)
-            {
-                return static_cast<std::uint16_t>(cu - 1);
-            }
-            if (cu >= 0x017A && cu <= 0x017E && (cu & 1u) == 0)
-            {
-                return static_cast<std::uint16_t>(cu - 1);
+                return kLowerCaseTable[temp + (cu & 0x00FFu)];
             }
             return cu;
         }
@@ -455,38 +365,56 @@ namespace fs
                                              const std::uint16_t *b, std::uint16_t bLen,
                                              bool caseSensitive)
         {
-            const std::uint16_t n = std::min(aLen, bLen);
-            for (std::uint16_t i = 0; i < n; ++i)
+            // FastUnicodeCompare when !caseSensitive (ignorables skipped via fold==0).
+            // Case-sensitive HFSX: binary compare, ignorables significant (TN1150).
+            if (caseSensitive)
             {
-                std::uint16_t ca = a[i];
-                std::uint16_t cb = b[i];
-                if (!caseSensitive)
+                const std::uint16_t n = std::min(aLen, bLen);
+                for (std::uint16_t i = 0; i < n; ++i)
                 {
-                    ca = caseFold(ca);
-                    cb = caseFold(cb);
+                    if (a[i] < b[i])
+                    {
+                        return -1;
+                    }
+                    if (a[i] > b[i])
+                    {
+                        return 1;
+                    }
                 }
-
-                if (ca < cb)
+                if (aLen < bLen)
                 {
                     return -1;
                 }
-
-                if (ca > cb)
+                if (aLen > bLen)
                 {
                     return 1;
                 }
+                return 0;
             }
 
-            if (aLen < bLen)
+            std::uint16_t ia = 0;
+            std::uint16_t ib = 0;
+            while (true)
             {
-                return -1;
+                std::uint16_t ca = 0;
+                std::uint16_t cb = 0;
+                while (ia < aLen && ca == 0)
+                {
+                    ca = caseFold(a[ia++]);
+                }
+                while (ib < bLen && cb == 0)
+                {
+                    cb = caseFold(b[ib++]);
+                }
+                if (ca != cb)
+                {
+                    return (ca < cb) ? -1 : 1;
+                }
+                if (ca == 0)
+                {
+                    return 0;
+                }
             }
-
-            if (aLen > bLen)
-            {
-                return 1;
-            }
-            return 0;
         }
 
     }  // namespace hfsplus

@@ -7,11 +7,12 @@ namespace fs
 {
     namespace hfsplus
     {
-        void BlockIo::bind(BlockDevice *dev, std::uint32_t blockSize)
+        void BlockIo::bind(BlockDevice *dev, std::uint32_t blockSize, std::uint64_t volumeByteOffset)
         {
             m_dev = dev;
             m_blockSize = blockSize == 0 ? kDefaultBlockSize : blockSize;
             m_sectorsPerBlock = m_blockSize / kSectorSize;
+            m_volumeByteOffset = volumeByteOffset;
             if (m_sectorsPerBlock == 0)
             {
                 m_sectorsPerBlock = 1;
@@ -35,7 +36,7 @@ namespace fs
             std::uint32_t done = 0;
             while (done < len)
             {
-                const std::uint64_t abs = byteOffset + done;
+                const std::uint64_t abs = m_volumeByteOffset + byteOffset + done;
                 const std::uint32_t sector = static_cast<std::uint32_t>(abs / kSectorSize);
                 const std::uint32_t offset = static_cast<std::uint32_t>(abs % kSectorSize);
                 const std::uint32_t chunk = std::min(kSectorSize - offset, len - done);
@@ -68,7 +69,7 @@ namespace fs
             std::uint32_t done = 0;
             while (done < len)
             {
-                const std::uint64_t abs = byteOffset + done;
+                const std::uint64_t abs = m_volumeByteOffset + byteOffset + done;
                 const std::uint32_t sector = static_cast<std::uint32_t>(abs / kSectorSize);
                 const std::uint32_t offset = static_cast<std::uint32_t>(abs % kSectorSize);
                 const std::uint32_t chunk = std::min(kSectorSize - offset, len - done);

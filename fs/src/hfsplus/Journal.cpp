@@ -2,12 +2,55 @@
 
 #include "fs/hfsplus/Endian.h"
 
+#include <algorithm>
 #include <cstring>
 
 namespace fs
 {
     namespace hfsplus
     {
+        namespace
+        {
+            // block_list_header field offsets (TN1150).
+            constexpr std::uint32_t kBlhdrMaxBlocksOffset = 0;
+            constexpr std::uint32_t kBlhdrNumBlocksOffset = 2;
+            constexpr std::uint32_t kBlhdrBytesUsedOffset = 4;
+            constexpr std::uint32_t kBlhdrChecksumOffset = 8;
+            constexpr std::uint32_t kBlhdrPadOffset = 12;
+            constexpr std::uint32_t kBlhdrBinfoOffset = 16;
+            constexpr std::uint32_t kBlockInfoSize = 16;
+
+            std::uint16_t loadNative16(const std::uint8_t *p, bool le)
+            {
+                if (le)
+                {
+                    return static_cast<std::uint16_t>(p[0]) |
+                           static_cast<std::uint16_t>(static_cast<std::uint16_t>(p[1]) << 8);
+                }
+                return loadBe16(p);
+            }
+
+            std::uint32_t loadNative32(const std::uint8_t *p, bool le)
+            {
+                return le ? loadLe32(p) : loadBe32(p);
+            }
+
+            std::uint64_t loadNative64(const std::uint8_t *p, bool le)
+            {
+                return le ? loadLe64(p) : loadBe64(p);
+            }
+        }  // namespace
+
+        std::uint32_t Journal::appleChecksum(const std::uint8_t *data, std::uint32_t len)
+        {
+            std::uint32_t cksum = 0;
+            for (std::uint32_t i = 0; i < len; ++i)
+            {
+                cksum = (cksum << 8) ^ (cksum + data[i]);
+            }
+            return cksum;
+        }
+
         void Journal::bind(BlockIo *io, std::uint32_t infoBlockAbn, std::uint8_t *staging,
                            std::uint32_t journalStartAbn, std::uint32_t journalBlockCount)
         {
@@ -16,9 +59,33 @@ namespace fs
             m_staging = staging;
             m_journalStartAbn = journalStartAbn;
             m_journalBlockCount = journalBlockCount;
+            m_appleOffset = 0;
+            m_appleSize = 0;
             // ABN 0 holds the volume header, so it can never be a journal info block.
-            m_enabled = io != nullptr && staging != nullptr && infoBlockAbn != 0 &&
-                        journalStartAbn != 0 && journalBlockCount >= 2;
+            m_mode = (io != nullptr && staging != nullptr && infoBlockAbn != 0 &&
+                      journalStartAbn != 0 && journalBlockCount >= 2)
+                         ? JournalMode::Jnl2
+                         : JournalMode::Disabled;
+            m_dirty = false;
+            m_inTransaction = false;
+            m_entryCount = 0;
+            m_sequence = 0;
+        }
+
+        void Journal::bindApple(BlockIo *io, std::uint32_t infoBlockAbn, std::uint8_t *staging,
+                                std::uint64_t journalByteOffset, std::uint64_t journalByteSize)
+        {
+            m_io = io;
+            m_infoBlockAbn = infoBlockAbn;
+            m_staging = staging;
+            m_journalStartAbn = 0;
+            m_journalBlockCount = 0;
+            m_appleOffset = journalByteOffset;
+            m_appleSize = journalByteSize;
+            m_mode = (io != nullptr && staging != nullptr && infoBlockAbn != 0 &&
+                      journalByteSize >= (kAppleJnlHdrSize + kAppleBlhdrSize + kSectorSize))
+                         ? JournalMode::Apple
+                         : JournalMode::Disabled;
             m_dirty = false;
             m_inTransaction = false;
             m_entryCount = 0;
@@ -90,7 +157,7 @@ namespace fs
 
         std::int32_t Journal::readInfoBlock()
         {
-            if (m_io == nullptr)
+            if (m_io == nullptr || m_mode != JournalMode::Jnl2)
             {
                 return kFsErrInvalid;
             }
@@ -107,7 +174,7 @@ namespace fs
             {
                 // Not an ms-os journal info block. Disable rather than interpret
                 // arbitrary bytes as a dirty flag and replay over live metadata.
-                m_enabled = false;
+                m_mode = JournalMode::Disabled;
                 m_dirty = false;
                 return kFsOk;
             }
@@ -119,7 +186,7 @@ namespace fs
 
         std::int32_t Journal::writeInfoBlock(bool dirty)
         {
-            if (m_io == nullptr)
+            if (m_io == nullptr || m_mode != JournalMode::Jnl2)
             {
                 return kFsErrInvalid;
             }
@@ -136,33 +203,121 @@ namespace fs
             return m_io->writeBlock(m_infoBlockAbn, block.data(), m_io->blockSize());
         }
 
+        std::int32_t Journal::writeAppleHeader(std::uint64_t start, std::uint64_t end)
+        {
+            if (m_io == nullptr || m_staging == nullptr || m_mode != JournalMode::Apple)
+            {
+                return kFsErrInvalid;
+            }
+
+            std::memset(m_staging, 0, kAppleJnlHdrSize);
+            storeBe32(m_staging, kAppleJournalMagic);
+            storeBe32(m_staging + 4, kAppleJournalEndian);
+            storeBe64(m_staging + kAppleJnlStartOffset, start);
+            storeBe64(m_staging + kAppleJnlEndOffset, end);
+            storeBe64(m_staging + kAppleJnlSizeOffset, m_appleSize);
+            storeBe32(m_staging + kAppleJnlBlhdrSizeOffset, kAppleBlhdrSize);
+            storeBe32(m_staging + kAppleJnlChecksumOffset, 0);
+            storeBe32(m_staging + kAppleJnlJhdrSizeOffset, kAppleJnlHdrSize);
+            const std::uint32_t ck = appleChecksum(m_staging, kAppleJnlJhdrSizeOffset + 4);
+            storeBe32(m_staging + kAppleJnlChecksumOffset, ck);
+
+            m_dirty = (start != end);
+            return m_io->writeBytes(m_appleOffset, m_staging, kAppleJnlHdrSize);
+        }
+
+        std::int32_t Journal::readAppleHeader(std::uint64_t &start, std::uint64_t &end,
+                                              std::uint32_t &blhdrSize, std::uint32_t &jhdrSize,
+                                              bool &littleEndian)
+        {
+            start = 0;
+            end = 0;
+            blhdrSize = 0;
+            jhdrSize = 0;
+            littleEndian = false;
+            if (m_io == nullptr || m_staging == nullptr)
+            {
+                return kFsErrInvalid;
+            }
+
+            const std::int32_t rh = m_io->readBytes(m_appleOffset, m_staging, kAppleJnlHdrSize);
+            if (rh != kFsOk)
+            {
+                return rh;
+            }
+
+            const std::uint32_t beMagic = loadBe32(m_staging);
+            const std::uint32_t leMagic = loadLe32(m_staging);
+            if (beMagic == kAppleJournalMagic)
+            {
+                littleEndian = false;
+            }
+            else if (leMagic == kAppleJournalMagic)
+            {
+                littleEndian = true;
+            }
+            else
+            {
+                return kFsErrCorrupt;
+            }
+
+            start = loadNative64(m_staging + kAppleJnlStartOffset, littleEndian);
+            end = loadNative64(m_staging + kAppleJnlEndOffset, littleEndian);
+            blhdrSize = loadNative32(m_staging + kAppleJnlBlhdrSizeOffset, littleEndian);
+            jhdrSize = loadNative32(m_staging + kAppleJnlJhdrSizeOffset, littleEndian);
+            if (jhdrSize < kSectorSize || blhdrSize < kBlhdrBinfoOffset + kBlockInfoSize ||
+                blhdrSize > m_appleSize)
+            {
+                return kFsErrCorrupt;
+            }
+            return kFsOk;
+        }
+
+        std::int32_t Journal::createEmptyApple()
+        {
+            // JournalInfoBlock: in-FS journal at m_appleOffset / m_appleSize.
+            std::array<std::uint8_t, kMaxAllocationBlockSize> jib{};
+            std::memset(jib.data(), 0, jib.size());
+            storeBe32(jib.data() + kJibFlagsOffset, kJiJournalInFsMask);
+            storeBe64(jib.data() + kJibOffsetOffset, m_appleOffset);
+            storeBe64(jib.data() + kJibSizeOffset, m_appleSize);
+            const std::int32_t wj =
+                m_io->writeBlock(m_infoBlockAbn, jib.data(), m_io->blockSize());
+            if (wj != kFsOk)
+            {
+                return wj;
+            }
+
+            // Clean JNLx: start == end == jhdr_size (empty circular buffer).
+            return writeAppleHeader(kAppleJnlHdrSize, kAppleJnlHdrSize);
+        }
+
         std::int32_t Journal::createEmpty()
         {
             m_dirty = false;
             m_inTransaction = false;
             m_entryCount = 0;
             m_sequence = 0;
-            if (!m_enabled)
+            if (m_mode == JournalMode::Disabled)
             {
                 return kFsOk;
+            }
+            if (m_mode == JournalMode::Apple)
+            {
+                return createEmptyApple();
             }
             return writeInfoBlock(false);
         }
 
-        std::int32_t Journal::replay()
+        std::int32_t Journal::replayJnl2()
         {
-            if (!m_enabled)
-            {
-                return kFsOk;
-            }
-
             const std::int32_t ri = readInfoBlock();
             if (ri != kFsOk)
             {
                 return ri;
             }
 
-            if (!m_enabled || !m_dirty)
+            if (m_mode != JournalMode::Jnl2 || !m_dirty)
             {
                 return kFsOk;
             }
@@ -211,6 +366,199 @@ namespace fs
             return writeInfoBlock(false);
         }
 
+        std::uint64_t Journal::journalTxnLength(std::uint64_t start, std::uint64_t end,
+                                                std::uint64_t appleSize, std::uint32_t jhdrSize)
+        {
+            if (start < jhdrSize || end < jhdrSize || start >= appleSize || end > appleSize)
+            {
+                return 0;
+            }
+            if (end >= start)
+            {
+                return end - start;
+            }
+            return (appleSize - start) + (end - jhdrSize);
+        }
+
+        std::uint64_t Journal::journalAdvance(std::uint64_t off, std::uint64_t add,
+                                              std::uint64_t appleSize, std::uint32_t jhdrSize)
+        {
+            if (off < jhdrSize || off >= appleSize || appleSize <= jhdrSize)
+            {
+                return off;
+            }
+            const std::uint64_t payload = appleSize - jhdrSize;
+            const std::uint64_t rel = (off - jhdrSize + add) % payload;
+            return jhdrSize + rel;
+        }
+
+        std::int32_t Journal::readJournalBytes(std::uint64_t off, std::uint8_t *buf,
+                                               std::uint32_t len, std::uint32_t jhdrSize)
+        {
+            if (m_io == nullptr || buf == nullptr || len == 0 || off < jhdrSize ||
+                off >= m_appleSize)
+            {
+                return kFsErrInvalid;
+            }
+
+            std::uint32_t done = 0;
+            while (done < len)
+            {
+                const std::uint32_t chunk = static_cast<std::uint32_t>(
+                    std::min(static_cast<std::uint64_t>(len - done), m_appleSize - off));
+                const std::int32_t rd =
+                    m_io->readBytes(m_appleOffset + off, buf + done, chunk);
+                if (rd != kFsOk)
+                {
+                    return rd;
+                }
+                done += chunk;
+                off = jhdrSize;  // wrap past journal_header
+            }
+            return kFsOk;
+        }
+
+        std::int32_t Journal::applyAppleTransaction(std::uint64_t start, std::uint64_t end,
+                                                    std::uint32_t blhdrSize, std::uint32_t jhdrSize,
+                                                    bool littleEndian)
+        {
+            const std::uint64_t txnLen =
+                journalTxnLength(start, end, m_appleSize, jhdrSize);
+            if (txnLen == 0 || blhdrSize > kJournalStagingSize || blhdrSize > txnLen)
+            {
+                return kFsErrCorrupt;
+            }
+
+            std::uint64_t listOff = start;
+            std::uint64_t consumed = 0;
+            // Walk the block_list_header chain (binfo[0].next); single-list has next==0.
+            for (std::uint32_t listGuard = 0; listGuard < 16; ++listGuard)
+            {
+                const std::int32_t rb =
+                    readJournalBytes(listOff, m_staging, blhdrSize, jhdrSize);
+                if (rb != kFsOk)
+                {
+                    return rb;
+                }
+
+                const std::uint16_t numBlocks =
+                    loadNative16(m_staging + kBlhdrNumBlocksOffset, littleEndian);
+                const std::uint32_t bytesUsed =
+                    loadNative32(m_staging + kBlhdrBytesUsedOffset, littleEndian);
+                if (numBlocks < 2 || numBlocks > kMaxJournalEntries + 1)
+                {
+                    return kFsErrCorrupt;
+                }
+                if (bytesUsed < blhdrSize || consumed + bytesUsed > txnLen)
+                {
+                    return kFsErrCorrupt;
+                }
+
+                const std::uint32_t binfoBytes = blhdrSize - kBlhdrBinfoOffset;
+                if (static_cast<std::uint32_t>(numBlocks) * kBlockInfoSize > binfoBytes)
+                {
+                    return kFsErrCorrupt;
+                }
+
+                // binfo[0].next chains to the next blhdr offset within the journal area
+                // (0 = end of chain). Data payload starts immediately after this blhdr.
+                const std::uint8_t *b0 = m_staging + kBlhdrBinfoOffset;
+                const std::uint32_t nextOff = loadNative32(b0 + 8, littleEndian);
+
+                std::uint64_t dataOff = journalAdvance(listOff, blhdrSize, m_appleSize, jhdrSize);
+                std::array<std::uint8_t, kMaxAllocationBlockSize> data{};
+                for (std::uint16_t i = 1; i < numBlocks; ++i)
+                {
+                    const std::uint8_t *bi = m_staging + kBlhdrBinfoOffset + i * kBlockInfoSize;
+                    const std::uint64_t sector = loadNative64(bi, littleEndian);
+                    const std::uint32_t bsize = loadNative32(bi + 8, littleEndian);
+                    if (bsize == 0 || bsize > m_io->blockSize() || (bsize % kSectorSize) != 0)
+                    {
+                        return kFsErrCorrupt;
+                    }
+
+                    const std::int32_t rd =
+                        readJournalBytes(dataOff, data.data(), bsize, jhdrSize);
+                    if (rd != kFsOk)
+                    {
+                        return rd;
+                    }
+
+                    const std::uint64_t diskOff = sector * kSectorSize;
+                    const std::int32_t wr = m_io->writeBytes(diskOff, data.data(), bsize);
+                    if (wr != kFsOk)
+                    {
+                        return wr;
+                    }
+                    dataOff = journalAdvance(dataOff, bsize, m_appleSize, jhdrSize);
+                }
+
+                consumed += bytesUsed;
+                if (nextOff == 0)
+                {
+                    break;
+                }
+                if (nextOff < jhdrSize || nextOff >= m_appleSize)
+                {
+                    return kFsErrCorrupt;
+                }
+                listOff = nextOff;
+            }
+
+            if (consumed != txnLen)
+            {
+                return kFsErrCorrupt;
+            }
+            return kFsOk;
+        }
+
+        std::int32_t Journal::replayApple()
+        {
+            std::uint64_t start = 0;
+            std::uint64_t end = 0;
+            std::uint32_t blhdrSize = 0;
+            std::uint32_t jhdrSize = 0;
+            bool littleEndian = false;
+            const std::int32_t rh = readAppleHeader(start, end, blhdrSize, jhdrSize, littleEndian);
+            if (rh != kFsOk)
+            {
+                return rh;
+            }
+
+            m_dirty = (start != end);
+            if (!m_dirty)
+            {
+                return kFsOk;
+            }
+
+            if (start < jhdrSize || end < jhdrSize)
+            {
+                return kFsErrCorrupt;
+            }
+
+            const std::int32_t ar =
+                applyAppleTransaction(start, end, blhdrSize, jhdrSize, littleEndian);
+            if (ar != kFsOk)
+            {
+                return ar;
+            }
+
+            return writeAppleHeader(jhdrSize, jhdrSize);
+        }
+
+        std::int32_t Journal::replay()
+        {
+            if (m_mode == JournalMode::Disabled)
+            {
+                return kFsOk;
+            }
+            if (m_mode == JournalMode::Apple)
+            {
+                return replayApple();
+            }
+            return replayJnl2();
+        }
+
         std::int32_t Journal::begin()
         {
             m_inTransaction = true;
@@ -228,7 +576,7 @@ namespace fs
         std::int32_t Journal::logBlock(std::uint32_t abn, const std::uint8_t *data,
                                        std::uint32_t len)
         {
-            if (!m_inTransaction || data == nullptr || !m_enabled)
+            if (!m_inTransaction || data == nullptr || m_mode == JournalMode::Disabled)
             {
                 return kFsErrInvalid;
             }
@@ -238,19 +586,48 @@ namespace fs
                 return kFsErrInvalid;
             }
 
-            if (m_entryCount >= kMaxJournalEntries || m_entryCount + 1 >= m_journalBlockCount)
+            if (m_entryCount >= kMaxJournalEntries)
             {
                 return kFsErrNoSpace;
             }
 
-            // Stage payload into the journal data area immediately (not in RAM).
-            std::memset(m_staging, 0, m_io->blockSize());
-            std::memcpy(m_staging, data, len);
-            const std::int32_t wr = m_io->writeBlock(m_journalStartAbn + 1 + m_entryCount,
-                                                     m_staging, m_io->blockSize());
-            if (wr != kFsOk)
+            if (m_mode == JournalMode::Jnl2)
             {
-                return wr;
+                if (m_entryCount + 1 >= m_journalBlockCount)
+                {
+                    return kFsErrNoSpace;
+                }
+
+                // Stage payload into the journal data area immediately (not in RAM).
+                std::memset(m_staging, 0, m_io->blockSize());
+                std::memcpy(m_staging, data, len);
+                const std::int32_t wr = m_io->writeBlock(m_journalStartAbn + 1 + m_entryCount,
+                                                         m_staging, m_io->blockSize());
+                if (wr != kFsOk)
+                {
+                    return wr;
+                }
+            }
+            else
+            {
+                // Apple: stage into journal buffer after reserved blhdr region.
+                // Layout while building: [jhdr][blhdr][block0][block1]...
+                const std::uint64_t dataOff =
+                    kAppleJnlHdrSize + kAppleBlhdrSize +
+                    static_cast<std::uint64_t>(m_entryCount) * m_io->blockSize();
+                if (dataOff + m_io->blockSize() > m_appleSize)
+                {
+                    return kFsErrNoSpace;
+                }
+
+                std::memset(m_staging, 0, m_io->blockSize());
+                std::memcpy(m_staging, data, len);
+                const std::int32_t wr =
+                    m_io->writeBytes(m_appleOffset + dataOff, m_staging, m_io->blockSize());
+                if (wr != kFsOk)
+                {
+                    return wr;
+                }
             }
 
             m_entryAbns[m_entryCount++] = abn;
@@ -259,7 +636,7 @@ namespace fs
 
         std::int32_t Journal::writeJournalArea()
         {
-            if (m_staging == nullptr || m_io == nullptr)
+            if (m_staging == nullptr || m_io == nullptr || m_mode != JournalMode::Jnl2)
             {
                 return kFsErrInvalid;
             }
@@ -277,6 +654,95 @@ namespace fs
             return m_io->writeBlock(m_journalStartAbn, m_staging, m_io->blockSize());
         }
 
+        std::int32_t Journal::writeAppleTransaction()
+        {
+            // Single block_list_header + data already staged by logBlock.
+            const std::uint32_t numBlocks = m_entryCount + 1;  // + dummy slot
+            const std::uint32_t dataBytes = m_entryCount * m_io->blockSize();
+            const std::uint32_t bytesUsed = kAppleBlhdrSize + dataBytes;
+            const std::uint64_t start = kAppleJnlHdrSize;
+            const std::uint64_t end = start + bytesUsed;
+            if (end > m_appleSize)
+            {
+                return kFsErrNoSpace;
+            }
+
+            std::memset(m_staging, 0, kAppleBlhdrSize);
+            const std::uint16_t maxBlocks = static_cast<std::uint16_t>(
+                (kAppleBlhdrSize - kBlhdrBinfoOffset) / kBlockInfoSize);
+            storeBe16(m_staging + kBlhdrMaxBlocksOffset, maxBlocks);
+            storeBe16(m_staging + kBlhdrNumBlocksOffset, static_cast<std::uint16_t>(numBlocks));
+            storeBe32(m_staging + kBlhdrBytesUsedOffset, bytesUsed);
+            storeBe32(m_staging + kBlhdrChecksumOffset, 0);
+            storeBe32(m_staging + kBlhdrPadOffset, 0);
+
+            // binfo[0]: chain next = 0 (no additional block lists).
+            storeBe64(m_staging + kBlhdrBinfoOffset, 0);
+            storeBe32(m_staging + kBlhdrBinfoOffset + 8, 0);
+
+            for (std::uint32_t i = 0; i < m_entryCount; ++i)
+            {
+                std::uint8_t *bi =
+                    m_staging + kBlhdrBinfoOffset + (i + 1) * kBlockInfoSize;
+                const std::uint64_t sector =
+                    static_cast<std::uint64_t>(m_entryAbns[i]) *
+                    (m_io->blockSize() / kSectorSize);
+                storeBe64(bi, sector);
+                storeBe32(bi + 8, m_io->blockSize());
+            }
+
+            storeBe32(m_staging + kBlhdrChecksumOffset, 0);
+            const std::uint32_t ck = appleChecksum(m_staging, kAppleBlhdrSize);
+            storeBe32(m_staging + kBlhdrChecksumOffset, ck);
+
+            const std::int32_t wb =
+                m_io->writeBytes(m_appleOffset + start, m_staging, kAppleBlhdrSize);
+            if (wb != kFsOk)
+            {
+                return wb;
+            }
+
+            // Publish dirty range: start != end.
+            return writeAppleHeader(start, end);
+        }
+
+        std::int32_t Journal::commitApple()
+        {
+            const std::int32_t wt = writeAppleTransaction();
+            if (wt != kFsOk)
+            {
+                return wt;
+            }
+
+            if (m_injectFail)
+            {
+                m_inTransaction = false;
+                return kFsErrIo;
+            }
+
+            std::uint64_t start = 0;
+            std::uint64_t end = 0;
+            std::uint32_t blhdrSize = 0;
+            std::uint32_t jhdrSize = 0;
+            bool littleEndian = false;
+            const std::int32_t rh = readAppleHeader(start, end, blhdrSize, jhdrSize, littleEndian);
+            if (rh != kFsOk)
+            {
+                return rh;
+            }
+
+            const std::int32_t ar =
+                applyAppleTransaction(start, end, blhdrSize, jhdrSize, littleEndian);
+            if (ar != kFsOk)
+            {
+                return ar;
+            }
+
+            m_inTransaction = false;
+            m_entryCount = 0;
+            return writeAppleHeader(jhdrSize, jhdrSize);
+        }
+
         std::int32_t Journal::commit()
         {
             if (!m_inTransaction)
@@ -284,11 +750,16 @@ namespace fs
                 return kFsErrInvalid;
             }
 
-            if (!m_enabled || m_entryCount == 0)
+            if (m_mode == JournalMode::Disabled || m_entryCount == 0)
             {
                 m_inTransaction = false;
                 m_entryCount = 0;
                 return kFsOk;
+            }
+
+            if (m_mode == JournalMode::Apple)
+            {
+                return commitApple();
             }
 
             // Persist journal header/payload index first, then the dirty marker.

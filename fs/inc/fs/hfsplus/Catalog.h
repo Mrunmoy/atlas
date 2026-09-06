@@ -96,6 +96,9 @@ namespace fs
             std::int32_t lookup(std::uint32_t parentCnid, const char *utf8Name,
                                 CatalogLookupResult &out);
 
+            std::int32_t lookupUtf16(std::uint32_t parentCnid, const std::uint16_t *nameBe,
+                                     std::uint16_t nameLen, CatalogLookupResult &out);
+
             // Looks up the (cnid, empty name) thread record that names a CNID.
             std::int32_t lookupThread(std::uint32_t cnid, CatalogThreadRecord &out);
 
@@ -112,8 +115,27 @@ namespace fs
             std::int32_t readDir(CatalogDirCursor &cur, DirEnt &out);
             void closeDir(CatalogDirCursor &cur);
 
+            // Count non-thread children (includes Private Data / null-prefixed names).
+            std::int32_t countChildren(std::uint32_t parentCnid, std::uint32_t &outCount);
+
             std::int32_t createFile(std::uint32_t parentCnid, const char *utf8Name,
                                     std::uint32_t fileId, const ForkData &dataFork);
+
+            // Insert a fully-populated file/folder record (permissions, Finder info, forks).
+            std::int32_t createFileRecord(std::uint32_t parentCnid, const char *utf8Name,
+                                          const CatalogFileRecord &rec);
+            std::int32_t createFileRecordUtf16(std::uint32_t parentCnid, const std::uint16_t *nameBe,
+                                               std::uint16_t nameLen, const CatalogFileRecord &rec);
+            std::int32_t createFolderRecordUtf16(std::uint32_t parentCnid,
+                                                 const std::uint16_t *nameBe, std::uint16_t nameLen,
+                                                 const CatalogFolderRecord &rec);
+
+            std::int32_t updateFileRecord(std::uint32_t parentCnid, const char *utf8Name,
+                                          const CatalogFileRecord &rec);
+            std::int32_t updateFileRecordUtf16(std::uint32_t parentCnid, const std::uint16_t *nameBe,
+                                               std::uint16_t nameLen, const CatalogFileRecord &rec);
+            std::int32_t updateFolderRecord(std::uint32_t parentCnid, const char *utf8Name,
+                                            const CatalogFolderRecord &rec);
 
             // True when the record type is a folder or file thread record.
             static bool isThreadRecord(std::int16_t recordType)
@@ -168,9 +190,6 @@ namespace fs
                                          const std::uint8_t *b, std::uint16_t bLen, void *ctx);
 
         private:
-            std::int32_t lookupUtf16(std::uint32_t parentCnid, const std::uint16_t *nameBe,
-                                     std::uint16_t nameLen, CatalogLookupResult &out);
-
             // Inserts a folder/file record under (parentCnid, name) plus its
             // (cnid, empty name) thread record. Both go in or neither does.
             std::int32_t insertEntry(std::uint32_t parentCnid, const std::uint16_t *nameBe,

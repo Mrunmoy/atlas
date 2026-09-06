@@ -147,6 +147,14 @@ gtest_discover_tests(fs_crashdump_tests)
 
 file(GLOB HFSPLUS_SOURCES ${CMAKE_SOURCE_DIR}/fs/src/hfsplus/*.cpp)
 
+set(LZFSE_DECODE_SOURCES
+    ${CMAKE_SOURCE_DIR}/vendor/lzfse/MsosLzvnInflate.c
+    ${CMAKE_SOURCE_DIR}/vendor/lzfse/MsosLzfseInflate.c
+    ${CMAKE_SOURCE_DIR}/vendor/lzfse/lzvn_decode_base.c
+    ${CMAKE_SOURCE_DIR}/vendor/lzfse/lzfse_decode_base.c
+    ${CMAKE_SOURCE_DIR}/vendor/lzfse/lzfse_fse.c
+)
+
 add_executable(fs_hfsplus_tests
     hfsplus/EndianTest.cpp
     hfsplus/VolumeHeaderTest.cpp
@@ -154,6 +162,10 @@ add_executable(fs_hfsplus_tests
     hfsplus/BTreeTest.cpp
     hfsplus/CatalogTest.cpp
     hfsplus/ExtentsTest.cpp
+    hfsplus/AttributesTest.cpp
+    hfsplus/DecmpfsAclTest.cpp
+    hfsplus/Tn1150ConformanceTest.cpp
+    hfsplus/LinksPermsTest.cpp
     hfsplus/AllocationTest.cpp
     hfsplus/JournalTest.cpp
     hfsplus/UnicodeTest.cpp
@@ -165,6 +177,8 @@ add_executable(fs_hfsplus_tests
     ${CMAKE_SOURCE_DIR}/test/hal/MockClockUs.cpp
     ${CMAKE_SOURCE_DIR}/test/hal/MockRtc.cpp
     ${CMAKE_SOURCE_DIR}/fs/src/FileSystem.cpp
+    ${CMAKE_SOURCE_DIR}/vendor/miniz/MsosZlibInflate.c
+    ${LZFSE_DECODE_SOURCES}
     ${HFSPLUS_SOURCES}
 )
 
@@ -173,7 +187,17 @@ target_include_directories(fs_hfsplus_tests PRIVATE
     ${CMAKE_SOURCE_DIR}/hal/inc
     ${CMAKE_SOURCE_DIR}/common/inc
     ${CMAKE_SOURCE_DIR}/test/hal
+    ${CMAKE_SOURCE_DIR}/vendor/miniz
+    ${CMAKE_SOURCE_DIR}/vendor/lzfse
     ${CMAKE_CURRENT_SOURCE_DIR}
+)
+
+set_source_files_properties(
+    ${CMAKE_SOURCE_DIR}/vendor/miniz/MsosZlibInflate.c
+    ${LZFSE_DECODE_SOURCES}
+    PROPERTIES
+        LANGUAGE C
+        COMPILE_FLAGS "-w -DNDEBUG"
 )
 
 target_link_libraries(fs_hfsplus_tests PRIVATE

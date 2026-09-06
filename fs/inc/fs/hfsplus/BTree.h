@@ -44,12 +44,21 @@ namespace fs
         public:
             using KeyCompare = int (*)(const std::uint8_t *a, std::uint16_t aLen,
                                        const std::uint8_t *b, std::uint16_t bLen, void *ctx);
+            // Grow the backing fork by addNodes when the free map is exhausted.
+            // Returns kFsOk on success; allocateNode then updates header counts.
+            using ExtendFn = std::int32_t (*)(void *ctx, std::uint32_t addNodes);
 
             void bind(BlockIo *io, ForkData *fork, std::uint8_t *nodeBuf);
 
             void setJournal(Journal *journal)
             {
                 m_journal = journal;
+            }
+
+            void setExtendHandler(ExtendFn fn, void *ctx)
+            {
+                m_extendFn = fn;
+                m_extendCtx = ctx;
             }
 
             std::int32_t readHeader(BtHeader &out);
@@ -64,6 +73,9 @@ namespace fs
 
             const std::uint8_t *recordKey(std::uint16_t index, std::uint16_t &keyLen) const;
             const std::uint8_t *recordData(std::uint16_t index, std::uint16_t &dataLen) const;
+
+            // numRecords of the node currently in the bind buffer (after readNode).
+            std::uint16_t currentNodeRecordCount() const;
 
             std::int32_t insert(const std::uint8_t *key, std::uint16_t keyLen,
                                 const std::uint8_t *data, std::uint16_t dataLen, KeyCompare cmp,
@@ -90,6 +102,9 @@ namespace fs
             // Number of nodes the header node's map record can describe.
             static std::uint32_t mapRecordCapacity(std::uint16_t nodeSize);
 
+            // Bits in one TN1150 map node (nodeSize - 20 bytes).
+            static std::uint32_t mapNodeBitCapacity(std::uint16_t nodeSize);
+
         private:
             struct NodeDesc
             {
@@ -100,8 +115,15 @@ namespace fs
                 std::uint16_t numRecords = 0;
             };
 
+            std::uint32_t allocateNodeFromMap();
             std::int32_t readNodeInternal(std::uint32_t nodeNum, std::uint8_t *buf);
             std::int32_t writeNodeInternal(std::uint32_t nodeNum, const std::uint8_t *buf);
+
+            // Header map + fLink overflow map chain (TN1150). Clobbers m_nodeBuf.
+            std::uint32_t mapCoverage();
+            std::int32_t initMapNode(std::uint32_t nodeNum, std::uint32_t fLink);
+            std::int32_t setNodeMapBit(std::uint32_t nodeNum, bool used);
+            bool getNodeMapBit(std::uint32_t nodeNum, bool &usedOut);
 
             void parseDesc(const std::uint8_t *buf, NodeDesc &d) const;
             void writeDesc(std::uint8_t *buf, const NodeDesc &d) const;
@@ -151,6 +173,8 @@ namespace fs
             ForkData *m_fork = nullptr;
             std::uint8_t *m_nodeBuf = nullptr;
             Journal *m_journal = nullptr;
+            ExtendFn m_extendFn = nullptr;
+            void *m_extendCtx = nullptr;
             BtHeader m_header{};
 
             // Filled by search(): path from root to the landed leaf (inclusive).

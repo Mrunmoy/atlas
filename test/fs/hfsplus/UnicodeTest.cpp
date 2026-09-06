@@ -71,13 +71,20 @@ TEST(HfsPlusUnicode, CompareUtf16BeCaseFold)
     EXPECT_LT(UnicodeConverter::compareUtf16Be(upper.data(), 4, lower.data(), 4, true), 0);
 }
 
-TEST(HfsPlusUnicode, CaseFoldAscii)
+TEST(HfsPlusUnicode, FastUnicodeCompareCaseFoldTable)
 {
+    // Apple FastUnicodeCompare folds ASCII to lowercase; many Latin-1
+    // precomposed forms are left unchanged (HFS+ stores NFD instead).
     EXPECT_EQ(UnicodeConverter::caseFold(static_cast<std::uint16_t>('a')),
-              static_cast<std::uint16_t>('A'));
+              static_cast<std::uint16_t>('a'));
     EXPECT_EQ(UnicodeConverter::caseFold(static_cast<std::uint16_t>('Z')),
-              static_cast<std::uint16_t>('Z'));
-    EXPECT_EQ(UnicodeConverter::caseFold(0x00E9), 0x00C9);
+              static_cast<std::uint16_t>('z'));
+    EXPECT_EQ(UnicodeConverter::caseFold(0x00C9), 0x00C9);  // É unchanged in fold table
+    EXPECT_EQ(UnicodeConverter::caseFold(0x0045), 0x0065);  // E -> e (NFD path)
+    EXPECT_EQ(UnicodeConverter::caseFold(0x00E9), 0x00E9);
+    EXPECT_EQ(UnicodeConverter::caseFold(0x0000), 0xFFFF);  // NUL not ignorable sentinel
+    EXPECT_EQ(UnicodeConverter::caseFold(0xFEFF), 0u);      // BOM / ZWNBSP ignorable
+    EXPECT_EQ(UnicodeConverter::caseFold(0x200C), 0u);      // ZWNJ ignorable
 }
 
 TEST(HfsPlusUnicode, NfdDecomposesLatin1)
@@ -89,6 +96,58 @@ TEST(HfsPlusUnicode, NfdDecomposesLatin1)
     ASSERT_EQ(n, 2u);
     EXPECT_EQ(nfd[0], 0x0065);
     EXPECT_EQ(nfd[1], 0x0301);
+}
+
+TEST(HfsPlusUnicode, NfdDecomposesLatinExtendedAndGreek)
+{
+    // U+0100 LATIN CAPITAL LETTER A WITH MACRON
+    {
+        const std::array<std::uint16_t, 1> nfc = {0x0100};
+        std::array<std::uint16_t, 4> nfd{};
+        const std::uint16_t n = UnicodeConverter::toHfsPlusNfd(
+            nfc.data(), 1, nfd.data(), static_cast<std::uint16_t>(nfd.size()));
+        ASSERT_EQ(n, 2u);
+        EXPECT_EQ(nfd[0], 0x0041);
+        EXPECT_EQ(nfd[1], 0x0304);
+    }
+    // U+03AC GREEK SMALL LETTER ALPHA WITH TONOS
+    {
+        const std::array<std::uint16_t, 1> nfc = {0x03AC};
+        std::array<std::uint16_t, 4> nfd{};
+        const std::uint16_t n = UnicodeConverter::toHfsPlusNfd(
+            nfc.data(), 1, nfd.data(), static_cast<std::uint16_t>(nfd.size()));
+        ASSERT_EQ(n, 2u);
+        EXPECT_EQ(nfd[0], 0x03B1);
+        EXPECT_EQ(nfd[1], 0x0301);
+    }
+    // U+04D0 CYRILLIC CAPITAL LETTER A WITH BREVE
+    {
+        const std::array<std::uint16_t, 1> nfc = {0x04D0};
+        std::array<std::uint16_t, 4> nfd{};
+        const std::uint16_t n = UnicodeConverter::toHfsPlusNfd(
+            nfc.data(), 1, nfd.data(), static_cast<std::uint16_t>(nfd.size()));
+        ASSERT_EQ(n, 2u);
+        EXPECT_EQ(nfd[0], 0x0410);
+        EXPECT_EQ(nfd[1], 0x0306);
+    }
+}
+
+TEST(HfsPlusUnicode, NfdLeavesTn1150ExcludedRangesAlone)
+{
+    // U+24B6 CIRCLED LATIN CAPITAL LETTER A (in U+2000-U+2FFF)
+    const std::array<std::uint16_t, 1> circled = {0x24B6};
+    std::array<std::uint16_t, 4> out{};
+    const std::uint16_t n = UnicodeConverter::toHfsPlusNfd(
+        circled.data(), 1, out.data(), static_cast<std::uint16_t>(out.size()));
+    ASSERT_EQ(n, 1u);
+    EXPECT_EQ(out[0], 0x24B6);
+
+    // U+F900 CJK COMPATIBILITY IDEOGRAPH-F900
+    const std::array<std::uint16_t, 1> cjk = {0xF900};
+    const std::uint16_t n2 = UnicodeConverter::toHfsPlusNfd(
+        cjk.data(), 1, out.data(), static_cast<std::uint16_t>(out.size()));
+    ASSERT_EQ(n2, 1u);
+    EXPECT_EQ(out[0], 0xF900);
 }
 
 TEST(HfsPlusUnicode, Utf8ToHfsPlusNfd)
@@ -115,6 +174,16 @@ TEST(HfsPlusUnicode, FastUnicodeCompareNfdCaseInsensitive)
     ASSERT_EQ(nb, 2u);
     EXPECT_EQ(UnicodeConverter::compareUtf16Be(a.data(), na, b.data(), nb, false), 0);
     EXPECT_NE(UnicodeConverter::compareUtf16Be(a.data(), na, b.data(), nb, true), 0);
+}
+
+TEST(HfsPlusUnicode, IgnorablesHfsPlusVsHfsx)
+{
+    // "a" + ZWNJ + "b" vs "ab": equal when case-insensitive (ignorables skipped),
+    // distinct when case-sensitive (HFSX binary).
+    const std::array<std::uint16_t, 3> withIgn = {0x0061, 0x200C, 0x0062};
+    const std::array<std::uint16_t, 2> plain = {0x0061, 0x0062};
+    EXPECT_EQ(UnicodeConverter::compareUtf16Be(withIgn.data(), 3, plain.data(), 2, false), 0);
+    EXPECT_NE(UnicodeConverter::compareUtf16Be(withIgn.data(), 3, plain.data(), 2, true), 0);
 }
 
 TEST(HfsPlusUnicode, HangulSyllableDecomposes)

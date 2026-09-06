@@ -48,6 +48,12 @@ TEST(FsCliParseTest, FormatConfirmGating)
     fscli::Argv args{};
     ASSERT_TRUE(fscli::tokenize(ok, &args));
     EXPECT_TRUE(fscli::isFormatConfirm(args));
+    EXPECT_FALSE(fscli::isFormatConfirmHfsX(args));
+
+    char hfsx[] = "format confirm hfsx";
+    ASSERT_TRUE(fscli::tokenize(hfsx, &args));
+    EXPECT_TRUE(fscli::isFormatConfirm(args));
+    EXPECT_TRUE(fscli::isFormatConfirmHfsX(args));
 
     char bare[] = "format";
     ASSERT_TRUE(fscli::tokenize(bare, &args));
@@ -74,6 +80,8 @@ TEST(FsCliParseTest, ParseOpenFlags)
     std::uint32_t flags = 0;
     ASSERT_TRUE(fscli::parseOpenFlags("rwct", &flags));
     EXPECT_EQ(flags, fs::kFsRead | fs::kFsWrite | fs::kFsCreate | fs::kFsTrunc);
+    ASSERT_TRUE(fscli::parseOpenFlags("rR", &flags));
+    EXPECT_EQ(flags, fs::kFsRead | fs::kFsRsrcFork);
     EXPECT_FALSE(fscli::parseOpenFlags("", &flags));
     EXPECT_FALSE(fscli::parseOpenFlags("rx", &flags));
 }

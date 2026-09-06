@@ -1,0 +1,187 @@
+#include "fs/hfsplus/Fsck.h"
+
+#include "fs/hfsplus/Endian.h"
+#include "fs/hfsplus/HfsPlusVolume.h"
+
+#include <array>
+#include <cstring>
+
+namespace fs
+{
+    namespace hfsplus
+    {
+        namespace
+        {
+            void noteError(std::uint32_t &errorCount)
+            {
+                if (errorCount < 0xFFFFFFFFu)
+                {
+                    ++errorCount;
+                }
+            }
+
+            void markForkUsed(AllocationBitmap &alloc, const ForkData &fork, std::uint32_t &errors)
+            {
+                for (std::uint32_t i = 0; i < 8; ++i)
+                {
+                    const Extent &e = fork.extents[i];
+                    if (e.blockCount == 0)
+                    {
+                        break;
+                    }
+                    for (std::uint32_t b = 0; b < e.blockCount; ++b)
+                    {
+                        if (!alloc.isUsed(e.startBlock + b))
+                        {
+                            noteError(errors);
+                        }
+                    }
+                }
+            }
+
+            bool signaturesOk(const VolumeHeader &vh)
+            {
+                if (vh.signature == kSigHfsPlus && vh.version == kVersionHfsPlus)
+                {
+                    return true;
+                }
+                if (vh.signature == kSigHfsX && vh.version == kVersionHfsX)
+                {
+                    return true;
+                }
+                return false;
+            }
+
+            bool headersMatch(const VolumeHeader &a, const VolumeHeader &b)
+            {
+                // Alternate VH is refreshed on clean unmount / format; mid-session
+                // primary commits intentionally skip the alt to keep journal room.
+                return a.signature == b.signature && a.version == b.version &&
+                       a.blockSize == b.blockSize && a.totalBlocks == b.totalBlocks;
+            }
+        }  // namespace
+
+        std::int32_t HfsPlusVolume::check(std::uint32_t &errorCount)
+        {
+            errorCount = 0;
+            if (!m_mounted)
+            {
+                return kFsErrNotMounted;
+            }
+
+            if (!signaturesOk(m_vh))
+            {
+                noteError(errorCount);
+            }
+
+            // Alternate VH at end-1024 must match primary on key fields.
+            {
+                const std::uint64_t volBytes =
+                    static_cast<std::uint64_t>(m_vh.totalBlocks) * m_vh.blockSize;
+                if (volBytes < kAlternateVolumeHeaderOffset + kVolumeHeaderSize)
+                {
+                    noteError(errorCount);
+                }
+                else
+                {
+                    std::array<std::uint8_t, kVolumeHeaderSize> raw{};
+                    const std::uint64_t altOff = volBytes - kAlternateVolumeHeaderOffset;
+                    const std::int32_t rr = m_io.readBytes(altOff, raw.data(), kVolumeHeaderSize);
+                    if (rr != kFsOk)
+                    {
+                        noteError(errorCount);
+                    }
+                    else
+                    {
+                        VolumeHeader alt{};
+                        if (!decodeVolumeHeader(raw.data(), alt) || !headersMatch(m_vh, alt))
+                        {
+                            noteError(errorCount);
+                        }
+                    }
+                }
+            }
+
+            // Special-file extents must be marked allocated.
+            markForkUsed(m_alloc, m_vh.allocationFile, errorCount);
+            markForkUsed(m_alloc, m_vh.extentsFile, errorCount);
+            markForkUsed(m_alloc, m_vh.catalogFile, errorCount);
+            markForkUsed(m_alloc, m_vh.attributesFile, errorCount);
+            markForkUsed(m_alloc, m_vh.startupFile, errorCount);
+            if (m_vh.totalBlocks > 0 && !m_alloc.isUsed(m_vh.totalBlocks - 1))
+            {
+                noteError(errorCount);
+            }
+
+            // B-tree header nodes: readHeader validates kind == kNodeHeader.
+            {
+                BtHeader ch{};
+                const std::int32_t cr = m_catalogTree.readHeader(ch);
+                if (cr != kFsOk || ch.nodeSize == 0 || (ch.root == 0 && ch.leafRecords != 0))
+                {
+                    noteError(errorCount);
+                }
+
+                BtHeader eh{};
+                const std::int32_t er = m_extentsTree.readHeader(eh);
+                if (er != kFsOk || eh.nodeSize == 0)
+                {
+                    noteError(errorCount);
+                }
+
+                if (m_vh.attributesFile.totalBlocks > 0)
+                {
+                    BtHeader ah{};
+                    const std::int32_t ar = m_attributesTree.readHeader(ah);
+                    if (ar != kFsOk || ah.nodeSize == 0)
+                    {
+                        noteError(errorCount);
+                    }
+                }
+            }
+
+            // Sample: root folder valence vs raw child-record count (includes
+            // null-prefixed Private Data names that readdir hides).
+            {
+                std::uint32_t children = 0;
+                const std::int32_t cc = m_catalog.countChildren(kCnRootFolder, children);
+                if (cc != kFsOk)
+                {
+                    noteError(errorCount);
+                }
+                else
+                {
+                    CatalogThreadRecord tr{};
+                    const std::int32_t lt = m_catalog.lookupThread(kCnRootFolder, tr);
+                    if (lt != kFsOk)
+                    {
+                        noteError(errorCount);
+                    }
+                    else
+                    {
+                        CatalogLookupResult lr{};
+                        const std::int32_t lk = m_catalog.lookupUtf16(tr.parentId, tr.nameBe.data(),
+                                                                     tr.nameLen, lr);
+                        if (lk != kFsOk || lr.recordType != kCatalogFolderRecord)
+                        {
+                            noteError(errorCount);
+                        }
+                        else
+                        {
+                            CatalogFolderRecord fr{};
+                            if (Catalog::decodeFolderRecord(lr.recordBuf, lr.recordLen, fr) !=
+                                    kFsOk ||
+                                fr.valence != children)
+                            {
+                                noteError(errorCount);
+                            }
+                        }
+                    }
+                }
+            }
+
+            return errorCount == 0 ? kFsOk : kFsErrCorrupt;
+        }
+
+    }  // namespace hfsplus
+}  // namespace fs

@@ -16,7 +16,8 @@ namespace fs
         class BlockIo
         {
         public:
-            void bind(BlockDevice *dev, std::uint32_t blockSize);
+            // volumeByteOffset shifts all I/O (HFS wrapper unwrap / embedded HFS+).
+            void bind(BlockDevice *dev, std::uint32_t blockSize, std::uint64_t volumeByteOffset = 0);
 
             BlockDevice *device() const
             {
@@ -31,6 +32,11 @@ namespace fs
             std::uint32_t sectorsPerBlock() const
             {
                 return m_sectorsPerBlock;
+            }
+
+            std::uint64_t volumeByteOffset() const
+            {
+                return m_volumeByteOffset;
             }
 
             std::int32_t readBlock(std::uint32_t abn, std::uint8_t *buf, std::uint32_t bytes);
@@ -49,6 +55,7 @@ namespace fs
             BlockDevice *m_dev = nullptr;
             std::uint32_t m_blockSize = kDefaultBlockSize;
             std::uint32_t m_sectorsPerBlock = kDefaultBlockSize / kSectorSize;
+            std::uint64_t m_volumeByteOffset = 0;
             std::array<std::uint8_t, kSectorSize> m_sector{};
         };
 

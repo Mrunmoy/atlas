@@ -1,7 +1,9 @@
 #pragma once
 
-// Simple metadata journal for crash consistency (ms-os JNL2 format).
-// Entry payloads live in the on-disk journal area; RAM keeps only ABN list.
+// Dual-mode metadata journal:
+//   - Apple JNLx (TN1150): primary for journaled volumes we format
+//   - ms-os JNL2: legacy volumes that keep a redo log in startupFile
+// Entry payloads live on disk; RAM keeps only the ABN list. Freestanding, no heap.
 
 #include "fs/Types.h"
 #include "fs/hfsplus/BlockIo.h"
@@ -26,11 +28,25 @@ namespace fs
         static constexpr std::uint32_t kJournalInfoStartOffset = 8;
         static constexpr std::uint32_t kJournalInfoSizeOffset = 16;
 
+        enum class JournalMode : std::uint8_t
+        {
+            Disabled = 0,
+            Jnl2 = 1,
+            Apple = 2,
+        };
+
         class Journal
         {
         public:
+            // Legacy ms-os JNL2 bind (info block + data area in allocation blocks).
             void bind(BlockIo *io, std::uint32_t infoBlockAbn, std::uint8_t *staging,
                       std::uint32_t journalStartAbn, std::uint32_t journalBlockCount);
+
+            // Apple journal: JournalInfoBlock at infoBlockAbn; JNLx area at byte
+            // offset/size from that block's fields (caller may pass values already
+            // read from the JIB).
+            void bindApple(BlockIo *io, std::uint32_t infoBlockAbn, std::uint8_t *staging,
+                           std::uint64_t journalByteOffset, std::uint64_t journalByteSize);
 
             std::int32_t replay();
             std::int32_t createEmpty();
@@ -54,11 +70,16 @@ namespace fs
                 return m_inTransaction;
             }
 
-            // False for volumes without an ms-os journal area (for example a
-            // Mac-formatted volume). Transactions then degrade to no-ops.
+            // False when unbound / foreign unjournaled. Transactions then degrade
+            // to no-ops (begin/commit succeed; logBlock fails).
             bool enabled() const
             {
-                return m_enabled;
+                return m_mode != JournalMode::Disabled;
+            }
+
+            JournalMode mode() const
+            {
+                return m_mode;
             }
 
             // Reports whether a foreign (Apple) journal described by infoBlockAbn has
@@ -66,17 +87,40 @@ namespace fs
             static std::int32_t probeAppleJournal(BlockIo &io, std::uint32_t infoBlockAbn,
                                                   std::uint8_t *scratch, bool &clean);
 
+            // Apple checksum used for journal_header / block_list_header.
+            static std::uint32_t appleChecksum(const std::uint8_t *data, std::uint32_t len);
+
         private:
             std::int32_t readInfoBlock();
             std::int32_t writeInfoBlock(bool dirty);
             std::int32_t writeJournalArea();
+            std::int32_t replayJnl2();
+            std::int32_t replayApple();
+            std::int32_t createEmptyApple();
+            std::int32_t commitApple();
+            std::int32_t writeAppleHeader(std::uint64_t start, std::uint64_t end);
+            std::int32_t readAppleHeader(std::uint64_t &start, std::uint64_t &end,
+                                         std::uint32_t &blhdrSize, std::uint32_t &jhdrSize,
+                                         bool &littleEndian);
+            std::int32_t writeAppleTransaction();
+            std::int32_t applyAppleTransaction(std::uint64_t start, std::uint64_t end,
+                                               std::uint32_t blhdrSize, std::uint32_t jhdrSize,
+                                               bool littleEndian);
+            std::int32_t readJournalBytes(std::uint64_t off, std::uint8_t *buf, std::uint32_t len,
+                                          std::uint32_t jhdrSize);
+            static std::uint64_t journalTxnLength(std::uint64_t start, std::uint64_t end,
+                                                  std::uint64_t appleSize, std::uint32_t jhdrSize);
+            static std::uint64_t journalAdvance(std::uint64_t off, std::uint64_t add,
+                                                std::uint64_t appleSize, std::uint32_t jhdrSize);
 
             BlockIo *m_io = nullptr;
+            JournalMode m_mode = JournalMode::Disabled;
             std::uint32_t m_infoBlockAbn = 0;
             std::uint32_t m_journalStartAbn = 0;
             std::uint32_t m_journalBlockCount = 0;
+            std::uint64_t m_appleOffset = 0;
+            std::uint64_t m_appleSize = 0;
             std::uint8_t *m_staging = nullptr;
-            bool m_enabled = false;
             bool m_dirty = false;
             bool m_inTransaction = false;
             bool m_injectFail = false;

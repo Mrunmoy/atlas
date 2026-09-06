@@ -2,6 +2,7 @@
 
 #include "fs/hfsplus/Endian.h"
 #include "fs/hfsplus/Extents.h"
+#include "fs/hfsplus/FsCcmScratch.h"
 
 #include <algorithm>
 #include <array>
@@ -23,8 +24,10 @@ namespace fs
                 return static_cast<std::uint16_t>((v + 1u) & ~1u);
             }
 
-            // Shared B-tree scratch (BSS). Split rebuilds halves in m_nodeBuf.
-            std::array<std::uint8_t, kMaxNodeSize> g_splitSource{};
+            // First kMaxNodeSize bytes of the shared CCM arena (FsCcmScratch).
+            // Reinterpret so existing .data() call sites keep working.
+            auto &g_splitSource =
+                *reinterpret_cast<std::array<std::uint8_t, kMaxNodeSize> *>(g_fsCcmScratch);
 
             bool mapBitGet(const std::uint8_t *map, std::uint32_t nodeNum)
             {
@@ -61,12 +64,24 @@ namespace fs
             return (freeOffset - kBtMapRecOffset) * 8u;
         }
 
+        std::uint32_t BTree::mapNodeBitCapacity(std::uint16_t nodeSize)
+        {
+            // TN1150: map record = nodeSize - 20 (descriptor + 2 offsets + 2 free).
+            if (nodeSize < 20u)
+            {
+                return 0;
+            }
+            return (static_cast<std::uint32_t>(nodeSize) - 20u) * 8u;
+        }
+
         void BTree::bind(BlockIo *io, ForkData *fork, std::uint8_t *nodeBuf)
         {
             m_io = io;
             m_fork = fork;
             m_nodeBuf = nodeBuf;
             m_journal = nullptr;
+            m_extendFn = nullptr;
+            m_extendCtx = nullptr;
             m_header = {};
         }
 
@@ -234,18 +249,21 @@ namespace fs
         {
             m_header = hdr;
 
-            // Preserve the on-disk map so free/allocate holes survive header updates.
-            // Fresh volumes (no header node yet) fall back to a dense used prefix.
+            // Preserve the on-disk map and header fLink (map-node chain) so free/allocate
+            // holes survive header updates. Fresh volumes fall back to a dense used prefix.
             bool preserveMap = false;
+            std::uint32_t preservedFLink = 0;
             if (readNodeInternal(0, g_splitSource.data()) == kFsOk &&
                 g_splitSource[8] == kNodeHeader)
             {
                 preserveMap = true;
+                preservedFLink = loadBe32(g_splitSource.data() + 0);
             }
 
             std::memset(m_nodeBuf, 0, hdr.nodeSize);
 
             NodeDesc d{};
+            d.fLink = preservedFLink;
             d.kind = kNodeHeader;
             d.height = 0;
             d.numRecords = kBtHeaderNodeRecords;
@@ -309,6 +327,17 @@ namespace fs
                 recordOffset(m_nodeBuf, static_cast<std::uint16_t>(index + 1));
             dataLen = (nextOff > dataOff) ? static_cast<std::uint16_t>(nextOff - dataOff) : 0;
             return m_nodeBuf + dataOff;
+        }
+
+        std::uint16_t BTree::currentNodeRecordCount() const
+        {
+            if (m_nodeBuf == nullptr)
+            {
+                return 0;
+            }
+            NodeDesc d{};
+            parseDesc(m_nodeBuf, d);
+            return d.numRecords;
         }
 
         std::int32_t BTree::searchNode(const std::uint8_t *key, std::uint16_t keyLen,
@@ -535,34 +564,182 @@ namespace fs
             return kFsOk;
         }
 
-        std::uint32_t BTree::allocateNode()
+        std::uint32_t BTree::mapCoverage()
         {
-            if (m_fork == nullptr || m_header.freeNodes == 0 ||
-                m_header.freeNodes > m_header.totalNodes)
+            const std::uint32_t headerCap = mapRecordCapacity(m_header.nodeSize);
+            const std::uint32_t mapCap = mapNodeBitCapacity(m_header.nodeSize);
+            if (mapCap == 0 || g_splitSource[8] != kNodeHeader)
+            {
+                return headerCap;
+            }
+
+            std::uint32_t mapCount = 0;
+            std::uint32_t n = loadBe32(g_splitSource.data() + 0);
+            // Bound walks by totalNodes to avoid cycles on corrupt media.
+            for (std::uint32_t guard = 0; n != 0 && guard < m_header.totalNodes; ++guard)
+            {
+                ++mapCount;
+                if (readNodeInternal(n, m_nodeBuf) != kFsOk || m_nodeBuf[8] != kNodeMap)
+                {
+                    break;
+                }
+                n = loadBe32(m_nodeBuf + 0);
+            }
+            return headerCap + mapCount * mapCap;
+        }
+
+        std::int32_t BTree::initMapNode(std::uint32_t nodeNum, std::uint32_t fLink)
+        {
+            std::memset(m_nodeBuf, 0, m_header.nodeSize);
+            NodeDesc d{};
+            d.fLink = fLink;
+            d.bLink = 0;
+            d.kind = kNodeMap;
+            d.height = 0;
+            d.numRecords = 1;
+            writeDesc(m_nodeBuf, d);
+
+            const std::uint16_t mapBytes =
+                static_cast<std::uint16_t>(m_header.nodeSize - 20u);
+            const std::uint16_t mapEnd =
+                static_cast<std::uint16_t>(kBtNodeDescSize + mapBytes);
+            setRecordOffset(m_nodeBuf, 0, kBtNodeDescSize);
+            setRecordOffset(m_nodeBuf, 1, mapEnd);
+            return writeNodeInternal(nodeNum, m_nodeBuf);
+        }
+
+        bool BTree::getNodeMapBit(std::uint32_t nodeNum, bool &usedOut)
+        {
+            usedOut = false;
+            if (nodeNum >= m_header.totalNodes)
+            {
+                return false;
+            }
+
+            const std::uint32_t headerCap = mapRecordCapacity(m_header.nodeSize);
+            if (nodeNum < headerCap)
+            {
+                if (readNodeInternal(0, g_splitSource.data()) != kFsOk ||
+                    g_splitSource[8] != kNodeHeader)
+                {
+                    return false;
+                }
+                usedOut = mapBitGet(g_splitSource.data() + kBtMapRecOffset, nodeNum);
+                return true;
+            }
+
+            const std::uint32_t mapCap = mapNodeBitCapacity(m_header.nodeSize);
+            if (mapCap == 0 || readNodeInternal(0, g_splitSource.data()) != kFsOk ||
+                g_splitSource[8] != kNodeHeader)
+            {
+                return false;
+            }
+
+            std::uint32_t remain = nodeNum - headerCap;
+            std::uint32_t mapNode = loadBe32(g_splitSource.data() + 0);
+            for (std::uint32_t guard = 0; mapNode != 0 && guard < m_header.totalNodes; ++guard)
+            {
+                if (readNodeInternal(mapNode, m_nodeBuf) != kFsOk || m_nodeBuf[8] != kNodeMap)
+                {
+                    return false;
+                }
+                if (remain < mapCap)
+                {
+                    usedOut = mapBitGet(m_nodeBuf + kBtNodeDescSize, remain);
+                    return true;
+                }
+                remain -= mapCap;
+                mapNode = loadBe32(m_nodeBuf + 0);
+            }
+            return false;
+        }
+
+        std::int32_t BTree::setNodeMapBit(std::uint32_t nodeNum, bool used)
+        {
+            if (nodeNum == 0 || nodeNum >= m_header.totalNodes)
+            {
+                return kFsErrInvalid;
+            }
+
+            const std::uint32_t headerCap = mapRecordCapacity(m_header.nodeSize);
+            if (nodeNum < headerCap)
+            {
+                if (readNodeInternal(0, g_splitSource.data()) != kFsOk ||
+                    g_splitSource[8] != kNodeHeader)
+                {
+                    return kFsErrCorrupt;
+                }
+                std::uint8_t *map = g_splitSource.data() + kBtMapRecOffset;
+                if (used)
+                {
+                    mapBitSet(map, nodeNum);
+                }
+                else
+                {
+                    mapBitClear(map, nodeNum);
+                }
+                return writeNodeInternal(0, g_splitSource.data());
+            }
+
+            const std::uint32_t mapCap = mapNodeBitCapacity(m_header.nodeSize);
+            if (mapCap == 0 || readNodeInternal(0, g_splitSource.data()) != kFsOk ||
+                g_splitSource[8] != kNodeHeader)
+            {
+                return kFsErrCorrupt;
+            }
+
+            std::uint32_t remain = nodeNum - headerCap;
+            std::uint32_t mapNode = loadBe32(g_splitSource.data() + 0);
+            for (std::uint32_t guard = 0; mapNode != 0 && guard < m_header.totalNodes; ++guard)
+            {
+                if (readNodeInternal(mapNode, m_nodeBuf) != kFsOk || m_nodeBuf[8] != kNodeMap)
+                {
+                    return kFsErrCorrupt;
+                }
+                if (remain < mapCap)
+                {
+                    std::uint8_t *map = m_nodeBuf + kBtNodeDescSize;
+                    if (used)
+                    {
+                        mapBitSet(map, remain);
+                    }
+                    else
+                    {
+                        mapBitClear(map, remain);
+                    }
+                    return writeNodeInternal(mapNode, m_nodeBuf);
+                }
+                remain -= mapCap;
+                mapNode = loadBe32(m_nodeBuf + 0);
+            }
+            return kFsErrCorrupt;
+        }
+
+        std::uint32_t BTree::allocateNodeFromMap()
+        {
+            if (m_header.freeNodes == 0)
             {
                 return 0;
             }
-
-            // Scan the header map for a free bit (holes from reclaim are reusable).
             if (readNodeInternal(0, g_splitSource.data()) != kFsOk ||
                 g_splitSource[8] != kNodeHeader)
             {
                 return 0;
             }
 
-            std::uint8_t *map = g_splitSource.data() + kBtMapRecOffset;
-            const std::uint32_t capacity = mapRecordCapacity(m_header.nodeSize);
-            const std::uint32_t limit =
-                (m_header.totalNodes < capacity) ? m_header.totalNodes : capacity;
+            const std::uint32_t headerCap = mapRecordCapacity(m_header.nodeSize);
+            const std::uint32_t headerLimit =
+                (m_header.totalNodes < headerCap) ? m_header.totalNodes : headerCap;
+            std::uint8_t *headerMap = g_splitSource.data() + kBtMapRecOffset;
 
-            for (std::uint32_t n = 1; n < limit; ++n)
+            for (std::uint32_t n = 1; n < headerLimit; ++n)
             {
-                if (mapBitGet(map, n))
+                if (mapBitGet(headerMap, n))
                 {
                     continue;
                 }
 
-                mapBitSet(map, n);
+                mapBitSet(headerMap, n);
                 --m_header.freeNodes;
                 storeBe32(g_splitSource.data() + kBtNodeDescSize + 26, m_header.freeNodes);
                 if (writeNodeInternal(0, g_splitSource.data()) != kFsOk)
@@ -572,7 +749,256 @@ namespace fs
                 return n;
             }
 
+            // Overflow map nodes: bits for nodeNum >= headerCap.
+            const std::uint32_t mapCap = mapNodeBitCapacity(m_header.nodeSize);
+            if (mapCap == 0 || m_header.totalNodes <= headerCap)
+            {
+                return 0;
+            }
+
+            std::uint32_t mapNode = loadBe32(g_splitSource.data() + 0);
+            std::uint32_t base = headerCap;
+            for (std::uint32_t guard = 0; mapNode != 0 && guard < m_header.totalNodes; ++guard)
+            {
+                if (readNodeInternal(mapNode, m_nodeBuf) != kFsOk || m_nodeBuf[8] != kNodeMap)
+                {
+                    return 0;
+                }
+
+                std::uint8_t *map = m_nodeBuf + kBtNodeDescSize;
+                const std::uint32_t limit =
+                    (m_header.totalNodes < base + mapCap) ? m_header.totalNodes : (base + mapCap);
+                for (std::uint32_t n = base; n < limit; ++n)
+                {
+                    const std::uint32_t local = n - base;
+                    if (mapBitGet(map, local))
+                    {
+                        continue;
+                    }
+                    mapBitSet(map, local);
+                    if (writeNodeInternal(mapNode, m_nodeBuf) != kFsOk)
+                    {
+                        return 0;
+                    }
+                    --m_header.freeNodes;
+                    // Persist freeNodes in header (g_splitSource still holds it).
+                    storeBe32(g_splitSource.data() + kBtNodeDescSize + 26, m_header.freeNodes);
+                    if (writeNodeInternal(0, g_splitSource.data()) != kFsOk)
+                    {
+                        return 0;
+                    }
+                    return n;
+                }
+
+                base += mapCap;
+                mapNode = loadBe32(m_nodeBuf + 0);
+            }
             return 0;
+        }
+
+        std::uint32_t BTree::allocateNode()
+        {
+            if (m_fork == nullptr || m_header.freeNodes > m_header.totalNodes)
+            {
+                return 0;
+            }
+
+            const std::uint32_t fromMap = allocateNodeFromMap();
+            if (fromMap != 0)
+            {
+                return fromMap;
+            }
+
+            // Free map exhausted (or freeNodes==0): grow the fork; add map nodes past
+            // header map capacity (TN1150 kNodeMap chain via header fLink).
+            if (m_extendFn == nullptr || m_header.nodeSize == 0)
+            {
+                return 0;
+            }
+
+            if (readNodeInternal(0, g_splitSource.data()) != kFsOk ||
+                g_splitSource[8] != kNodeHeader)
+            {
+                return 0;
+            }
+
+            const std::uint32_t headerCap = mapRecordCapacity(m_header.nodeSize);
+            const std::uint32_t mapCap = mapNodeBitCapacity(m_header.nodeSize);
+            const std::uint32_t covered = mapCoverage();
+
+            std::uint32_t addData = m_header.clumpSize / m_header.nodeSize;
+            if (addData < 8u)
+            {
+                addData = 8u;
+            }
+
+            std::uint32_t addMap = 0;
+            if (m_header.totalNodes + addData > covered)
+            {
+                if (mapCap == 0)
+                {
+                    return 0;
+                }
+                // Solve for extra map nodes needed to cover new total.
+                for (std::uint32_t iter = 0; iter < 8u; ++iter)
+                {
+                    const std::uint32_t newTotal = m_header.totalNodes + addData + addMap;
+                    std::uint32_t needMaps = 0;
+                    if (newTotal > headerCap)
+                    {
+                        needMaps = (newTotal - headerCap + mapCap - 1u) / mapCap;
+                    }
+                    // Existing map node count from coverage.
+                    const std::uint32_t haveMaps =
+                        (covered > headerCap) ? (covered - headerCap) / mapCap : 0u;
+                    const std::uint32_t wantExtra =
+                        (needMaps > haveMaps) ? (needMaps - haveMaps) : 0u;
+                    if (wantExtra == addMap)
+                    {
+                        break;
+                    }
+                    addMap = wantExtra;
+                }
+            }
+
+            // Within header capacity only: clamp data growth to remaining header bits.
+            if (m_header.totalNodes < headerCap && addMap == 0)
+            {
+                if (m_header.totalNodes + addData > headerCap)
+                {
+                    addData = headerCap - m_header.totalNodes;
+                }
+            }
+
+            const std::uint32_t addNodes = addData + addMap;
+            if (addNodes == 0)
+            {
+                return 0;
+            }
+
+            if (m_extendFn(m_extendCtx, addNodes) != kFsOk)
+            {
+                return 0;
+            }
+
+            if (readNodeInternal(0, g_splitSource.data()) != kFsOk ||
+                g_splitSource[8] != kNodeHeader)
+            {
+                return 0;
+            }
+
+            const std::uint32_t oldTotal = m_header.totalNodes;
+            m_header.totalNodes += addNodes;
+            // New map nodes are used; only data nodes increase freeNodes.
+            m_header.freeNodes += addData;
+            storeBe32(g_splitSource.data() + kBtNodeDescSize + 22, m_header.totalNodes);
+            storeBe32(g_splitSource.data() + kBtNodeDescSize + 26, m_header.freeNodes);
+
+            // Clear header-map bits for any new nodes still inside header capacity.
+            std::uint8_t *headerMap = g_splitSource.data() + kBtMapRecOffset;
+            const std::uint32_t headerClearEnd =
+                (m_header.totalNodes < headerCap) ? m_header.totalNodes : headerCap;
+            for (std::uint32_t n = oldTotal; n < headerClearEnd; ++n)
+            {
+                mapBitClear(headerMap, n);
+            }
+
+            // Create and chain new map nodes at the start of the newly grown range when
+            // growing past header capacity.
+            std::uint32_t nextNew = oldTotal;
+            if (addMap > 0)
+            {
+                std::uint32_t prevFLink = loadBe32(g_splitSource.data() + 0);
+                // Append new map nodes: find tail of existing chain.
+                std::uint32_t tail = 0;
+                std::uint32_t walk = prevFLink;
+                for (std::uint32_t guard = 0; walk != 0 && guard < oldTotal; ++guard)
+                {
+                    tail = walk;
+                    if (readNodeInternal(walk, m_nodeBuf) != kFsOk || m_nodeBuf[8] != kNodeMap)
+                    {
+                        return 0;
+                    }
+                    walk = loadBe32(m_nodeBuf + 0);
+                }
+
+                std::uint32_t firstNewMap = 0;
+                for (std::uint32_t i = 0; i < addMap; ++i)
+                {
+                    const std::uint32_t mapNodeNum = nextNew++;
+                    if (i == 0)
+                    {
+                        firstNewMap = mapNodeNum;
+                    }
+                    const std::uint32_t fl =
+                        (i + 1u < addMap) ? (mapNodeNum + 1u) : 0u;
+                    if (initMapNode(mapNodeNum, fl) != kFsOk)
+                    {
+                        return 0;
+                    }
+                }
+
+                if (tail == 0)
+                {
+                    storeBe32(g_splitSource.data() + 0, firstNewMap);
+                }
+                else
+                {
+                    if (readNodeInternal(tail, m_nodeBuf) != kFsOk)
+                    {
+                        return 0;
+                    }
+                    storeBe32(m_nodeBuf + 0, firstNewMap);
+                    if (writeNodeInternal(tail, m_nodeBuf) != kFsOk)
+                    {
+                        return 0;
+                    }
+                }
+
+                // Mark each new map node used in the map that describes it, and clear
+                // bits for the free data nodes that follow.
+                // Persist header (fLink + counts) before setNodeMapBit which re-reads it.
+                if (writeNodeInternal(0, g_splitSource.data()) != kFsOk)
+                {
+                    return 0;
+                }
+
+                for (std::uint32_t i = 0; i < addMap; ++i)
+                {
+                    if (setNodeMapBit(oldTotal + i, true) != kFsOk)
+                    {
+                        return 0;
+                    }
+                }
+                for (std::uint32_t n = oldTotal + addMap; n < m_header.totalNodes; ++n)
+                {
+                    if (setNodeMapBit(n, false) != kFsOk)
+                    {
+                        return 0;
+                    }
+                }
+            }
+            else
+            {
+                if (writeNodeInternal(0, g_splitSource.data()) != kFsOk)
+                {
+                    return 0;
+                }
+                // Clear overflow bits for newly added free data nodes when extending
+                // inside existing map-node coverage.
+                if (oldTotal >= headerCap)
+                {
+                    for (std::uint32_t n = oldTotal; n < m_header.totalNodes; ++n)
+                    {
+                        if (setNodeMapBit(n, false) != kFsOk)
+                        {
+                            return 0;
+                        }
+                    }
+                }
+            }
+
+            return allocateNodeFromMap();
         }
 
         std::int32_t BTree::freeNode(std::uint32_t nodeNum)
@@ -582,19 +1008,27 @@ namespace fs
                 return kFsErrInvalid;
             }
 
+            bool used = false;
+            if (!getNodeMapBit(nodeNum, used))
+            {
+                return kFsErrCorrupt;
+            }
+            if (!used)
+            {
+                return kFsErrInvalid;
+            }
+
+            const std::int32_t sr = setNodeMapBit(nodeNum, false);
+            if (sr != kFsOk)
+            {
+                return sr;
+            }
+
             if (readNodeInternal(0, g_splitSource.data()) != kFsOk ||
                 g_splitSource[8] != kNodeHeader)
             {
                 return kFsErrCorrupt;
             }
-
-            std::uint8_t *map = g_splitSource.data() + kBtMapRecOffset;
-            if (!mapBitGet(map, nodeNum))
-            {
-                return kFsErrInvalid;
-            }
-
-            mapBitClear(map, nodeNum);
             ++m_header.freeNodes;
             storeBe32(g_splitSource.data() + kBtNodeDescSize + 26, m_header.freeNodes);
             return writeNodeInternal(0, g_splitSource.data());

@@ -1,0 +1,214 @@
+#include "MockBlockDevice.h"
+#include "fs/hfsplus/Attributes.h"
+#include "fs/hfsplus/HfsPlusVolume.h"
+#include "fs/hfsplus/OnDisk.h"
+
+#include <gtest/gtest.h>
+
+#include <array>
+#include <cstring>
+
+namespace
+{
+    class AttributesTest : public ::testing::Test
+    {
+    protected:
+        void SetUp() override
+        {
+            test::initMockDisk(2048);
+            ASSERT_EQ(m_vol.bind(&test::g_mockBlockDev), fs::kFsOk);
+            ASSERT_EQ(m_vol.format(), fs::kFsOk);
+            ASSERT_EQ(m_vol.mount(), fs::kFsOk);
+        }
+
+        void TearDown() override
+        {
+            if (m_vol.isMounted())
+            {
+                (void)m_vol.unmount();
+            }
+        }
+
+        fs::hfsplus::HfsPlusVolume m_vol;
+    };
+}  // namespace
+
+TEST(HfsPlusAttributes, EncodeAttrKeyLayout)
+{
+    std::array<std::uint16_t, 4> name = {u'u', u's', u'e', u'r'};
+    std::array<std::uint8_t, fs::hfsplus::kAttrKeyMaxLength> key{};
+    std::uint16_t keyLen = 0;
+    ASSERT_EQ(fs::hfsplus::Attributes::encodeAttrKey(42, 0, name.data(), 4, key.data(),
+                                                     static_cast<std::uint16_t>(key.size()), keyLen),
+              fs::kFsOk);
+    EXPECT_EQ(keyLen, 20u);
+    EXPECT_EQ(key[0], 0);
+    EXPECT_EQ(key[1], 0);
+    EXPECT_EQ(fs::hfsplus::loadBe32(key.data() + 2), 42u);
+    EXPECT_EQ(fs::hfsplus::loadBe32(key.data() + 6), 0u);
+    EXPECT_EQ(fs::hfsplus::loadBe16(key.data() + 10), 4u);
+}
+
+TEST(HfsPlusAttributes, EncodeDecodeInlineRecord)
+{
+    const std::uint8_t payload[] = {1, 2, 3, 4, 5};
+    std::array<std::uint8_t, fs::hfsplus::kAttrInlineRecordMax> rec{};
+    std::uint16_t recLen = 0;
+    ASSERT_EQ(fs::hfsplus::Attributes::encodeInlineRecord(
+                  payload, 5, rec.data(), static_cast<std::uint16_t>(rec.size()), recLen),
+              fs::kFsOk);
+    EXPECT_EQ(recLen, 21u);
+    EXPECT_EQ(fs::hfsplus::loadBe32(rec.data()), fs::hfsplus::kAttrRecInlineData);
+
+    const std::uint8_t *out = nullptr;
+    std::uint32_t outSize = 0;
+    ASSERT_EQ(fs::hfsplus::Attributes::decodeInlineRecord(rec.data(), recLen, out, outSize),
+              fs::kFsOk);
+    ASSERT_EQ(outSize, 5u);
+    EXPECT_EQ(std::memcmp(out, payload, 5), 0);
+}
+
+TEST(HfsPlusAttributes, EncodeDecodeForkDataRecord)
+{
+    fs::hfsplus::ForkData fork{};
+    fork.logicalSize = 4096;
+    fork.totalBlocks = 1;
+    fork.extents[0].startBlock = 100;
+    fork.extents[0].blockCount = 1;
+
+    std::array<std::uint8_t, fs::hfsplus::kAttrForkDataRecordSize> rec{};
+    std::uint16_t recLen = 0;
+    ASSERT_EQ(fs::hfsplus::Attributes::encodeForkDataRecord(
+                  fork, rec.data(), static_cast<std::uint16_t>(rec.size()), recLen),
+              fs::kFsOk);
+    EXPECT_EQ(recLen, fs::hfsplus::kAttrForkDataRecordSize);
+    EXPECT_EQ(fs::hfsplus::loadBe32(rec.data()), fs::hfsplus::kAttrRecForkData);
+
+    fs::hfsplus::ForkData decoded{};
+    ASSERT_EQ(fs::hfsplus::Attributes::decodeForkDataRecord(rec.data(), recLen, decoded),
+              fs::kFsOk);
+    EXPECT_EQ(decoded.logicalSize, 4096u);
+    EXPECT_EQ(decoded.totalBlocks, 1u);
+    EXPECT_EQ(decoded.extents[0].startBlock, 100u);
+}
+
+TEST_F(AttributesTest, FormatCreatesEmptyAttributesTree)
+{
+    EXPECT_GT(m_vol.volumeHeader().attributesFile.totalBlocks, 0u);
+    EXPECT_TRUE(m_vol.attributes().isBound());
+
+    fs::hfsplus::BtHeader ah{};
+    ASSERT_EQ(m_vol.attributesTree().readHeader(ah), fs::kFsOk);
+    EXPECT_EQ(ah.root, 0u);
+    EXPECT_EQ(ah.leafRecords, 0u);
+    EXPECT_EQ(ah.maxKeyLength, fs::hfsplus::kAttrKeyMaxLength);
+}
+
+TEST_F(AttributesTest, SetGetListRemoveRoundTrip)
+{
+    ASSERT_EQ(m_vol.open("/note.txt", fs::kFsCreate | fs::kFsWrite | fs::kFsRead), 0);
+    ASSERT_EQ(m_vol.close(0), fs::kFsOk);
+
+    const char *name = "user.comment";
+    const char payload[] = "hello-xattr";
+    ASSERT_EQ(m_vol.setxattr("/note.txt", name,
+                             reinterpret_cast<const std::uint8_t *>(payload),
+                             static_cast<std::uint32_t>(sizeof(payload) - 1)),
+              fs::kFsOk);
+
+    const std::int32_t need = m_vol.getxattr("/note.txt", name, nullptr, 0);
+    ASSERT_EQ(need, static_cast<std::int32_t>(sizeof(payload) - 1));
+
+    std::array<std::uint8_t, 32> buf{};
+    ASSERT_EQ(m_vol.getxattr("/note.txt", name, buf.data(), static_cast<std::uint32_t>(buf.size())),
+              need);
+    EXPECT_EQ(std::memcmp(buf.data(), payload, static_cast<std::size_t>(need)), 0);
+
+    const std::int32_t listNeed = m_vol.listxattr("/note.txt", nullptr, 0);
+    ASSERT_GT(listNeed, 0);
+    std::array<char, 64> listBuf{};
+    ASSERT_EQ(m_vol.listxattr("/note.txt", listBuf.data(),
+                              static_cast<std::uint32_t>(listBuf.size())),
+              listNeed);
+    EXPECT_STREQ(listBuf.data(), name);
+
+    ASSERT_EQ(m_vol.removexattr("/note.txt", name), fs::kFsOk);
+    EXPECT_EQ(m_vol.getxattr("/note.txt", name, nullptr, 0), fs::kFsErrNotFound);
+    EXPECT_EQ(m_vol.listxattr("/note.txt", nullptr, 0), 0);
+}
+
+TEST_F(AttributesTest, XattrPersistsAcrossRemount)
+{
+    ASSERT_EQ(m_vol.open("/persist.txt", fs::kFsCreate | fs::kFsWrite | fs::kFsRead), 0);
+    ASSERT_EQ(m_vol.close(0), fs::kFsOk);
+
+    const char *name = "user.tag";
+    const char payload[] = "sticky";
+    ASSERT_EQ(m_vol.setxattr("/persist.txt", name,
+                             reinterpret_cast<const std::uint8_t *>(payload),
+                             static_cast<std::uint32_t>(sizeof(payload) - 1)),
+              fs::kFsOk);
+    ASSERT_EQ(m_vol.unmount(), fs::kFsOk);
+    ASSERT_EQ(m_vol.mount(), fs::kFsOk);
+
+    std::array<std::uint8_t, 16> buf{};
+    ASSERT_EQ(m_vol.getxattr("/persist.txt", name, buf.data(),
+                             static_cast<std::uint32_t>(buf.size())),
+              static_cast<std::int32_t>(sizeof(payload) - 1));
+    EXPECT_EQ(std::memcmp(buf.data(), payload, sizeof(payload) - 1), 0);
+}
+
+TEST_F(AttributesTest, MultipleAttributesListAndReplace)
+{
+    ASSERT_EQ(m_vol.open("/multi.txt", fs::kFsCreate | fs::kFsWrite | fs::kFsRead), 0);
+    ASSERT_EQ(m_vol.close(0), fs::kFsOk);
+
+    ASSERT_EQ(m_vol.setxattr("/multi.txt", "user.a",
+                             reinterpret_cast<const std::uint8_t *>("one"), 3),
+              fs::kFsOk);
+    ASSERT_EQ(m_vol.setxattr("/multi.txt", "user.b",
+                             reinterpret_cast<const std::uint8_t *>("two"), 3),
+              fs::kFsOk);
+    ASSERT_EQ(m_vol.setxattr("/multi.txt", "user.a",
+                             reinterpret_cast<const std::uint8_t *>("ONE!"), 4),
+              fs::kFsOk);
+
+    std::array<std::uint8_t, 8> buf{};
+    ASSERT_EQ(m_vol.getxattr("/multi.txt", "user.a", buf.data(), 8), 4);
+    EXPECT_EQ(std::memcmp(buf.data(), "ONE!", 4), 0);
+
+    std::array<char, 64> listBuf{};
+    const std::int32_t n =
+        m_vol.listxattr("/multi.txt", listBuf.data(), static_cast<std::uint32_t>(listBuf.size()));
+    ASSERT_GT(n, 0);
+    // Names are NUL-separated; both should appear.
+    bool sawA = false;
+    bool sawB = false;
+    for (std::int32_t i = 0; i < n;)
+    {
+        const char *entry = listBuf.data() + i;
+        if (std::strcmp(entry, "user.a") == 0)
+        {
+            sawA = true;
+        }
+        if (std::strcmp(entry, "user.b") == 0)
+        {
+            sawB = true;
+        }
+        i += static_cast<std::int32_t>(std::strlen(entry)) + 1;
+    }
+    EXPECT_TRUE(sawA);
+    EXPECT_TRUE(sawB);
+}
+
+TEST_F(AttributesTest, RejectsOversizedInlineValue)
+{
+    ASSERT_EQ(m_vol.open("/big.txt", fs::kFsCreate | fs::kFsWrite | fs::kFsRead), 0);
+    ASSERT_EQ(m_vol.close(0), fs::kFsOk);
+
+    std::array<std::uint8_t, fs::hfsplus::kAttrInlineMaxSize + 1> big{};
+    big.fill(0xAB);
+    EXPECT_EQ(m_vol.setxattr("/big.txt", "user.big", big.data(),
+                             static_cast<std::uint32_t>(big.size())),
+              fs::kFsErrNoSpace);
+}

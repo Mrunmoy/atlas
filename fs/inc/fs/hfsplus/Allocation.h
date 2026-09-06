@@ -9,6 +9,7 @@
 
 #include "fs/Types.h"
 #include "fs/hfsplus/BlockIo.h"
+#include "fs/hfsplus/Journal.h"
 #include "fs/hfsplus/OnDisk.h"
 
 #include <array>
@@ -27,6 +28,11 @@ namespace fs
         public:
             void bind(BlockIo *io, ForkData *fork, std::uint32_t totalBlocks);
 
+            void setJournal(Journal *journal)
+            {
+                m_journal = journal;
+            }
+
             // Invalidate the window; does not preload the whole bitmap.
             std::int32_t load();
             // Flush a dirty window to the allocation fork.
@@ -38,6 +44,9 @@ namespace fs
             std::int32_t findFree(std::uint32_t count, std::uint32_t hint, std::uint32_t &outStart);
             std::int32_t setRange(std::uint32_t start, std::uint32_t count);
             std::int32_t clearRange(std::uint32_t start, std::uint32_t count);
+
+            // True when the ABN bit is set (in use). False on I/O/window errors.
+            bool isUsed(std::uint32_t abn);
 
             // Scans via the windowed cache (OK for tests / small volumes).
             std::uint32_t freeCount();
@@ -55,6 +64,7 @@ namespace fs
 
             BlockIo *m_io = nullptr;
             ForkData *m_fork = nullptr;
+            Journal *m_journal = nullptr;
             std::uint32_t m_totalBlocks = 0;
             std::uint32_t m_windowIndex = 0;  // fork byte offset / kBitmapWindowBytes
             bool m_windowValid = false;

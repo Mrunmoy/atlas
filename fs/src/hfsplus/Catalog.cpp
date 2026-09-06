@@ -87,34 +87,59 @@ namespace fs
             }
 
             const bool caseSensitive = cctx != nullptr && cctx->caseSensitive;
-            const std::uint16_t n = (naLen < nbLen) ? naLen : nbLen;
-            for (std::uint16_t i = 0; i < n; ++i)
+            if (caseSensitive)
             {
-                std::uint16_t ca = loadBe16(a + 6 + static_cast<std::uint32_t>(i) * 2u);
-                std::uint16_t cb = loadBe16(b + 6 + static_cast<std::uint32_t>(i) * 2u);
-                if (!caseSensitive)
+                const std::uint16_t n = (naLen < nbLen) ? naLen : nbLen;
+                for (std::uint16_t i = 0; i < n; ++i)
                 {
-                    ca = UnicodeConverter::caseFold(ca);
-                    cb = UnicodeConverter::caseFold(cb);
+                    const std::uint16_t ca = loadBe16(a + 6 + static_cast<std::uint32_t>(i) * 2u);
+                    const std::uint16_t cb = loadBe16(b + 6 + static_cast<std::uint32_t>(i) * 2u);
+                    if (ca < cb)
+                    {
+                        return -1;
+                    }
+                    if (ca > cb)
+                    {
+                        return 1;
+                    }
                 }
-                if (ca < cb)
+                if (naLen < nbLen)
                 {
                     return -1;
                 }
-                if (ca > cb)
+                if (naLen > nbLen)
                 {
                     return 1;
                 }
+                return 0;
             }
-            if (naLen < nbLen)
+
+            // HFS+ / case-insensitive HFSX: FastUnicodeCompare (fold + skip ignorables).
+            std::uint16_t ia = 0;
+            std::uint16_t ib = 0;
+            while (true)
             {
-                return -1;
+                std::uint16_t ca = 0;
+                std::uint16_t cb = 0;
+                while (ia < naLen && ca == 0)
+                {
+                    ca = UnicodeConverter::caseFold(
+                        loadBe16(a + 6 + static_cast<std::uint32_t>(ia++) * 2u));
+                }
+                while (ib < nbLen && cb == 0)
+                {
+                    cb = UnicodeConverter::caseFold(
+                        loadBe16(b + 6 + static_cast<std::uint32_t>(ib++) * 2u));
+                }
+                if (ca != cb)
+                {
+                    return (ca < cb) ? -1 : 1;
+                }
+                if (ca == 0)
+                {
+                    return 0;
+                }
             }
-            if (naLen > nbLen)
-            {
-                return 1;
-            }
-            return 0;
         }
 
         std::int32_t Catalog::lookupUtf16(std::uint32_t parentCnid, const std::uint16_t *nameBe,
@@ -321,6 +346,9 @@ namespace fs
             {
                 out.size = 0;
                 out.attributes = kAttrDirectory;
+                out.mode = static_cast<std::uint16_t>(kSIfDir | 0755);
+                out.uid = 0;
+                out.gid = 0;
                 return kFsOk;
             }
 
@@ -360,8 +388,13 @@ namespace fs
 
             if (lr.recordType == kCatalogFolderRecord)
             {
+                CatalogFolderRecord fr{};
+                decodeFolderRecord(lr.recordBuf, lr.recordLen, fr);
                 out.size = 0;
                 out.attributes = kAttrDirectory;
+                out.mode = fr.permissions.fileMode;
+                out.uid = fr.permissions.ownerId;
+                out.gid = fr.permissions.groupId;
             }
             else if (lr.recordType == kCatalogFileRecord)
             {
@@ -369,6 +402,9 @@ namespace fs
                 decodeFileRecord(lr.recordBuf, lr.recordLen, fr);
                 out.size = static_cast<std::uint32_t>(fr.dataFork.logicalSize);
                 out.attributes = kAttrArchive;
+                out.mode = fr.permissions.fileMode;
+                out.uid = fr.permissions.ownerId;
+                out.gid = fr.permissions.groupId;
             }
             else
             {
@@ -676,6 +712,7 @@ namespace fs
             fr.attributeModDate = fr.createDate;
             fr.accessDate = fr.createDate;
             fr.textEncoding = kTextEncodingMacUnicode;
+            fr.permissions = defaultFileBsdInfo();
             fr.dataFork = dataFork;
 
             std::array<std::uint8_t, kCatalogFileRecordSize> rec{};
@@ -689,6 +726,174 @@ namespace fs
 
             return insertEntry(parentCnid, m_nameScratch.data(), n, rec.data(), recLen, fileId,
                                kCatalogFileThreadRecord);
+        }
+
+        std::int32_t Catalog::createFileRecord(std::uint32_t parentCnid, const char *utf8Name,
+                                               const CatalogFileRecord &rec)
+        {
+            const std::uint16_t n = UnicodeConverter::utf8ToHfsPlusUtf16(
+                utf8Name, m_nameScratch.data(), static_cast<std::uint16_t>(m_nameScratch.size()));
+            if (n == 0)
+            {
+                return kFsErrInvalid;
+            }
+            return createFileRecordUtf16(parentCnid, m_nameScratch.data(), n, rec);
+        }
+
+        std::int32_t Catalog::createFileRecordUtf16(std::uint32_t parentCnid,
+                                                    const std::uint16_t *nameBe,
+                                                    std::uint16_t nameLen,
+                                                    const CatalogFileRecord &rec)
+        {
+            if (nameBe == nullptr || nameLen == 0)
+            {
+                return kFsErrInvalid;
+            }
+
+            CatalogLookupResult existing{};
+            if (lookupUtf16(parentCnid, nameBe, nameLen, existing) == kFsOk)
+            {
+                return kFsErrExists;
+            }
+
+            std::array<std::uint8_t, kCatalogFileRecordSize> encoded{};
+            std::uint16_t recLen = 0;
+            const std::int32_t er = encodeFileRecord(
+                rec, encoded.data(), static_cast<std::uint16_t>(encoded.size()), recLen);
+            if (er != kFsOk)
+            {
+                return er;
+            }
+
+            return insertEntry(parentCnid, nameBe, nameLen, encoded.data(), recLen, rec.fileId,
+                               kCatalogFileThreadRecord);
+        }
+
+        std::int32_t Catalog::createFolderRecordUtf16(std::uint32_t parentCnid,
+                                                      const std::uint16_t *nameBe,
+                                                      std::uint16_t nameLen,
+                                                      const CatalogFolderRecord &rec)
+        {
+            if (nameBe == nullptr || nameLen == 0)
+            {
+                return kFsErrInvalid;
+            }
+
+            CatalogLookupResult existing{};
+            if (lookupUtf16(parentCnid, nameBe, nameLen, existing) == kFsOk)
+            {
+                return kFsErrExists;
+            }
+
+            std::array<std::uint8_t, kCatalogFolderRecordSize> encoded{};
+            std::uint16_t recLen = 0;
+            const std::int32_t er = encodeFolderRecord(
+                rec, encoded.data(), static_cast<std::uint16_t>(encoded.size()), recLen);
+            if (er != kFsOk)
+            {
+                return er;
+            }
+
+            return insertEntry(parentCnid, nameBe, nameLen, encoded.data(), recLen, rec.folderId,
+                               kCatalogFolderThreadRecord);
+        }
+
+        std::int32_t Catalog::updateFileRecord(std::uint32_t parentCnid, const char *utf8Name,
+                                               const CatalogFileRecord &rec)
+        {
+            const std::uint16_t n = UnicodeConverter::utf8ToHfsPlusUtf16(
+                utf8Name, m_nameScratch.data(), static_cast<std::uint16_t>(m_nameScratch.size()));
+            if (n == 0)
+            {
+                return kFsErrInvalid;
+            }
+            return updateFileRecordUtf16(parentCnid, m_nameScratch.data(), n, rec);
+        }
+
+        std::int32_t Catalog::updateFileRecordUtf16(std::uint32_t parentCnid,
+                                                    const std::uint16_t *nameBe,
+                                                    std::uint16_t nameLen,
+                                                    const CatalogFileRecord &rec)
+        {
+            if (nameBe == nullptr || nameLen == 0)
+            {
+                return kFsErrInvalid;
+            }
+
+            CatalogLookupResult lr{};
+            const std::int32_t lk = lookupUtf16(parentCnid, nameBe, nameLen, lr);
+            if (lk != kFsOk)
+            {
+                return lk;
+            }
+            if (lr.recordType != kCatalogFileRecord)
+            {
+                return kFsErrIsDir;
+            }
+
+            std::uint16_t keyLen = 0;
+            const std::int32_t ek =
+                encodeCatalogKey(parentCnid, nameBe, nameLen, m_keyScratch.data(),
+                                 static_cast<std::uint16_t>(m_keyScratch.size()), keyLen);
+            if (ek != kFsOk)
+            {
+                return ek;
+            }
+
+            CatalogCompareCtx ctx{m_caseSensitive};
+            std::uint16_t recLen = 0;
+            const std::int32_t er = encodeFileRecord(
+                rec, m_recScratch.data(), static_cast<std::uint16_t>(m_recScratch.size()), recLen);
+            if (er != kFsOk)
+            {
+                return er;
+            }
+
+            return m_tree->replaceRecordData(m_keyScratch.data(), keyLen, m_recScratch.data(),
+                                             recLen, catalogKeyCompare, &ctx);
+        }
+
+        std::int32_t Catalog::updateFolderRecord(std::uint32_t parentCnid, const char *utf8Name,
+                                                 const CatalogFolderRecord &rec)
+        {
+            const std::uint16_t n = UnicodeConverter::utf8ToHfsPlusUtf16(
+                utf8Name, m_nameScratch.data(), static_cast<std::uint16_t>(m_nameScratch.size()));
+            if (n == 0)
+            {
+                return kFsErrInvalid;
+            }
+
+            CatalogLookupResult lr{};
+            const std::int32_t lk = lookupUtf16(parentCnid, m_nameScratch.data(), n, lr);
+            if (lk != kFsOk)
+            {
+                return lk;
+            }
+            if (lr.recordType != kCatalogFolderRecord)
+            {
+                return kFsErrInvalid;
+            }
+
+            std::uint16_t keyLen = 0;
+            const std::int32_t ek =
+                encodeCatalogKey(parentCnid, m_nameScratch.data(), n, m_keyScratch.data(),
+                                 static_cast<std::uint16_t>(m_keyScratch.size()), keyLen);
+            if (ek != kFsOk)
+            {
+                return ek;
+            }
+
+            CatalogCompareCtx ctx{m_caseSensitive};
+            std::uint16_t recLen = 0;
+            const std::int32_t er = encodeFolderRecord(
+                rec, m_recScratch.data(), static_cast<std::uint16_t>(m_recScratch.size()), recLen);
+            if (er != kFsOk)
+            {
+                return er;
+            }
+
+            return m_tree->replaceRecordData(m_keyScratch.data(), keyLen, m_recScratch.data(),
+                                             recLen, catalogKeyCompare, &ctx);
         }
 
         std::int32_t Catalog::updateFileFork(std::uint32_t parentCnid, const char *utf8Name,
@@ -780,6 +985,7 @@ namespace fs
             fr.attributeModDate = fr.createDate;
             fr.accessDate = fr.createDate;
             fr.textEncoding = kTextEncodingMacUnicode;
+            fr.permissions = defaultDirBsdInfo();
 
             std::array<std::uint8_t, kCatalogFolderRecordSize> rec{};
             std::uint16_t recLen = 0;
@@ -992,6 +1198,74 @@ namespace fs
         void Catalog::closeDir(CatalogDirCursor &cur)
         {
             cur = {};
+        }
+
+        std::int32_t Catalog::countChildren(std::uint32_t parentCnid, std::uint32_t &outCount)
+        {
+            outCount = 0;
+            CatalogDirCursor cur{};
+            const std::int32_t od = openDir(parentCnid, cur);
+            if (od != kFsOk)
+            {
+                return od;
+            }
+            if (cur.eof)
+            {
+                closeDir(cur);
+                return kFsOk;
+            }
+
+            for (;;)
+            {
+                const std::int32_t rn = m_tree->readNode(cur.nodeNum);
+                if (rn != kFsOk)
+                {
+                    closeDir(cur);
+                    return rn;
+                }
+
+                std::uint16_t keyLen = 0;
+                const std::uint8_t *key = m_tree->recordKey(cur.recordIndex, keyLen);
+                if (key == nullptr || keyLen < 6)
+                {
+                    closeDir(cur);
+                    return kFsErrCorrupt;
+                }
+
+                const std::uint32_t parent = loadBe32(key);
+                if (parent != cur.parentCnid)
+                {
+                    break;
+                }
+
+                std::uint16_t dataLen = 0;
+                const std::uint8_t *data = m_tree->recordData(cur.recordIndex, dataLen);
+                if (data == nullptr || dataLen < 2)
+                {
+                    closeDir(cur);
+                    return kFsErrCorrupt;
+                }
+                const std::int16_t recType = static_cast<std::int16_t>(loadBe16(data));
+                if (!isThreadRecord(recType) &&
+                    (recType == kCatalogFolderRecord || recType == kCatalogFileRecord))
+                {
+                    ++outCount;
+                }
+
+                const std::int32_t nx = m_tree->nextRecord(cur.nodeNum, cur.recordIndex);
+                if (nx == kFsErrNotFound)
+                {
+                    break;
+                }
+                if (nx != kFsOk)
+                {
+                    closeDir(cur);
+                    return nx;
+                }
+            }
+
+            closeDir(cur);
+            return kFsOk;
         }
 
         std::int32_t Catalog::readDir(CatalogDirCursor &cur, DirEnt &out)
