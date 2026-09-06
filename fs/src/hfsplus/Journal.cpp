@@ -270,6 +270,20 @@ namespace fs
             {
                 return kFsErrCorrupt;
             }
+
+            // Verify jhdr checksum (TN1150 / Apple journal_header.checksum).
+            {
+                std::uint8_t hdrCopy[kAppleJnlHdrSize]{};
+                std::memcpy(hdrCopy, m_staging, kAppleJnlHdrSize);
+                const std::uint32_t stored =
+                    loadNative32(hdrCopy + kAppleJnlChecksumOffset, littleEndian);
+                std::memset(hdrCopy + kAppleJnlChecksumOffset, 0, 4);
+                const std::uint32_t calc = appleChecksum(hdrCopy, kAppleJnlJhdrSizeOffset + 4);
+                if (stored != 0 && stored != calc)
+                {
+                    return kFsErrCorrupt;
+                }
+            }
             return kFsOk;
         }
 
@@ -445,6 +459,21 @@ namespace fs
                     loadNative16(m_staging + kBlhdrNumBlocksOffset, littleEndian);
                 const std::uint32_t bytesUsed =
                     loadNative32(m_staging + kBlhdrBytesUsedOffset, littleEndian);
+                {
+                    const std::uint32_t storedCk =
+                        loadNative32(m_staging + kBlhdrChecksumOffset, littleEndian);
+                    std::uint8_t blCopy[kJournalStagingSize]{};
+                    if (blhdrSize <= sizeof(blCopy))
+                    {
+                        std::memcpy(blCopy, m_staging, blhdrSize);
+                        std::memset(blCopy + kBlhdrChecksumOffset, 0, 4);
+                        const std::uint32_t calc = appleChecksum(blCopy, blhdrSize);
+                        if (storedCk != 0 && storedCk != calc)
+                        {
+                            return kFsErrCorrupt;
+                        }
+                    }
+                }
                 if (numBlocks < 2 || numBlocks > kMaxJournalEntries + 1)
                 {
                     return kFsErrCorrupt;

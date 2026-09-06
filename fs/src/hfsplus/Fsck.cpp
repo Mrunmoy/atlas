@@ -180,6 +180,119 @@ namespace fs
                 }
             }
 
+            // Catalog leaf walk: file/folder counts vs VH + thread pairing (capped).
+            {
+                BtHeader ch{};
+                if (m_catalogTree.readHeader(ch) == kFsOk && ch.firstLeaf != 0)
+                {
+                    std::uint32_t files = 0;
+                    std::uint32_t folders = 0;
+                    std::uint32_t nodeNum = ch.firstLeaf;
+                    std::uint16_t recIdx = 0;
+                    std::uint32_t walked = 0;
+                    constexpr std::uint32_t kMaxWalk = 4096;
+
+                    // Position at first record of first leaf.
+                    if (m_catalogTree.readNode(nodeNum) == kFsOk)
+                    {
+                        for (;;)
+                        {
+                            if (walked >= kMaxWalk)
+                            {
+                                break;
+                            }
+                            ++walked;
+
+                            std::uint16_t dataLen = 0;
+                            const std::uint8_t *data =
+                                m_catalogTree.recordData(recIdx, dataLen);
+                            if (data != nullptr && dataLen >= 2)
+                            {
+                                const std::int16_t recType =
+                                    static_cast<std::int16_t>(loadBe16(data));
+                                if (recType == kCatalogFileRecord)
+                                {
+                                    ++files;
+                                    CatalogFileRecord fr{};
+                                    if (Catalog::decodeFileRecord(data, dataLen, fr) == kFsOk)
+                                    {
+                                        CatalogThreadRecord thr{};
+                                        if (m_catalog.lookupThread(fr.fileId, thr) != kFsOk)
+                                        {
+                                            noteError(errorCount);
+                                        }
+                                        markForkUsed(m_alloc, fr.dataFork, errorCount);
+                                        markForkUsed(m_alloc, fr.resourceFork, errorCount);
+                                    }
+                                    else
+                                    {
+                                        noteError(errorCount);
+                                    }
+                                }
+                                else if (recType == kCatalogFolderRecord)
+                                {
+                                    // Root folder is not counted in VH folderCount.
+                                    CatalogFolderRecord fr{};
+                                    if (Catalog::decodeFolderRecord(data, dataLen, fr) == kFsOk)
+                                    {
+                                        if (fr.folderId != kCnRootFolder)
+                                        {
+                                            ++folders;
+                                        }
+                                        CatalogThreadRecord thr{};
+                                        if (m_catalog.lookupThread(fr.folderId, thr) != kFsOk)
+                                        {
+                                            noteError(errorCount);
+                                        }
+                                    }
+                                    else
+                                    {
+                                        noteError(errorCount);
+                                    }
+                                }
+                            }
+
+                            const std::int32_t nx =
+                                m_catalogTree.nextRecord(nodeNum, recIdx);
+                            if (nx == kFsErrNotFound)
+                            {
+                                break;
+                            }
+                            if (nx != kFsOk)
+                            {
+                                noteError(errorCount);
+                                break;
+                            }
+                        }
+                    }
+
+                    if (walked < kMaxWalk)
+                    {
+                        if (files != m_vh.fileCount)
+                        {
+                            noteError(errorCount);
+                        }
+                        if (folders != m_vh.folderCount)
+                        {
+                            noteError(errorCount);
+                        }
+                    }
+                }
+            }
+
+            // Hot Files btree header when present.
+            if (m_hotFilesBound)
+            {
+                markForkUsed(m_alloc, m_hotFilesFork, errorCount);
+                BTree hotTree{};
+                hotTree.bind(&m_io, &m_hotFilesFork, m_attributesNodeBuf.data());
+                BtHeader hh{};
+                if (hotTree.readHeader(hh) != kFsOk || hh.nodeSize == 0)
+                {
+                    noteError(errorCount);
+                }
+            }
+
             return errorCount == 0 ? kFsOk : kFsErrCorrupt;
         }
 

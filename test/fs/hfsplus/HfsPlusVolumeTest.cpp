@@ -1018,6 +1018,20 @@ TEST_F(HfsPlusVolumeTest, CheckCleanVolumeReportsZeroErrors)
     EXPECT_EQ(errors, 0u);
 }
 
+TEST_F(HfsPlusVolumeTest, CheckDetectsFileCountMismatch)
+{
+    formatAndMount();
+    ASSERT_EQ(m_vol.mkdir("/d"), fs::kFsOk);
+    std::uint32_t errors = 0;
+    ASSERT_EQ(m_vol.check(errors), fs::kFsOk);
+
+    // Poison VH fileCount without touching the catalog.
+    m_vol.volumeHeader().fileCount += 7;
+    errors = 0;
+    EXPECT_EQ(m_vol.check(errors), fs::kFsErrCorrupt);
+    EXPECT_GT(errors, 0u);
+}
+
 TEST_F(HfsPlusVolumeTest, CheckDetectsCorruptVolumeHeaderSignature)
 {
     formatAndMount();
