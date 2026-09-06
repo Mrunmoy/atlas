@@ -50,6 +50,26 @@ TEST(DecmpfsUnit, EncodeDecodeType1)
     EXPECT_EQ(std::memcmp(out.data(), payload, sizeof(payload) - 1), 0);
 }
 
+TEST(DecmpfsUnit, Type1NearEightKiBCacheCap)
+{
+    constexpr std::uint32_t kLen = 6000;
+    std::array<std::uint8_t, kLen> payload{};
+    for (std::uint32_t i = 0; i < kLen; ++i)
+    {
+        payload[i] = static_cast<std::uint8_t>((i * 17u) & 0xffu);
+    }
+    std::array<std::uint8_t, kLen + 32> attr{};
+    std::uint32_t attrLen = 0;
+    ASSERT_EQ(fs::hfsplus::encodeDecmpfsType1(payload.data(), kLen, attr.data(),
+                                              static_cast<std::uint32_t>(attr.size()), attrLen),
+              fs::kFsOk);
+    std::array<std::uint8_t, fs::hfsplus::kDecmpfsMaxUncompressed> out{};
+    const std::int32_t n = fs::hfsplus::decompressDecmpfsInline(
+        attr.data(), attrLen, out.data(), static_cast<std::uint32_t>(out.size()));
+    ASSERT_EQ(n, static_cast<std::int32_t>(kLen));
+    EXPECT_EQ(std::memcmp(out.data(), payload.data(), kLen), 0);
+}
+
 TEST(DecmpfsUnit, EncodeDecodeType3StoredMarker)
 {
     const char payload[] = "stored-not-zlib";

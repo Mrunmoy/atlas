@@ -32,9 +32,9 @@ namespace fs
         // Per Apple chunk size for resource-fork compressed files.
         static constexpr std::uint32_t kDecmpfsChunkSize = 65536u;
         // Max logical size we expand into the volume cache (CCM / host BSS).
-        // Sized so cache + LZFSE scratch share the 64 KiB CCM with headroom for
-        // staging a compressed resource fork in a volume node buffer (8 KiB).
-        static constexpr std::uint32_t kDecmpfsMaxUncompressed = 4096u;
+        // Fits in remaining .fatfs_buf after 48 KiB LZFSE/B-tree scratch and the
+        // Hot Files node buffer (STM32F4 CCM is 64 KiB).
+        static constexpr std::uint32_t kDecmpfsMaxUncompressed = 8192u;
         static constexpr std::uint8_t kUfCompressed = 0x20;
 
         struct DecmpfsHeader
