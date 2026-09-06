@@ -212,3 +212,17 @@ TEST_F(AttributesTest, RejectsOversizedInlineValue)
                              static_cast<std::uint32_t>(big.size())),
               fs::kFsErrNoSpace);
 }
+
+TEST_F(AttributesTest, SetxattrStampsHasAttributesFlag)
+{
+    ASSERT_EQ(m_vol.open("/flag.txt", fs::kFsCreate | fs::kFsWrite | fs::kFsRead), 0);
+    ASSERT_EQ(m_vol.close(0), fs::kFsOk);
+    const std::uint8_t v[] = {'x'};
+    ASSERT_EQ(m_vol.setxattr("/flag.txt", "user.x", v, 1), fs::kFsOk);
+
+    fs::hfsplus::CatalogLookupResult lr{};
+    ASSERT_EQ(m_vol.catalog().lookup(fs::hfsplus::kCnRootFolder, "flag.txt", lr), fs::kFsOk);
+    fs::hfsplus::CatalogFileRecord fr{};
+    ASSERT_EQ(fs::hfsplus::Catalog::decodeFileRecord(lr.recordBuf, lr.recordLen, fr), fs::kFsOk);
+    EXPECT_NE(fr.flags & fs::hfsplus::kCatalogHasAttributesMask, 0u);
+}

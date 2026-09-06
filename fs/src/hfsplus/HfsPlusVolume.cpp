@@ -89,6 +89,54 @@ namespace fs
 
                 return extentsBytes + journalBytes + catalogBytes + hotBytes;
             }
+
+            // Resolve symlink target against the link path's directory (one hop).
+            // Rejects ".." components to keep path walking bounded on embedded.
+            std::int32_t resolveSymlinkTargetAbs(const char *linkPath, const char *target,
+                                                 char *out, std::uint32_t outMax)
+            {
+                if (linkPath == nullptr || target == nullptr || out == nullptr || outMax == 0)
+                {
+                    return kFsErrInvalid;
+                }
+                if (target[0] == '\0' || std::strlen(target) >= outMax)
+                {
+                    return kFsErrInvalid;
+                }
+                if (target[0] == '/')
+                {
+                    std::memcpy(out, target, std::strlen(target) + 1);
+                    return kFsOk;
+                }
+                if (std::strstr(target, "..") != nullptr)
+                {
+                    return kFsErrInvalid;
+                }
+
+                const char *lastSlash = std::strrchr(linkPath, '/');
+                if (lastSlash == nullptr)
+                {
+                    return kFsErrInvalid;
+                }
+                const std::size_t dirLen =
+                    (lastSlash == linkPath) ? 1u : static_cast<std::size_t>(lastSlash - linkPath);
+                const std::size_t tLen = std::strlen(target);
+                if (dirLen + 1u + tLen >= outMax)
+                {
+                    return kFsErrInvalid;
+                }
+                std::memcpy(out, linkPath, dirLen);
+                if (dirLen == 1)
+                {
+                    std::memcpy(out + 1, target, tLen + 1);
+                }
+                else
+                {
+                    out[dirLen] = '/';
+                    std::memcpy(out + dirLen + 1, target, tLen + 1);
+                }
+                return kFsOk;
+            }
         }  // namespace
 
         std::uint32_t HfsPlusVolume::firstUserAbn() const
@@ -739,6 +787,37 @@ namespace fs
                         m_hotFilesFork = hotFr.dataFork;
                         m_hotFilesCnid = hotFr.fileId;
                         m_hotFilesBound = true;
+
+                        // Age HotFilesInfo.timeleft on each R/W mount (TN1150 recording window).
+                        if (!m_readOnly)
+                        {
+                            BTree hotTree{};
+                            hotTree.bind(&m_io, &m_hotFilesFork, g_hotFilesNodeBuf.data());
+                            BtHeader hh{};
+                            if (hotTree.readHeader(hh) == kFsOk &&
+                                hotTree.readNode(0) == kFsOk)
+                            {
+                                HotFilesInfo info{};
+                                decodeHotFilesInfo(g_hotFilesNodeBuf.data() + kBtHeaderDataOffset,
+                                                   info);
+                                if (info.magic == kHotFilesInfoMagic)
+                                {
+                                    if (info.timeleft > 0)
+                                    {
+                                        --info.timeleft;
+                                    }
+                                    else
+                                    {
+                                        info.timeleft = info.duration != 0
+                                                            ? info.duration
+                                                            : kHotFileDefaultDuration;
+                                    }
+                                    encodeHotFilesInfo(
+                                        info, g_hotFilesNodeBuf.data() + kBtHeaderDataOffset);
+                                    (void)hotTree.writeNode(0);
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -945,6 +1024,9 @@ namespace fs
             // TN1150: folderCount excludes the root folder.
             m_vh.folderCount = 0;
             m_vh.fileCount = 0;
+            // Catalog names are UTF-16 with textEncoding MacUnicode; bit 0 marks that
+            // at least the MacRoman-compatible encoding slot has been used (TN1150).
+            m_vh.encodingsBitmap = 1ull;
             // Hot-file recording times (finderInfo[5]/6]) start unset; mount stamps them.
             m_vh.finderInfo[kFinderInfoHotFileStart] = 0;
             m_vh.finderInfo[kFinderInfoHotFileEnd] = 0;
@@ -1571,7 +1653,7 @@ namespace fs
             std::memcpy(dataName, name, std::strlen(name) + 1);
             CatalogFileRecord dataFr = fr;
 
-            // Symlink: follow one absolute same-volume hop (relative → invalid).
+            // Symlink: follow one same-volume hop (absolute or relative to link dir).
             if (isSymLinkMode(fr.permissions.fileMode))
             {
                 if (fr.dataFork.logicalSize == 0 || fr.dataFork.logicalSize >= kMaxPathLen)
@@ -1588,15 +1670,19 @@ namespace fs
                     return rr;
                 }
                 target[tlen] = '\0';
-                if (target[0] != '/')
+
+                char absTarget[kMaxPathLen]{};
+                const std::int32_t rj =
+                    resolveSymlinkTargetAbs(path, target, absTarget, kMaxPathLen);
+                if (rj != kFsOk)
                 {
-                    return kFsErrInvalid;
+                    return rj;
                 }
 
                 std::uint32_t tParent = 0;
                 char tName[kMaxPathLen]{};
                 CatalogFileRecord tFr{};
-                const std::int32_t lf = loadFileAtPath(target, tParent, tName, tFr);
+                const std::int32_t lf = loadFileAtPath(absTarget, tParent, tName, tFr);
                 if (lf != kFsOk)
                 {
                     return lf;
@@ -1759,9 +1845,39 @@ namespace fs
                     return jc;
                 }
             }
+            else if (s->accessed && !m_readOnly)
+            {
+                // Refresh accessDate without rewriting forks.
+                const std::uint32_t updParent =
+                    s->hardLink ? s->dataParentCnid : s->parentCnid;
+                const char *updName = s->hardLink ? s->dataName.data() : s->name.data();
+                CatalogLookupResult lr{};
+                if (m_catalog.lookup(updParent, updName, lr) == kFsOk &&
+                    lr.recordType == kCatalogFileRecord)
+                {
+                    CatalogFileRecord fr{};
+                    if (Catalog::decodeFileRecord(lr.recordBuf, lr.recordLen, fr) == kFsOk)
+                    {
+                        const std::int32_t jb = m_journal.begin();
+                        if (jb == kFsOk)
+                        {
+                            fr.accessDate = MacTime::now();
+                            if (m_catalog.updateFileRecord(updParent, updName, fr) == kFsOk)
+                            {
+                                (void)m_journal.commit();
+                            }
+                            else
+                            {
+                                (void)m_journal.abort();
+                            }
+                        }
+                    }
+                }
+            }
 
             s->inUse = false;
             s->dirty = false;
+            s->accessed = false;
             s->compressed = false;
             s->compressedSize = 0;
             if (m_decmpfsOwner == handle)
@@ -2012,8 +2128,42 @@ namespace fs
             }
             if (found)
             {
-                (void)m_journal.abort();
-                return kFsOk;
+                // Re-access: bump temperature (remove old hot key, insert new, update thread).
+                std::uint16_t dataLen = 0;
+                const std::uint8_t *data = hotTree.recordData(recIdx, dataLen);
+                if (data == nullptr || dataLen < 4)
+                {
+                    (void)m_journal.abort();
+                    return kFsErrCorrupt;
+                }
+                std::uint32_t temp = loadBe32(data);
+                if (temp < 0xFFFFFFFEu)
+                {
+                    ++temp;
+                }
+                std::uint8_t oldHotKey[kHotFileKeyLength]{};
+                encodeHotFileKey(forkType, loadBe32(data), cnid, oldHotKey);
+                (void)hotTree.remove(oldHotKey, kHotFileKeyLength, hotFileKeyCompare, nullptr);
+
+                std::uint8_t tempBe[4]{};
+                storeBe32(tempBe, temp);
+                std::uint8_t hotKey[kHotFileKeyLength]{};
+                encodeHotFileKey(forkType, temp, cnid, hotKey);
+                const std::int32_t ih = hotTree.insert(hotKey, kHotFileKeyLength, tempBe, 4,
+                                                       hotFileKeyCompare, nullptr);
+                if (ih != kFsOk && ih != kFsErrExists)
+                {
+                    (void)m_journal.abort();
+                    return ih;
+                }
+                const std::int32_t rp = hotTree.replaceRecordData(
+                    threadKey, kHotFileKeyLength, tempBe, 4, hotFileKeyCompare, nullptr);
+                if (rp != kFsOk)
+                {
+                    (void)m_journal.abort();
+                    return rp;
+                }
+                return m_journal.commit();
             }
 
             std::uint8_t tempBe[4]{};
@@ -2085,6 +2235,44 @@ namespace fs
                 (void)m_journal.abort();
                 return sx;
             }
+
+            // Reflect attribute presence in the catalog file flags (TN1150 / Apple).
+            {
+                std::uint32_t parent = 0;
+                char fname[kMaxPathLen]{};
+                CatalogFileRecord fr{};
+                if (loadFileAtPath(path, parent, fname, fr) == kFsOk)
+                {
+                    std::uint32_t updParent = parent;
+                    char updName[kMaxPathLen]{};
+                    std::memcpy(updName, fname, std::strlen(fname) + 1);
+                    CatalogFileRecord *target = &fr;
+                    CatalogFileRecord inodeFr{};
+                    if (isHardLinkFile(fr.userInfo))
+                    {
+                        std::uint32_t inodeParent = 0;
+                        if (resolveHardLinkTarget(fr, inodeFr, inodeParent, updName) == kFsOk)
+                        {
+                            updParent = inodeParent;
+                            target = &inodeFr;
+                        }
+                    }
+                    target->flags |= kCatalogHasAttributesMask;
+                    if (name != nullptr && std::strcmp(name, kAclSecurityXattrName) == 0)
+                    {
+                        target->flags |= kCatalogHasSecurityMask;
+                    }
+                    target->attributeModDate = MacTime::now();
+                    const std::int32_t uf =
+                        m_catalog.updateFileRecord(updParent, updName, *target);
+                    if (uf != kFsOk)
+                    {
+                        (void)m_journal.abort();
+                        return uf;
+                    }
+                }
+            }
+
             const std::int32_t af = m_alloc.flush();
             if (af != kFsOk)
             {
@@ -2185,6 +2373,7 @@ namespace fs
                 s->position += toRead;
                 if (!m_readOnly)
                 {
+                    s->accessed = true;
                     (void)recordHotFileAccess(s->cnid, kForkTypeData);
                 }
                 return static_cast<std::int32_t>(toRead);
@@ -2202,6 +2391,7 @@ namespace fs
             s->position += toRead;
             if (!m_readOnly)
             {
+                s->accessed = true;
                 (void)recordHotFileAccess(s->cnid, forkType);
             }
             return static_cast<std::int32_t>(toRead);
@@ -2777,7 +2967,7 @@ namespace fs
         {
             out = {};
             out.recordType = kCatalogFileRecord;
-            out.flags = kCatalogThreadExistsMask;
+            out.flags = kCatalogThreadExistsMask | kCatalogHasLinkChainMask;
             out.fileId = fileId;
             out.createDate = createDate;
             out.contentModDate = createDate;
@@ -3173,6 +3363,7 @@ namespace fs
                     return idr;
                 }
                 inodeFr.permissions.special = 2;
+                inodeFr.flags |= kCatalogHasLinkChainMask | kCatalogHasAttributesMask;
                 inodeFr.attributeModDate = MacTime::now();
                 const std::int32_t ui =
                     m_catalog.updateFileRecord(privateCnid, inodeName, inodeFr);
@@ -3350,6 +3541,15 @@ namespace fs
             {
                 target->permissions.fileMode = static_cast<std::uint16_t>(
                     (target->permissions.fileMode & kSIfmt) | (mode & 07777));
+                if ((mode & 0222) == 0)
+                {
+                    target->flags |= kCatalogFileLockedMask;
+                }
+                else
+                {
+                    target->flags =
+                        static_cast<std::uint16_t>(target->flags & ~kCatalogFileLockedMask);
+                }
             }
             if (setOwner)
             {

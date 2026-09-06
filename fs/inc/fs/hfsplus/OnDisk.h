@@ -113,9 +113,15 @@ namespace fs
         // Retained spelling for folder threads; file threads use type 4.
         static constexpr std::int16_t kCatalogThreadRecord = kCatalogFolderThreadRecord;
 
-        // HFSPlusCatalogFolder/File.flags bits.
+        // HFSPlusCatalogFolder/File.flags bits (Apple hfs_format.h).
         static constexpr std::uint16_t kCatalogFileLockedMask = 0x0001;
         static constexpr std::uint16_t kCatalogThreadExistsMask = 0x0002;
+        static constexpr std::uint16_t kCatalogHasAttributesMask = 0x0004;
+        static constexpr std::uint16_t kCatalogHasSecurityMask = 0x0008;
+        static constexpr std::uint16_t kCatalogHasFolderCountMask = 0x0010;
+        static constexpr std::uint16_t kCatalogHasLinkChainMask = 0x0020;
+        static constexpr std::uint16_t kCatalogHasChildLinkMask = 0x0040;
+        static constexpr std::uint16_t kCatalogHasDateAddedMask = 0x0080;
 
         // TN1150 fixed record and key sizes. These are the sizes macOS expects; a
         // shorter folder/file record makes the volume unreadable on a Mac.

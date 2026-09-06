@@ -92,10 +92,22 @@ TEST_F(LinksPermsTest, SymlinkCreateReadlinkAndOpenFollow)
     ASSERT_EQ(m_vol.close(h), fs::kFsOk);
 }
 
-TEST_F(LinksPermsTest, SymlinkRelativeTargetRejectedOnOpen)
+TEST_F(LinksPermsTest, SymlinkRelativeTargetFollowedOnOpen)
 {
     createFileWithPayload("/t.txt", "z");
     ASSERT_EQ(m_vol.symlink("t.txt", "/rel"), fs::kFsOk);
+    const std::int32_t h = m_vol.open("/rel", fs::kFsRead);
+    ASSERT_GE(h, 0);
+    char data[8]{};
+    ASSERT_EQ(m_vol.read(h, reinterpret_cast<std::uint8_t *>(data), sizeof(data)), 1);
+    EXPECT_STREQ(data, "z");
+    ASSERT_EQ(m_vol.close(h), fs::kFsOk);
+}
+
+TEST_F(LinksPermsTest, SymlinkRelativeDotDotRejected)
+{
+    createFileWithPayload("/t.txt", "z");
+    ASSERT_EQ(m_vol.symlink("../t.txt", "/rel"), fs::kFsOk);
     EXPECT_EQ(m_vol.open("/rel", fs::kFsRead), fs::kFsErrInvalid);
 }
 

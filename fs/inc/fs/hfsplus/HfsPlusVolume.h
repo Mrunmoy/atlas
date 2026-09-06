@@ -49,6 +49,8 @@ namespace fs
             std::uint64_t position = 0;
             std::uint32_t flags = 0;
             bool dirty = false;
+            // Set when any successful read occurs; close may refresh accessDate.
+            bool accessed = false;
             // When true, data-fork reads come from m_decmpfsCache (shared volume buffer).
             bool compressed = false;
             std::uint32_t compressedSize = 0;

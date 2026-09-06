@@ -1156,6 +1156,61 @@ TEST_F(HfsPlusVolumeTest, ReadRecordsHotFileThread)
     EXPECT_TRUE(found);
 }
 
+TEST_F(HfsPlusVolumeTest, ReadBumpsHotFileTemperature)
+{
+    ASSERT_EQ(m_vol.format(), fs::kFsOk);
+    ASSERT_EQ(m_vol.mount(), fs::kFsOk);
+    const std::int32_t w =
+        m_vol.open("/bump.txt", fs::kFsCreate | fs::kFsWrite | fs::kFsRead);
+    ASSERT_GE(w, 0);
+    ASSERT_EQ(m_vol.write(w, reinterpret_cast<const std::uint8_t *>("ab"), 2), 2);
+    ASSERT_EQ(m_vol.close(w), fs::kFsOk);
+
+    fs::hfsplus::CatalogLookupResult fileLr{};
+    ASSERT_EQ(m_vol.catalog().lookup(fs::hfsplus::kCnRootFolder, "bump.txt", fileLr), fs::kFsOk);
+    fs::hfsplus::CatalogFileRecord fileFr{};
+    ASSERT_EQ(fs::hfsplus::Catalog::decodeFileRecord(fileLr.recordBuf, fileLr.recordLen, fileFr),
+              fs::kFsOk);
+
+    auto readOnce = [&]() {
+        const std::int32_t h = m_vol.open("/bump.txt", fs::kFsRead);
+        ASSERT_GE(h, 0);
+        char b[4]{};
+        ASSERT_EQ(m_vol.read(h, reinterpret_cast<std::uint8_t *>(b), sizeof(b)), 2);
+        ASSERT_EQ(m_vol.close(h), fs::kFsOk);
+    };
+    readOnce();
+    readOnce();
+
+    fs::hfsplus::CatalogLookupResult lr{};
+    ASSERT_EQ(m_vol.catalog().lookup(fs::hfsplus::kCnRootFolder, ".hotfiles.btree", lr),
+              fs::kFsOk);
+    fs::hfsplus::CatalogFileRecord hotFr{};
+    ASSERT_EQ(fs::hfsplus::Catalog::decodeFileRecord(lr.recordBuf, lr.recordLen, hotFr),
+              fs::kFsOk);
+    std::array<std::uint8_t, fs::hfsplus::kCatalogNodeSize> node{};
+    fs::hfsplus::BTree hotTree{};
+    hotTree.bind(&m_vol.blockIo(), &hotFr.dataFork, node.data());
+    fs::hfsplus::BtHeader hh{};
+    ASSERT_EQ(hotTree.readHeader(hh), fs::kFsOk);
+
+    std::uint8_t threadKey[fs::hfsplus::kHotFileKeyLength]{};
+    fs::hfsplus::encodeHotFileKey(fs::hfsplus::kForkTypeData, fs::hfsplus::kHotFileLookupTag,
+                                  fileFr.fileId, threadKey);
+    std::uint32_t nodeNum = 0;
+    std::uint16_t recIdx = 0;
+    bool found = false;
+    ASSERT_EQ(hotTree.search(threadKey, fs::hfsplus::kHotFileKeyLength,
+                             fs::hfsplus::hotFileKeyCompare, nullptr, nodeNum, recIdx, found),
+              fs::kFsOk);
+    ASSERT_TRUE(found);
+    std::uint16_t dataLen = 0;
+    const std::uint8_t *data = hotTree.recordData(recIdx, dataLen);
+    ASSERT_NE(data, nullptr);
+    ASSERT_GE(dataLen, 4u);
+    EXPECT_EQ(fs::hfsplus::loadBe32(data), fs::hfsplus::kHotFileMinTemperature + 1u);
+}
+
 TEST_F(HfsPlusVolumeTest, FormatWrappedMountsViaMdb)
 {
     ASSERT_EQ(m_vol.formatWrapped(), fs::kFsOk);
