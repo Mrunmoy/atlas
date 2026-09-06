@@ -280,6 +280,76 @@ namespace fs
                 }
             }
 
+            // Attributes leaf walk: AttrForkData extents must be allocated.
+            if (m_vh.attributesFile.totalBlocks > 0)
+            {
+                BtHeader ah{};
+                if (m_attributesTree.readHeader(ah) == kFsOk && ah.firstLeaf != 0)
+                {
+                    std::uint32_t nodeNum = ah.firstLeaf;
+                    std::uint16_t recIdx = 0;
+                    std::uint32_t walked = 0;
+                    constexpr std::uint32_t kMaxAttrWalk = 4096;
+                    if (m_attributesTree.readNode(nodeNum) == kFsOk)
+                    {
+                        for (;;)
+                        {
+                            if (walked >= kMaxAttrWalk)
+                            {
+                                break;
+                            }
+                            ++walked;
+
+                            std::uint16_t keyLen = 0;
+                            const std::uint8_t *key = m_attributesTree.recordKey(recIdx, keyLen);
+                            std::uint16_t dataLen = 0;
+                            const std::uint8_t *data =
+                                m_attributesTree.recordData(recIdx, dataLen);
+                            if (key != nullptr && keyLen >= 10 && data != nullptr && dataLen >= 4)
+                            {
+                                const std::uint32_t startBlock = loadBe32(key + 6);
+                                // Overflow AttrExtents keys (startBlock > 0) are not
+                                // written yet; still tolerate foreign volumes.
+                                if (startBlock == 0)
+                                {
+                                    const std::uint32_t recType = loadBe32(data);
+                                    if (recType == kAttrRecForkData)
+                                    {
+                                        ForkData fork{};
+                                        if (Attributes::decodeForkDataRecord(data, dataLen,
+                                                                             fork) == kFsOk)
+                                        {
+                                            markForkUsed(m_alloc, fork, errorCount);
+                                        }
+                                        else
+                                        {
+                                            noteError(errorCount);
+                                        }
+                                    }
+                                    else if (recType != kAttrRecInlineData &&
+                                             recType != kAttrRecExtents)
+                                    {
+                                        noteError(errorCount);
+                                    }
+                                }
+                            }
+
+                            const std::int32_t nx =
+                                m_attributesTree.nextRecord(nodeNum, recIdx);
+                            if (nx == kFsErrNotFound)
+                            {
+                                break;
+                            }
+                            if (nx != kFsOk)
+                            {
+                                noteError(errorCount);
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+
             // Hot Files btree header when present.
             if (m_hotFilesBound)
             {

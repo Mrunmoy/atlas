@@ -1071,6 +1071,50 @@ TEST_F(HfsPlusVolumeTest, CheckCleanVolumeReportsZeroErrors)
     EXPECT_EQ(errors, 0u);
 }
 
+TEST_F(HfsPlusVolumeTest, CheckAcceptsAttrForkDataExtents)
+{
+    formatAndMount();
+    ASSERT_EQ(m_vol.open("/ax.txt", fs::kFsCreate | fs::kFsWrite | fs::kFsRead), 0);
+    ASSERT_EQ(m_vol.close(0), fs::kFsOk);
+
+    std::array<std::uint8_t, fs::hfsplus::kAttrInlineMaxSize + 64> payload{};
+    payload.fill(0x3C);
+    ASSERT_EQ(m_vol.setxattr("/ax.txt", "user.big", payload.data(),
+                             static_cast<std::uint32_t>(payload.size())),
+              fs::kFsOk);
+
+    std::uint32_t errors = 0;
+    EXPECT_EQ(m_vol.check(errors), fs::kFsOk);
+    EXPECT_EQ(errors, 0u);
+}
+
+TEST_F(HfsPlusVolumeTest, CheckDetectsAttrForkBitmapHole)
+{
+    formatAndMount();
+    ASSERT_EQ(m_vol.open("/hole.txt", fs::kFsCreate | fs::kFsWrite | fs::kFsRead), 0);
+    ASSERT_EQ(m_vol.close(0), fs::kFsOk);
+
+    std::array<std::uint8_t, fs::hfsplus::kAttrInlineMaxSize + 8> payload{};
+    payload.fill(0x11);
+    ASSERT_EQ(m_vol.setxattr("/hole.txt", "user.big", payload.data(),
+                             static_cast<std::uint32_t>(payload.size())),
+              fs::kFsOk);
+
+    std::uint32_t cnid = 0;
+    ASSERT_EQ(m_vol.catalog().resolvePath("/hole.txt", cnid), fs::kFsOk);
+    std::uint32_t recType = 0;
+    fs::hfsplus::ForkData fork{};
+    ASSERT_EQ(m_vol.attributes().inspect(cnid, "user.big", recType, fork), fs::kFsOk);
+    ASSERT_EQ(recType, fs::hfsplus::kAttrRecForkData);
+    ASSERT_GT(fork.extents[0].blockCount, 0u);
+
+    ASSERT_EQ(m_vol.allocation().clearRange(fork.extents[0].startBlock, 1), fs::kFsOk);
+
+    std::uint32_t errors = 0;
+    EXPECT_EQ(m_vol.check(errors), fs::kFsErrCorrupt);
+    EXPECT_GT(errors, 0u);
+}
+
 TEST_F(HfsPlusVolumeTest, CheckDetectsFileCountMismatch)
 {
     formatAndMount();
