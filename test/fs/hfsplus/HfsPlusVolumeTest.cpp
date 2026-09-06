@@ -514,3 +514,28 @@ TEST_F(HfsPlusVolumeTest, LargeFileChunkedWritePastEightExtents)
     }
     ASSERT_EQ(m_vol.close(r), fs::kFsOk);
 }
+
+TEST_F(HfsPlusVolumeTest, OpenRequiresAccessFlagsAndEnforcesThem)
+{
+    formatAndMount();
+    EXPECT_EQ(m_vol.open("/x.txt", fs::kFsCreate), fs::kFsErrInvalid);
+
+    const std::int32_t w =
+        m_vol.open("/x.txt", fs::kFsCreate | fs::kFsWrite);
+    ASSERT_GE(w, 0);
+    const char payload[] = "rw";
+    ASSERT_EQ(m_vol.write(w, reinterpret_cast<const std::uint8_t *>(payload), 2), 2);
+    ASSERT_EQ(m_vol.close(w), fs::kFsOk);
+
+    const std::int32_t ro = m_vol.open("/x.txt", fs::kFsRead);
+    ASSERT_GE(ro, 0);
+    std::uint8_t scratch[2] = {};
+    EXPECT_EQ(m_vol.write(ro, scratch, 2), fs::kFsErrInvalid);
+    EXPECT_EQ(m_vol.read(ro, scratch, 2), 2);
+    ASSERT_EQ(m_vol.close(ro), fs::kFsOk);
+
+    const std::int32_t wo = m_vol.open("/x.txt", fs::kFsWrite);
+    ASSERT_GE(wo, 0);
+    EXPECT_EQ(m_vol.read(wo, scratch, 2), fs::kFsErrInvalid);
+    ASSERT_EQ(m_vol.close(wo), fs::kFsOk);
+}

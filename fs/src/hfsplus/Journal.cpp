@@ -291,16 +291,19 @@ namespace fs
                 return kFsOk;
             }
 
-            const std::int32_t wi = writeInfoBlock(true);
-            if (wi != kFsOk)
-            {
-                return wi;
-            }
-
+            // Persist journal header/payload index first, then the dirty marker.
+            // Marking dirty before the header can leave a dirty volume with no
+            // replayable transaction after power loss.
             const std::int32_t wj = writeJournalArea();
             if (wj != kFsOk)
             {
                 return wj;
+            }
+
+            const std::int32_t wi = writeInfoBlock(true);
+            if (wi != kFsOk)
+            {
+                return wi;
             }
 
             if (m_injectFail)

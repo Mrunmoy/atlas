@@ -108,7 +108,7 @@ TEST_F(JournalTest, ReplayNoopWhenClean)
 TEST_F(JournalTest, ReplayDropsDirtyWithoutValidHeader)
 {
     // Simulate dirty=1 with no JNL2 transaction header in the journal area
-    // (crash between the info block write and the journal area write).
+    // (legacy crash window; commit now writes the journal header before dirty).
     std::array<std::uint8_t, fs::hfsplus::kDefaultBlockSize> info{};
     fs::hfsplus::storeBe32(info.data() + fs::hfsplus::kJournalInfoMagicOffset,
                            fs::hfsplus::kJournalMagic);

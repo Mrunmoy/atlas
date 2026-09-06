@@ -78,10 +78,50 @@ namespace fs
 
             const std::uint16_t naLen = loadBe16(a + 4);
             const std::uint16_t nbLen = loadBe16(b + 4);
-            const std::uint16_t *na = reinterpret_cast<const std::uint16_t *>(a + 6);
-            const std::uint16_t *nb = reinterpret_cast<const std::uint16_t *>(b + 6);
-            return UnicodeConverter::compareUtf16Be(na, naLen, nb, nbLen,
-                                                    cctx != nullptr && cctx->caseSensitive);
+            // Keys are big-endian on disk; never reinterpret as host uint16_t*.
+            if (aLen < 6u + static_cast<std::uint32_t>(naLen) * 2u ||
+                bLen < 6u + static_cast<std::uint32_t>(nbLen) * 2u)
+            {
+                if (aLen < bLen)
+                {
+                    return -1;
+                }
+                if (aLen > bLen)
+                {
+                    return 1;
+                }
+                return 0;
+            }
+
+            const bool caseSensitive = cctx != nullptr && cctx->caseSensitive;
+            const std::uint16_t n = (naLen < nbLen) ? naLen : nbLen;
+            for (std::uint16_t i = 0; i < n; ++i)
+            {
+                std::uint16_t ca = loadBe16(a + 6 + static_cast<std::uint32_t>(i) * 2u);
+                std::uint16_t cb = loadBe16(b + 6 + static_cast<std::uint32_t>(i) * 2u);
+                if (!caseSensitive)
+                {
+                    ca = UnicodeConverter::caseFold(ca);
+                    cb = UnicodeConverter::caseFold(cb);
+                }
+                if (ca < cb)
+                {
+                    return -1;
+                }
+                if (ca > cb)
+                {
+                    return 1;
+                }
+            }
+            if (naLen < nbLen)
+            {
+                return -1;
+            }
+            if (naLen > nbLen)
+            {
+                return 1;
+            }
+            return 0;
         }
 
         std::int32_t Catalog::lookupUtf16(std::uint32_t parentCnid, const std::uint16_t *nameBe,
@@ -269,6 +309,11 @@ namespace fs
         std::int32_t Catalog::resolvePath(const char *utf8Path, std::uint32_t &outCnid)
         {
             return walkPath(utf8Path, outCnid, false);
+        }
+
+        std::int32_t Catalog::resolveDirPath(const char *utf8Path, std::uint32_t &outCnid)
+        {
+            return walkPath(utf8Path, outCnid, true);
         }
 
         std::int32_t Catalog::statPath(const char *utf8Path, FileStat &out, std::uint32_t &outCnid)
@@ -760,6 +805,20 @@ namespace fs
                 return lk;
             }
 
+            if (lr.recordType == kCatalogFolderRecord)
+            {
+                CatalogFolderRecord fr{};
+                const std::int32_t dr = decodeFolderRecord(lr.recordBuf, lr.recordLen, fr);
+                if (dr != kFsOk)
+                {
+                    return dr;
+                }
+                if (fr.valence != 0)
+                {
+                    return kFsErrNotEmpty;
+                }
+            }
+
             if (out != nullptr)
             {
                 *out = lr;
@@ -837,14 +896,46 @@ namespace fs
                 newName[i] = m_nameScratch[i];
             }
 
+            // Preflight destination so a conflict never deletes the source first.
+            CatalogLookupResult dest{};
+            const std::int32_t destLk = lookup(newParentCnid, newUtf8Name, dest);
+            if (destLk == kFsOk)
+            {
+                return kFsErrExists;
+            }
+            if (destLk != kFsErrNotFound)
+            {
+                return destLk;
+            }
+
+            const std::uint16_t oldN = UnicodeConverter::utf8ToUtf16Be(
+                utf8Name, m_nameScratch.data(), static_cast<std::uint16_t>(m_nameScratch.size()));
+            if (oldN == 0)
+            {
+                return kFsErrInvalid;
+            }
+            std::array<std::uint16_t, kMaxUtf16Name> oldName{};
+            for (std::uint16_t i = 0; i < oldN; ++i)
+            {
+                oldName[i] = m_nameScratch[i];
+            }
+
             const std::int32_t rm = remove(parentCnid, utf8Name);
             if (rm != kFsOk)
             {
                 return rm;
             }
 
-            return insertEntry(newParentCnid, newName.data(), n, rec.data(), recLen, cnid,
-                               threadType);
+            const std::int32_t ins = insertEntry(newParentCnid, newName.data(), n, rec.data(),
+                                                 recLen, cnid, threadType);
+            if (ins != kFsOk)
+            {
+                // Best-effort rollback: restore the source entry under its old key.
+                (void)insertEntry(parentCnid, oldName.data(), oldN, rec.data(), recLen, cnid,
+                                  threadType);
+                return ins;
+            }
+            return kFsOk;
         }
 
     }  // namespace hfsplus

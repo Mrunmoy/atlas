@@ -229,6 +229,40 @@ TEST_F(CatalogTest, ValenceSurvivesRemount)
     EXPECT_EQ(folderValenceOnDisk(16), 1);
 }
 
+TEST_F(CatalogTest, RemoveNonEmptyDirectoryFails)
+{
+    ASSERT_EQ(m_vol.mkdir("/nest"), fs::kFsOk);
+    const std::int32_t h = m_vol.open("/nest/child.txt", fs::kFsCreate | fs::kFsWrite);
+    ASSERT_GE(h, 0);
+    ASSERT_EQ(m_vol.close(h), fs::kFsOk);
+
+    EXPECT_EQ(m_vol.remove("/nest"), fs::kFsErrNotEmpty);
+    fs::FileStat st{};
+    EXPECT_EQ(m_vol.stat("/nest/child.txt", st), fs::kFsOk);
+}
+
+TEST_F(CatalogTest, RenameRefusesExistingDestination)
+{
+    const std::int32_t a = m_vol.open("/a.txt", fs::kFsCreate | fs::kFsWrite);
+    ASSERT_GE(a, 0);
+    ASSERT_EQ(m_vol.close(a), fs::kFsOk);
+    const std::int32_t b = m_vol.open("/b.txt", fs::kFsCreate | fs::kFsWrite);
+    ASSERT_GE(b, 0);
+    ASSERT_EQ(m_vol.close(b), fs::kFsOk);
+
+    EXPECT_EQ(m_vol.rename("/a.txt", "/b.txt"), fs::kFsErrExists);
+    fs::FileStat st{};
+    EXPECT_EQ(m_vol.stat("/a.txt", st), fs::kFsOk);
+}
+
+TEST_F(CatalogTest, MkdirUnderFileFails)
+{
+    const std::int32_t h = m_vol.open("/file.txt", fs::kFsCreate | fs::kFsWrite);
+    ASSERT_GE(h, 0);
+    ASSERT_EQ(m_vol.close(h), fs::kFsOk);
+    EXPECT_EQ(m_vol.mkdir("/file.txt/child"), fs::kFsErrNotFound);
+}
+
 TEST(HfsPlusCatalogRecords, FolderRecordIsEightyEightBytesAtTn1150Offsets)
 {
     fs::hfsplus::CatalogFolderRecord in{};

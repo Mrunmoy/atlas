@@ -723,7 +723,7 @@ namespace fs
                 }
                 std::memcpy(parentPath, path, plen);
                 parentPath[plen] = '\0';
-                const std::int32_t pr = m_catalog.resolvePath(parentPath, parent);
+                const std::int32_t pr = m_catalog.resolveDirPath(parentPath, parent);
                 if (pr != kFsOk)
                 {
                     return pr;
@@ -776,12 +776,24 @@ namespace fs
                 return kFsErrInvalid;
             }
 
+            if ((flags & (kFsRead | kFsWrite)) == 0)
+            {
+                return kFsErrInvalid;
+            }
+
+            const bool mutating =
+                (flags & (kFsWrite | kFsCreate | kFsTrunc | kFsAppend)) != 0;
+            if (m_readOnly && mutating)
+            {
+                return kFsErrReadOnly;
+            }
+
             std::uint32_t cnid = 0;
             FileStat st{};
             const std::int32_t sr = m_catalog.statPath(path, st, cnid);
             if (sr != kFsOk)
             {
-                if ((flags & kFsCreate) == 0)
+                if ((flags & kFsCreate) == 0 || sr != kFsErrNotFound)
                 {
                     return sr;
                 }
@@ -855,6 +867,19 @@ namespace fs
             if (dr != kFsOk)
             {
                 return dr;
+            }
+
+            // Overflow B-tree is not implemented; refuse forks that need it.
+            {
+                std::uint32_t inlineBlocks = 0;
+                for (std::uint32_t i = 0; i < 8; ++i)
+                {
+                    inlineBlocks += fr.dataFork.extents[i].blockCount;
+                }
+                if (fr.dataFork.totalBlocks > inlineBlocks)
+                {
+                    return kFsErrInvalid;
+                }
             }
 
             auto &s = m_openFiles[static_cast<std::uint32_t>(slot)];
@@ -1003,6 +1028,8 @@ namespace fs
             const std::int32_t ae = ExtentMap::appendExtent(fork, start, extra);
             if (ae != kFsOk)
             {
+                (void)m_alloc.clearRange(start, extra);
+                m_vh.freeBlocks += extra;
                 return ae;
             }
 
@@ -1018,6 +1045,11 @@ namespace fs
             if (s == nullptr || buf == nullptr)
             {
                 return kFsErrNoHandle;
+            }
+
+            if ((s->flags & kFsRead) == 0)
+            {
+                return kFsErrInvalid;
             }
 
             if (s->position >= s->fork.logicalSize)
@@ -1049,6 +1081,11 @@ namespace fs
             if (s == nullptr || buf == nullptr)
             {
                 return kFsErrNoHandle;
+            }
+
+            if ((s->flags & kFsWrite) == 0)
+            {
+                return kFsErrInvalid;
             }
 
             const std::uint64_t end = s->position + count;

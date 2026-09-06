@@ -93,6 +93,9 @@ namespace fs
 
             std::int32_t resolvePath(const char *utf8Path, std::uint32_t &outCnid);
 
+            // Like resolvePath, but the final component must be a folder.
+            std::int32_t resolveDirPath(const char *utf8Path, std::uint32_t &outCnid);
+
             std::int32_t createFile(std::uint32_t parentCnid, const char *utf8Name,
                                     std::uint32_t fileId, const ForkData &dataFork);
 

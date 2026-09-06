@@ -1,7 +1,8 @@
 #pragma once
 
 // Fork extent resolution and byte-range I/O via BlockIo.
-// v1: inline 8 extents; optional overflow B-tree hook for future use.
+// v1: inline 8 extents only. Overflow B-tree is not implemented; callers must
+// reject forks whose totalBlocks exceed the inline extent coverage.
 
 #include "fs/Types.h"
 #include "fs/hfsplus/BlockIo.h"
@@ -18,6 +19,8 @@ namespace fs
         class ExtentMap
         {
         public:
+            // Reserved for a future extents-overflow B-tree. Currently a no-op;
+            // resolve() never consults it.
             void bindOverflowTree(BTree *tree)
             {
                 m_overflowTree = tree;
