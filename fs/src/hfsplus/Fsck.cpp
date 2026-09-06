@@ -308,11 +308,9 @@ namespace fs
                             if (key != nullptr && keyLen >= 10 && data != nullptr && dataLen >= 4)
                             {
                                 const std::uint32_t startBlock = loadBe32(key + 6);
-                                // Overflow AttrExtents keys (startBlock > 0) are not
-                                // written yet; still tolerate foreign volumes.
+                                const std::uint32_t recType = loadBe32(data);
                                 if (startBlock == 0)
                                 {
-                                    const std::uint32_t recType = loadBe32(data);
                                     if (recType == kAttrRecForkData)
                                     {
                                         ForkData fork{};
@@ -326,11 +324,33 @@ namespace fs
                                             noteError(errorCount);
                                         }
                                     }
-                                    else if (recType != kAttrRecInlineData &&
-                                             recType != kAttrRecExtents)
+                                    else if (recType != kAttrRecInlineData)
                                     {
                                         noteError(errorCount);
                                     }
+                                }
+                                else if (recType == kAttrRecExtents)
+                                {
+                                    std::array<Extent, 8> extents{};
+                                    if (Attributes::decodeAttrExtentsRecord(data, dataLen,
+                                                                            extents) == kFsOk)
+                                    {
+                                        ForkData overflowFork{};
+                                        overflowFork.extents = extents;
+                                        for (std::uint32_t i = 0; i < 8; ++i)
+                                        {
+                                            overflowFork.totalBlocks += extents[i].blockCount;
+                                        }
+                                        markForkUsed(m_alloc, overflowFork, errorCount);
+                                    }
+                                    else
+                                    {
+                                        noteError(errorCount);
+                                    }
+                                }
+                                else
+                                {
+                                    noteError(errorCount);
                                 }
                             }
 

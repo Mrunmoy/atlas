@@ -2013,10 +2013,11 @@ namespace fs
             return m_catalog.resolvePath(path, outCnid);
         }
 
-        std::int32_t HfsPlusVolume::allocateAttrFork(std::uint32_t byteSize, ForkData &outFork)
+        std::int32_t HfsPlusVolume::allocateAttrFork(std::uint32_t byteSize, std::uint32_t fileId,
+                                                     const char *utf8Name, ForkData &outFork)
         {
             outFork = {};
-            if (byteSize == 0 || m_io.blockSize() == 0)
+            if (byteSize == 0 || m_io.blockSize() == 0 || utf8Name == nullptr)
             {
                 return kFsErrInvalid;
             }
@@ -2027,23 +2028,340 @@ namespace fs
 
             const std::uint32_t bs = m_io.blockSize();
             const std::uint32_t needBlocks = (byteSize + bs - 1) / bs;
-            std::uint32_t start = 0;
-            const std::int32_t al = allocateBlocks(needBlocks, m_vh.nextAllocation, start);
-            if (al != kFsOk)
+
+            std::array<Extent, 8> overflow{};
+            std::uint32_t overflowCount = 0;
+            std::uint32_t overflowStart = 0;
+            std::uint32_t assigned = 0;
+
+            auto flushOverflow = [&]() -> std::int32_t {
+                if (overflowCount == 0)
+                {
+                    return kFsOk;
+                }
+                while (overflowCount < 8)
+                {
+                    overflow[overflowCount++] = {};
+                }
+                const std::int32_t se =
+                    m_attributes.setAttrExtents(fileId, utf8Name, overflowStart, overflow);
+                overflow = {};
+                overflowCount = 0;
+                return se;
+            };
+
+            auto pushExtent = [&](std::uint32_t start, std::uint32_t count) -> std::int32_t {
+                const std::int32_t ae = ExtentMap::appendExtent(outFork, start, count);
+                if (ae == kFsOk)
+                {
+                    assigned += count;
+                    return kFsOk;
+                }
+                if (ae != kFsErrNoSpace)
+                {
+                    return ae;
+                }
+                // Inline descriptors full — spill to AttrExtents (startBlock > 0).
+                if (overflowCount == 0)
+                {
+                    overflowStart = assigned;
+                }
+                if (overflowCount > 0)
+                {
+                    Extent &prev = overflow[overflowCount - 1];
+                    if (prev.blockCount != 0 && prev.startBlock + prev.blockCount == start)
+                    {
+                        prev.blockCount += count;
+                        assigned += count;
+                        outFork.totalBlocks += count;
+                        return kFsOk;
+                    }
+                }
+                if (overflowCount == 8)
+                {
+                    const std::int32_t fo = flushOverflow();
+                    if (fo != kFsOk)
+                    {
+                        return fo;
+                    }
+                    overflowStart = assigned;
+                }
+                overflow[overflowCount].startBlock = start;
+                overflow[overflowCount].blockCount = count;
+                ++overflowCount;
+                assigned += count;
+                outFork.totalBlocks += count;
+                return kFsOk;
+            };
+
+            std::uint32_t remaining = needBlocks;
+            while (remaining > 0)
             {
-                return al;
+                std::uint32_t want = remaining;
+                std::uint32_t start = 0;
+                std::int32_t al = kFsErrDiskFull;
+                while (want >= 1)
+                {
+                    al = allocateBlocks(want, m_vh.nextAllocation, start);
+                    if (al == kFsOk)
+                    {
+                        break;
+                    }
+                    if (want == 1)
+                    {
+                        break;
+                    }
+                    want = want / 2;
+                    if (want == 0)
+                    {
+                        want = 1;
+                    }
+                }
+                if (al != kFsOk)
+                {
+                    (void)flushOverflow();
+                    (void)freeAttrFork(fileId, utf8Name, outFork);
+                    return al;
+                }
+                m_vh.nextAllocation = start + want;
+                const std::int32_t pe = pushExtent(start, want);
+                if (pe != kFsOk)
+                {
+                    (void)m_alloc.clearRange(start, want);
+                    m_vh.freeBlocks += want;
+                    (void)flushOverflow();
+                    (void)freeAttrFork(fileId, utf8Name, outFork);
+                    return pe;
+                }
+                remaining -= want;
             }
-            const std::int32_t ae = ExtentMap::appendExtent(outFork, start, needBlocks);
-            if (ae != kFsOk)
+
+            const std::int32_t fo = flushOverflow();
+            if (fo != kFsOk)
             {
-                (void)m_alloc.clearRange(start, needBlocks);
-                m_vh.freeBlocks += needBlocks;
-                return ae;
+                (void)freeAttrFork(fileId, utf8Name, outFork);
+                return fo;
             }
+
             outFork.logicalSize = byteSize;
             outFork.clumpSize = bs;
-            m_vh.nextAllocation = start + needBlocks;
+            // totalBlocks already accounts for inline + overflow pushes.
+            if (outFork.totalBlocks != needBlocks)
+            {
+                outFork.totalBlocks = needBlocks;
+            }
             return kFsOk;
+        }
+
+        std::int32_t HfsPlusVolume::resolveAttrAbn(const ForkData &fork, std::uint32_t fileId,
+                                                   const char *utf8Name, std::uint32_t logicalBlock,
+                                                   std::uint32_t &outAbn)
+        {
+            outAbn = 0;
+            const std::int32_t ir = ExtentMap::resolve(fork, logicalBlock, outAbn);
+            if (ir == kFsOk)
+            {
+                return kFsOk;
+            }
+
+            // Past inline descriptors: walk AttrExtents records in startBlock order.
+            std::uint32_t covered = 0;
+            for (std::uint32_t i = 0; i < 8; ++i)
+            {
+                covered += fork.extents[i].blockCount;
+            }
+            if (logicalBlock < covered)
+            {
+                return ir;
+            }
+
+            std::uint32_t cursor = covered;
+            while (cursor <= logicalBlock)
+            {
+                std::array<Extent, 8> extents{};
+                bool found = false;
+                const std::int32_t lk =
+                    m_attributes.lookupAttrExtents(fileId, utf8Name, cursor, extents, found);
+                if (lk != kFsOk)
+                {
+                    return lk;
+                }
+                if (!found)
+                {
+                    return kFsErrInvalid;
+                }
+                for (std::uint32_t i = 0; i < 8; ++i)
+                {
+                    if (extents[i].blockCount == 0)
+                    {
+                        break;
+                    }
+                    if (logicalBlock >= cursor &&
+                        logicalBlock < cursor + extents[i].blockCount)
+                    {
+                        outAbn = extents[i].startBlock + (logicalBlock - cursor);
+                        return kFsOk;
+                    }
+                    cursor += extents[i].blockCount;
+                }
+                if (cursor == covered)
+                {
+                    return kFsErrCorrupt;
+                }
+                covered = cursor;
+            }
+            return kFsErrInvalid;
+        }
+
+        std::int32_t HfsPlusVolume::readAttrFork(const ForkData &fork, std::uint32_t fileId,
+                                                 const char *utf8Name, std::uint8_t *buf,
+                                                 std::uint32_t len)
+        {
+            if (buf == nullptr || len == 0)
+            {
+                return (buf == nullptr && len > 0) ? kFsErrInvalid : kFsOk;
+            }
+            const std::uint32_t bs = m_io.blockSize();
+            std::uint32_t done = 0;
+            while (done < len)
+            {
+                const std::uint32_t logical = done / bs;
+                const std::uint32_t off = done % bs;
+                const std::uint32_t chunk = std::min(bs - off, len - done);
+                std::uint32_t abn = 0;
+                const std::int32_t rr = resolveAttrAbn(fork, fileId, utf8Name, logical, abn);
+                if (rr != kFsOk)
+                {
+                    return rr;
+                }
+                if (off == 0 && chunk == bs)
+                {
+                    const std::int32_t br = m_io.readBlock(abn, buf + done, bs);
+                    if (br != kFsOk)
+                    {
+                        return br;
+                    }
+                }
+                else
+                {
+                    std::array<std::uint8_t, kMaxAllocationBlockSize> scratch{};
+                    const std::int32_t br = m_io.readBlock(abn, scratch.data(), bs);
+                    if (br != kFsOk)
+                    {
+                        return br;
+                    }
+                    std::memcpy(buf + done, scratch.data() + off, chunk);
+                }
+                done += chunk;
+            }
+            return kFsOk;
+        }
+
+        std::int32_t HfsPlusVolume::writeAttrFork(ForkData &fork, std::uint32_t fileId,
+                                                  const char *utf8Name, const std::uint8_t *buf,
+                                                  std::uint32_t len)
+        {
+            if (buf == nullptr || len == 0)
+            {
+                return (buf == nullptr && len > 0) ? kFsErrInvalid : kFsOk;
+            }
+            const std::uint32_t bs = m_io.blockSize();
+            std::uint32_t done = 0;
+            while (done < len)
+            {
+                const std::uint32_t logical = done / bs;
+                const std::uint32_t off = done % bs;
+                const std::uint32_t chunk = std::min(bs - off, len - done);
+                std::uint32_t abn = 0;
+                const std::int32_t rr = resolveAttrAbn(fork, fileId, utf8Name, logical, abn);
+                if (rr != kFsOk)
+                {
+                    return rr;
+                }
+                if (off == 0 && chunk == bs)
+                {
+                    const std::int32_t bw = m_io.writeBlock(abn, buf + done, bs);
+                    if (bw != kFsOk)
+                    {
+                        return bw;
+                    }
+                }
+                else
+                {
+                    std::array<std::uint8_t, kMaxAllocationBlockSize> scratch{};
+                    const std::int32_t br = m_io.readBlock(abn, scratch.data(), bs);
+                    if (br != kFsOk)
+                    {
+                        return br;
+                    }
+                    std::memcpy(scratch.data() + off, buf + done, chunk);
+                    const std::int32_t bw = m_io.writeBlock(abn, scratch.data(), bs);
+                    if (bw != kFsOk)
+                    {
+                        return bw;
+                    }
+                }
+                done += chunk;
+            }
+            if (len > fork.logicalSize)
+            {
+                fork.logicalSize = len;
+            }
+            return kFsOk;
+        }
+
+        std::int32_t HfsPlusVolume::freeAttrFork(std::uint32_t fileId, const char *utf8Name,
+                                                 const ForkData &fork)
+        {
+            const std::int32_t fi = freeInlineForkExtents(fork);
+            if (fi != kFsOk)
+            {
+                return fi;
+            }
+
+            std::uint32_t covered = 0;
+            for (std::uint32_t i = 0; i < 8; ++i)
+            {
+                covered += fork.extents[i].blockCount;
+            }
+            std::uint32_t cursor = covered;
+            while (cursor < fork.totalBlocks)
+            {
+                std::array<Extent, 8> extents{};
+                bool found = false;
+                const std::int32_t lk =
+                    m_attributes.lookupAttrExtents(fileId, utf8Name, cursor, extents, found);
+                if (lk != kFsOk)
+                {
+                    return lk;
+                }
+                if (!found)
+                {
+                    break;
+                }
+                std::uint32_t advanced = 0;
+                for (std::uint32_t i = 0; i < 8; ++i)
+                {
+                    if (extents[i].blockCount == 0)
+                    {
+                        break;
+                    }
+                    const std::int32_t cr =
+                        m_alloc.clearRange(extents[i].startBlock, extents[i].blockCount);
+                    if (cr != kFsOk)
+                    {
+                        return cr;
+                    }
+                    m_vh.freeBlocks += extents[i].blockCount;
+                    advanced += extents[i].blockCount;
+                }
+                if (advanced == 0)
+                {
+                    break;
+                }
+                cursor += advanced;
+            }
+            return m_attributes.removeAttrExtents(fileId, utf8Name);
         }
 
         std::int32_t HfsPlusVolume::loadDecmpfsIntoSlot(OpenSlot &slot)
@@ -2264,8 +2582,8 @@ namespace fs
                 {
                     return 0;
                 }
-                const std::int32_t rr =
-                    ExtentMap::readFork(m_io, fork, 0, buf, static_cast<std::uint32_t>(fork.logicalSize));
+                const std::int32_t rr = readAttrFork(
+                    fork, cnid, name, buf, static_cast<std::uint32_t>(fork.logicalSize));
                 if (rr != kFsOk)
                 {
                     return rr;
@@ -2315,6 +2633,16 @@ namespace fs
                 return jb;
             }
 
+            if (hadOld && oldType == kAttrRecForkData)
+            {
+                const std::int32_t fr = freeAttrFork(cnid, name, oldFork);
+                if (fr != kFsOk)
+                {
+                    (void)m_journal.abort();
+                    return fr;
+                }
+            }
+
             ForkData newFork{};
             std::int32_t sx = kFsOk;
             if (bufSize <= kAttrInlineMaxSize)
@@ -2323,10 +2651,10 @@ namespace fs
             }
             else
             {
-                sx = allocateAttrFork(bufSize, newFork);
+                sx = allocateAttrFork(bufSize, cnid, name, newFork);
                 if (sx == kFsOk)
                 {
-                    sx = ExtentMap::writeFork(m_io, newFork, 0, buf, bufSize);
+                    sx = writeAttrFork(newFork, cnid, name, buf, bufSize);
                 }
                 if (sx == kFsOk)
                 {
@@ -2334,23 +2662,13 @@ namespace fs
                 }
                 if (sx != kFsOk && newFork.totalBlocks != 0)
                 {
-                    (void)freeInlineForkExtents(newFork);
+                    (void)freeAttrFork(cnid, name, newFork);
                 }
             }
             if (sx != kFsOk)
             {
                 (void)m_journal.abort();
                 return sx;
-            }
-
-            if (hadOld && oldType == kAttrRecForkData)
-            {
-                const std::int32_t fr = freeInlineForkExtents(oldFork);
-                if (fr != kFsOk)
-                {
-                    (void)m_journal.abort();
-                    return fr;
-                }
             }
 
             // Reflect attribute presence in the catalog file flags (TN1150 / Apple).
@@ -2439,7 +2757,7 @@ namespace fs
             }
             if (recType == kAttrRecForkData)
             {
-                const std::int32_t fr = freeInlineForkExtents(fork);
+                const std::int32_t fr = freeAttrFork(cnid, name, fork);
                 if (fr != kFsOk)
                 {
                     (void)m_journal.abort();

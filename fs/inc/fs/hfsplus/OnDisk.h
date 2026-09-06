@@ -154,7 +154,7 @@ namespace fs
         static constexpr std::uint16_t kAttrInlineMaxSize = 2048;
         static constexpr std::uint16_t kAttrInlineRecordMax =
             static_cast<std::uint16_t>(kAttrInlineHeaderSize + kAttrInlineMaxSize);
-        // Large xattrs use AttrForkData (inline extent list only; no AttrExtents yet).
+        // Large xattrs use AttrForkData (+ AttrExtents when >8 extent descriptors).
         static constexpr std::uint32_t kAttrForkDataMaxSize = 65536u;
         // HFSPlusAttrForkData: recordType + reserved + ForkData.
         static constexpr std::uint16_t kAttrForkDataRecordSize =

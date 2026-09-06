@@ -181,6 +181,44 @@ namespace fs
             return kFsOk;
         }
 
+        std::int32_t Attributes::encodeAttrExtentsRecord(const std::array<Extent, 8> &extents,
+                                                         std::uint8_t *out, std::uint16_t outMax,
+                                                         std::uint16_t &outLen)
+        {
+            if (out == nullptr || outMax < kAttrExtentsRecordSize)
+            {
+                return kFsErrInvalid;
+            }
+            storeBe32(out + 0, kAttrRecExtents);
+            storeBe32(out + 4, 0);
+            for (std::uint32_t i = 0; i < 8; ++i)
+            {
+                writeExtent(out + 8 + i * 8, extents[i]);
+            }
+            outLen = kAttrExtentsRecordSize;
+            return kFsOk;
+        }
+
+        std::int32_t Attributes::decodeAttrExtentsRecord(const std::uint8_t *data,
+                                                         std::uint16_t dataLen,
+                                                         std::array<Extent, 8> &out)
+        {
+            out = {};
+            if (data == nullptr || dataLen < kAttrExtentsRecordSize)
+            {
+                return kFsErrCorrupt;
+            }
+            if (loadBe32(data) != kAttrRecExtents)
+            {
+                return kFsErrInvalid;
+            }
+            for (std::uint32_t i = 0; i < 8; ++i)
+            {
+                readExtent(data + 8 + i * 8, out[i]);
+            }
+            return kFsOk;
+        }
+
         std::int32_t Attributes::nameToUtf16(const char *utf8Name, std::uint16_t &outLen)
         {
             if (utf8Name == nullptr || utf8Name[0] == '\0')
@@ -405,6 +443,222 @@ namespace fs
             }
 
             return replaceRecord(fileId, m_nameScratch.data(), nameLen, m_recScratch.data(), recLen);
+        }
+
+        std::int32_t Attributes::setAttrExtents(std::uint32_t fileId, const char *utf8Name,
+                                                std::uint32_t startBlock,
+                                                const std::array<Extent, 8> &extents)
+        {
+            if (m_tree == nullptr || startBlock == 0)
+            {
+                return kFsErrInvalid;
+            }
+
+            std::uint16_t nameLen = 0;
+            const std::int32_t nk = nameToUtf16(utf8Name, nameLen);
+            if (nk != kFsOk)
+            {
+                return nk;
+            }
+
+            std::uint16_t keyLen = 0;
+            const std::int32_t ek =
+                encodeAttrKey(fileId, startBlock, m_nameScratch.data(), nameLen, m_keyScratch.data(),
+                              static_cast<std::uint16_t>(m_keyScratch.size()), keyLen);
+            if (ek != kFsOk)
+            {
+                return ek;
+            }
+
+            std::uint16_t recLen = 0;
+            const std::int32_t er =
+                encodeAttrExtentsRecord(extents, m_recScratch.data(),
+                                        static_cast<std::uint16_t>(m_recScratch.size()), recLen);
+            if (er != kFsOk)
+            {
+                return er;
+            }
+
+            std::uint32_t nodeNum = 0;
+            std::uint16_t recIndex = 0;
+            bool found = false;
+            const std::int32_t sr =
+                m_tree->search(m_keyScratch.data(), keyLen, attrKeyCompare, nullptr, nodeNum,
+                               recIndex, found);
+            if (sr != kFsOk)
+            {
+                return sr;
+            }
+            if (found)
+            {
+                const std::int32_t rm =
+                    m_tree->remove(m_keyScratch.data(), keyLen, attrKeyCompare, nullptr);
+                if (rm != kFsOk)
+                {
+                    return rm;
+                }
+            }
+            return m_tree->insert(m_keyScratch.data(), keyLen, m_recScratch.data(), recLen,
+                                  attrKeyCompare, nullptr);
+        }
+
+        std::int32_t Attributes::lookupAttrExtents(std::uint32_t fileId, const char *utf8Name,
+                                                   std::uint32_t startBlock,
+                                                   std::array<Extent, 8> &extents, bool &found)
+        {
+            found = false;
+            extents = {};
+            if (m_tree == nullptr || startBlock == 0)
+            {
+                return kFsErrInvalid;
+            }
+
+            std::uint16_t nameLen = 0;
+            const std::int32_t nk = nameToUtf16(utf8Name, nameLen);
+            if (nk != kFsOk)
+            {
+                return nk;
+            }
+
+            std::uint16_t keyLen = 0;
+            const std::int32_t ek =
+                encodeAttrKey(fileId, startBlock, m_nameScratch.data(), nameLen, m_keyScratch.data(),
+                              static_cast<std::uint16_t>(m_keyScratch.size()), keyLen);
+            if (ek != kFsOk)
+            {
+                return ek;
+            }
+
+            std::uint32_t nodeNum = 0;
+            std::uint16_t recIndex = 0;
+            const std::int32_t sr =
+                m_tree->search(m_keyScratch.data(), keyLen, attrKeyCompare, nullptr, nodeNum,
+                               recIndex, found);
+            if (sr != kFsOk)
+            {
+                return sr;
+            }
+            if (!found)
+            {
+                return kFsOk;
+            }
+
+            const std::int32_t rn = m_tree->readNode(nodeNum);
+            if (rn != kFsOk)
+            {
+                return rn;
+            }
+            std::uint16_t dataLen = 0;
+            const std::uint8_t *data = m_tree->recordData(recIndex, dataLen);
+            return decodeAttrExtentsRecord(data, dataLen, extents);
+        }
+
+        std::int32_t Attributes::removeAttrExtents(std::uint32_t fileId, const char *utf8Name)
+        {
+            if (m_tree == nullptr)
+            {
+                return kFsErrInvalid;
+            }
+
+            std::uint16_t nameLen = 0;
+            const std::int32_t nk = nameToUtf16(utf8Name, nameLen);
+            if (nk != kFsOk)
+            {
+                return nk;
+            }
+
+            // Snapshot matching overflow startBlocks, then delete (tree mutates on remove).
+            std::array<std::uint32_t, 32> starts{};
+            std::uint32_t startCount = 0;
+
+            std::uint16_t keyLen = 0;
+            const std::int32_t ek =
+                encodeAttrKey(fileId, 0, nullptr, 0, m_keyScratch.data(),
+                              static_cast<std::uint16_t>(m_keyScratch.size()), keyLen);
+            if (ek != kFsOk)
+            {
+                return ek;
+            }
+
+            std::uint32_t nodeNum = 0;
+            std::uint16_t recIndex = 0;
+            bool found = false;
+            const std::int32_t sr =
+                m_tree->search(m_keyScratch.data(), keyLen, attrKeyCompare, nullptr, nodeNum,
+                               recIndex, found);
+            if (sr != kFsOk)
+            {
+                return sr;
+            }
+
+            if (m_tree->readNode(nodeNum) != kFsOk)
+            {
+                return kFsErrCorrupt;
+            }
+
+            for (;;)
+            {
+                std::uint16_t kLen = 0;
+                const std::uint8_t *key = m_tree->recordKey(recIndex, kLen);
+                if (key == nullptr || kLen < 12)
+                {
+                    break;
+                }
+                const std::uint32_t kid = loadBe32(key + 2);
+                if (kid != fileId)
+                {
+                    break;
+                }
+                const std::uint32_t startBlock = loadBe32(key + 6);
+                const std::uint16_t kn = loadBe16(key + 10);
+                if (startBlock != 0 && kn == nameLen &&
+                    kLen >= static_cast<std::uint16_t>(12 + kn * 2))
+                {
+                    bool nameMatch = true;
+                    for (std::uint16_t i = 0; i < nameLen; ++i)
+                    {
+                        if (loadBe16(key + 12 + i * 2) != m_nameScratch[i])
+                        {
+                            nameMatch = false;
+                            break;
+                        }
+                    }
+                    if (nameMatch && startCount < starts.size())
+                    {
+                        starts[startCount++] = startBlock;
+                    }
+                }
+
+                const std::int32_t nx = m_tree->nextRecord(nodeNum, recIndex);
+                if (nx == kFsErrNotFound)
+                {
+                    break;
+                }
+                if (nx != kFsOk)
+                {
+                    return nx;
+                }
+            }
+
+            for (std::uint32_t i = 0; i < startCount; ++i)
+            {
+                std::uint16_t delKeyLen = 0;
+                const std::int32_t dek =
+                    encodeAttrKey(fileId, starts[i], m_nameScratch.data(), nameLen,
+                                  m_keyScratch.data(),
+                                  static_cast<std::uint16_t>(m_keyScratch.size()), delKeyLen);
+                if (dek != kFsOk)
+                {
+                    return dek;
+                }
+                const std::int32_t rm =
+                    m_tree->remove(m_keyScratch.data(), delKeyLen, attrKeyCompare, nullptr);
+                if (rm != kFsOk && rm != kFsErrNotFound)
+                {
+                    return rm;
+                }
+            }
+            return kFsOk;
         }
 
         std::int32_t Attributes::inspect(std::uint32_t fileId, const char *utf8Name,

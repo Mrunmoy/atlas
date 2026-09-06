@@ -1,8 +1,8 @@
 #pragma once
 
 // HFS+ Attributes File B-tree (TN1150 CNID 8): extended attributes.
-// Keys: file CNID + UTF-16 BE name (+ startBlock). Inline (≤2 KiB) or
-// AttrForkData (payload in ABNs). AttrExtents records are not written yet.
+// Keys: file CNID + UTF-16 BE name (+ startBlock). Inline (≤2 KiB),
+// AttrForkData, and AttrExtents overflow (startBlock > 0).
 // Static scratch; no heap.
 
 #include "fs/Types.h"
@@ -41,6 +41,18 @@ namespace fs
             std::int32_t setForkData(std::uint32_t fileId, const char *utf8Name,
                                      const ForkData &fork);
 
+            // AttrExtents overflow record (startBlock > 0).
+            std::int32_t setAttrExtents(std::uint32_t fileId, const char *utf8Name,
+                                        std::uint32_t startBlock,
+                                        const std::array<Extent, 8> &extents);
+
+            std::int32_t lookupAttrExtents(std::uint32_t fileId, const char *utf8Name,
+                                           std::uint32_t startBlock,
+                                           std::array<Extent, 8> &extents, bool &found);
+
+            // Remove every AttrExtents record for this attribute name.
+            std::int32_t removeAttrExtents(std::uint32_t fileId, const char *utf8Name);
+
             // Classify an existing attribute. On success sets recType to
             // kAttrRecInlineData / kAttrRecForkData / ...; forkOut is filled for
             // fork-data records only.
@@ -71,6 +83,14 @@ namespace fs
 
             static std::int32_t decodeForkDataRecord(const std::uint8_t *data, std::uint16_t dataLen,
                                                      ForkData &out);
+
+            static std::int32_t encodeAttrExtentsRecord(const std::array<Extent, 8> &extents,
+                                                        std::uint8_t *out, std::uint16_t outMax,
+                                                        std::uint16_t &outLen);
+
+            static std::int32_t decodeAttrExtentsRecord(const std::uint8_t *data,
+                                                        std::uint16_t dataLen,
+                                                        std::array<Extent, 8> &out);
 
             static int attrKeyCompare(const std::uint8_t *a, std::uint16_t aLen,
                                       const std::uint8_t *b, std::uint16_t bLen, void *ctx);

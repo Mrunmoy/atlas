@@ -213,7 +213,18 @@ namespace fs
             static std::int32_t extendAttributesHandler(void *ctx, std::uint32_t addNodes);
             std::int32_t persistVolumeHeaderAt(std::uint64_t byteOffset);
             std::int32_t resolveXattrCnid(const char *path, std::uint32_t &outCnid);
-            std::int32_t allocateAttrFork(std::uint32_t byteSize, ForkData &outFork);
+            std::int32_t allocateAttrFork(std::uint32_t byteSize, std::uint32_t fileId,
+                                          const char *utf8Name, ForkData &outFork);
+            std::int32_t resolveAttrAbn(const ForkData &fork, std::uint32_t fileId,
+                                        const char *utf8Name, std::uint32_t logicalBlock,
+                                        std::uint32_t &outAbn);
+            std::int32_t readAttrFork(const ForkData &fork, std::uint32_t fileId,
+                                      const char *utf8Name, std::uint8_t *buf,
+                                      std::uint32_t len);
+            std::int32_t writeAttrFork(ForkData &fork, std::uint32_t fileId, const char *utf8Name,
+                                       const std::uint8_t *buf, std::uint32_t len);
+            std::int32_t freeAttrFork(std::uint32_t fileId, const char *utf8Name,
+                                      const ForkData &fork);
             std::int32_t loadDecmpfsIntoSlot(OpenSlot &slot);
             std::int32_t parentAndName(const char *path, std::uint32_t &parent, char *nameOut);
             std::int32_t findOpenSlot();

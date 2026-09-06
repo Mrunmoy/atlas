@@ -223,6 +223,109 @@ TEST_F(AttributesTest, LargeInlineValueRoundTrip)
     EXPECT_EQ(std::memcmp(got.data(), payload.data(), payload.size()), 0);
 }
 
+TEST(HfsPlusAttributes, EncodeDecodeAttrExtentsRecord)
+{
+    std::array<fs::hfsplus::Extent, 8> extents{};
+    extents[0] = {100, 2};
+    extents[1] = {200, 1};
+
+    std::array<std::uint8_t, fs::hfsplus::kAttrExtentsRecordSize> rec{};
+    std::uint16_t recLen = 0;
+    ASSERT_EQ(fs::hfsplus::Attributes::encodeAttrExtentsRecord(
+                  extents, rec.data(), static_cast<std::uint16_t>(rec.size()), recLen),
+              fs::kFsOk);
+    EXPECT_EQ(recLen, fs::hfsplus::kAttrExtentsRecordSize);
+    EXPECT_EQ(fs::hfsplus::loadBe32(rec.data()), fs::hfsplus::kAttrRecExtents);
+
+    std::array<fs::hfsplus::Extent, 8> got{};
+    ASSERT_EQ(fs::hfsplus::Attributes::decodeAttrExtentsRecord(rec.data(), recLen, got),
+              fs::kFsOk);
+    EXPECT_EQ(got[0].startBlock, 100u);
+    EXPECT_EQ(got[0].blockCount, 2u);
+    EXPECT_EQ(got[1].startBlock, 200u);
+    EXPECT_EQ(got[1].blockCount, 1u);
+    EXPECT_EQ(got[2].blockCount, 0u);
+}
+
+TEST_F(AttributesTest, AttrExtentsRoundTripRemountAndFree)
+{
+    // Fragment all user free space into 1-block holes so a 9-block attr fork
+    // needs AttrExtents (ninth descriptor) rather than one coalesced extent.
+    const std::uint32_t userStart = m_vol.firstUserAbn();
+    const std::uint32_t total = m_vol.volumeHeader().totalBlocks;
+    for (std::uint32_t abn = userStart; abn < total; abn += 2)
+    {
+        if (!m_vol.allocation().isUsed(abn))
+        {
+            ASSERT_EQ(m_vol.allocation().setRange(abn, 1), fs::kFsOk);
+            ASSERT_GT(m_vol.volumeHeader().freeBlocks, 0u);
+            --m_vol.volumeHeader().freeBlocks;
+        }
+    }
+
+    ASSERT_EQ(m_vol.open("/ext.txt", fs::kFsCreate | fs::kFsWrite | fs::kFsRead), 0);
+    ASSERT_EQ(m_vol.close(0), fs::kFsOk);
+
+    const std::uint32_t bs = m_vol.volumeHeader().blockSize;
+    constexpr std::uint32_t kNeedBlocks = 9;
+    const std::uint32_t kSize = kNeedBlocks * bs;
+    std::vector<std::uint8_t> payload(kSize);
+    for (std::uint32_t i = 0; i < kSize; ++i)
+    {
+        payload[i] = static_cast<std::uint8_t>((i * 17u) & 0xffu);
+    }
+
+    const std::uint32_t freeBefore = m_vol.volumeHeader().freeBlocks;
+    ASSERT_EQ(m_vol.setxattr("/ext.txt", "user.ext", payload.data(), kSize), fs::kFsOk);
+    EXPECT_EQ(m_vol.volumeHeader().freeBlocks, freeBefore - kNeedBlocks);
+
+    std::uint32_t cnid = 0;
+    ASSERT_EQ(m_vol.catalog().resolvePath("/ext.txt", cnid), fs::kFsOk);
+    std::uint32_t recType = 0;
+    fs::hfsplus::ForkData fork{};
+    ASSERT_EQ(m_vol.attributes().inspect(cnid, "user.ext", recType, fork), fs::kFsOk);
+    ASSERT_EQ(recType, fs::hfsplus::kAttrRecForkData);
+    EXPECT_EQ(fork.totalBlocks, kNeedBlocks);
+    EXPECT_EQ(fork.logicalSize, kSize);
+
+    std::uint32_t covered = 0;
+    for (std::uint32_t i = 0; i < 8; ++i)
+    {
+        covered += fork.extents[i].blockCount;
+    }
+    ASSERT_EQ(covered, 8u);
+
+    std::array<fs::hfsplus::Extent, 8> overflow{};
+    bool found = false;
+    ASSERT_EQ(m_vol.attributes().lookupAttrExtents(cnid, "user.ext", covered, overflow, found),
+              fs::kFsOk);
+    ASSERT_TRUE(found);
+    EXPECT_EQ(overflow[0].blockCount, 1u);
+    EXPECT_EQ(overflow[1].blockCount, 0u);
+
+    std::vector<std::uint8_t> got(kSize);
+    ASSERT_EQ(m_vol.getxattr("/ext.txt", "user.ext", got.data(), kSize),
+              static_cast<std::int32_t>(kSize));
+    EXPECT_EQ(std::memcmp(got.data(), payload.data(), kSize), 0);
+
+    ASSERT_EQ(m_vol.unmount(), fs::kFsOk);
+    ASSERT_EQ(m_vol.mount(), fs::kFsOk);
+    std::vector<std::uint8_t> again(kSize);
+    ASSERT_EQ(m_vol.getxattr("/ext.txt", "user.ext", again.data(), kSize),
+              static_cast<std::int32_t>(kSize));
+    EXPECT_EQ(std::memcmp(again.data(), payload.data(), kSize), 0);
+
+    const std::uint32_t freeMid = m_vol.volumeHeader().freeBlocks;
+    ASSERT_EQ(m_vol.removexattr("/ext.txt", "user.ext"), fs::kFsOk);
+    EXPECT_EQ(m_vol.volumeHeader().freeBlocks, freeMid + kNeedBlocks);
+    EXPECT_EQ(m_vol.getxattr("/ext.txt", "user.ext", nullptr, 0), fs::kFsErrNotFound);
+
+    found = false;
+    ASSERT_EQ(m_vol.attributes().lookupAttrExtents(cnid, "user.ext", covered, overflow, found),
+              fs::kFsOk);
+    EXPECT_FALSE(found);
+}
+
 TEST_F(AttributesTest, ForkDataRoundTripAndRemount)
 {
     ASSERT_EQ(m_vol.open("/big.txt", fs::kFsCreate | fs::kFsWrite | fs::kFsRead), 0);

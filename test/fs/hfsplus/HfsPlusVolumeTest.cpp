@@ -12,6 +12,7 @@
 #include <array>
 #include <cstdio>
 #include <cstring>
+#include <vector>
 
 namespace
 {
@@ -1109,6 +1110,104 @@ TEST_F(HfsPlusVolumeTest, CheckDetectsAttrForkBitmapHole)
     ASSERT_GT(fork.extents[0].blockCount, 0u);
 
     ASSERT_EQ(m_vol.allocation().clearRange(fork.extents[0].startBlock, 1), fs::kFsOk);
+
+    std::uint32_t errors = 0;
+    EXPECT_EQ(m_vol.check(errors), fs::kFsErrCorrupt);
+    EXPECT_GT(errors, 0u);
+}
+
+TEST_F(HfsPlusVolumeTest, CheckAcceptsAttrExtentsOverflow)
+{
+    formatAndMount();
+
+    const std::uint32_t userStart = m_vol.firstUserAbn();
+    const std::uint32_t total = m_vol.volumeHeader().totalBlocks;
+    for (std::uint32_t abn = userStart; abn < total; abn += 2)
+    {
+        if (!m_vol.allocation().isUsed(abn))
+        {
+            ASSERT_EQ(m_vol.allocation().setRange(abn, 1), fs::kFsOk);
+            ASSERT_GT(m_vol.volumeHeader().freeBlocks, 0u);
+            --m_vol.volumeHeader().freeBlocks;
+        }
+    }
+
+    ASSERT_EQ(m_vol.open("/ae.txt", fs::kFsCreate | fs::kFsWrite | fs::kFsRead), 0);
+    ASSERT_EQ(m_vol.close(0), fs::kFsOk);
+
+    const std::uint32_t bs = m_vol.volumeHeader().blockSize;
+    const std::uint32_t kSize = 9u * bs;
+    std::vector<std::uint8_t> payload(kSize, 0x5E);
+    ASSERT_EQ(m_vol.setxattr("/ae.txt", "user.ae", payload.data(), kSize), fs::kFsOk);
+
+    std::uint32_t cnid = 0;
+    ASSERT_EQ(m_vol.catalog().resolvePath("/ae.txt", cnid), fs::kFsOk);
+    std::uint32_t recType = 0;
+    fs::hfsplus::ForkData fork{};
+    ASSERT_EQ(m_vol.attributes().inspect(cnid, "user.ae", recType, fork), fs::kFsOk);
+    ASSERT_EQ(recType, fs::hfsplus::kAttrRecForkData);
+    std::uint32_t covered = 0;
+    for (std::uint32_t i = 0; i < 8; ++i)
+    {
+        covered += fork.extents[i].blockCount;
+    }
+    ASSERT_EQ(covered, 8u);
+    std::array<fs::hfsplus::Extent, 8> overflow{};
+    bool found = false;
+    ASSERT_EQ(m_vol.attributes().lookupAttrExtents(cnid, "user.ae", covered, overflow, found),
+              fs::kFsOk);
+    ASSERT_TRUE(found);
+
+    std::uint32_t errors = 0;
+    EXPECT_EQ(m_vol.check(errors), fs::kFsOk);
+    EXPECT_EQ(errors, 0u);
+}
+
+TEST_F(HfsPlusVolumeTest, CheckDetectsAttrExtentsBitmapHole)
+{
+    formatAndMount();
+
+    const std::uint32_t userStart = m_vol.firstUserAbn();
+    const std::uint32_t total = m_vol.volumeHeader().totalBlocks;
+    for (std::uint32_t abn = userStart; abn < total; abn += 2)
+    {
+        if (!m_vol.allocation().isUsed(abn))
+        {
+            ASSERT_EQ(m_vol.allocation().setRange(abn, 1), fs::kFsOk);
+            ASSERT_GT(m_vol.volumeHeader().freeBlocks, 0u);
+            --m_vol.volumeHeader().freeBlocks;
+        }
+    }
+
+    ASSERT_EQ(m_vol.open("/aehole.txt", fs::kFsCreate | fs::kFsWrite | fs::kFsRead), 0);
+    ASSERT_EQ(m_vol.close(0), fs::kFsOk);
+
+    const std::uint32_t bs = m_vol.volumeHeader().blockSize;
+    const std::uint32_t kSize = 9u * bs;
+    std::vector<std::uint8_t> payload(kSize, 0x44);
+    ASSERT_EQ(m_vol.setxattr("/aehole.txt", "user.ae", payload.data(), kSize), fs::kFsOk);
+
+    std::uint32_t cnid = 0;
+    ASSERT_EQ(m_vol.catalog().resolvePath("/aehole.txt", cnid), fs::kFsOk);
+    std::uint32_t recType = 0;
+    fs::hfsplus::ForkData fork{};
+    ASSERT_EQ(m_vol.attributes().inspect(cnid, "user.ae", recType, fork), fs::kFsOk);
+    ASSERT_EQ(recType, fs::hfsplus::kAttrRecForkData);
+    std::uint32_t covered = 0;
+    for (std::uint32_t i = 0; i < 8; ++i)
+    {
+        covered += fork.extents[i].blockCount;
+    }
+    ASSERT_EQ(covered, 8u);
+
+    std::array<fs::hfsplus::Extent, 8> overflow{};
+    bool found = false;
+    ASSERT_EQ(m_vol.attributes().lookupAttrExtents(cnid, "user.ae", covered, overflow, found),
+              fs::kFsOk);
+    ASSERT_TRUE(found);
+    ASSERT_GT(overflow[0].blockCount, 0u);
+
+    ASSERT_EQ(m_vol.allocation().clearRange(overflow[0].startBlock, 1), fs::kFsOk);
 
     std::uint32_t errors = 0;
     EXPECT_EQ(m_vol.check(errors), fs::kFsErrCorrupt);
