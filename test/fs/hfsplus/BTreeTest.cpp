@@ -293,4 +293,98 @@ TEST_F(BTreeTest, AllocatedNodesTrackFreeNodeCount)
     // totalNodes is the fork size and never changes; splits consume free nodes.
     EXPECT_EQ(after.totalNodes, fs::hfsplus::kFormatCatalogNodes);
     EXPECT_LT(after.freeNodes, before.freeNodes);
+
+    NodeBuf hdr{};
+    readRawNode(0, hdr);
+    const std::uint8_t *map = hdr.data() + fs::hfsplus::kBtMapRecOffset;
+    std::uint32_t setBits = 0;
+    for (std::uint32_t n = 0; n < after.totalNodes; ++n)
+    {
+        if ((map[n >> 3] & static_cast<std::uint8_t>(0x80u >> (n & 7u))) != 0)
+        {
+            ++setBits;
+        }
+    }
+    EXPECT_EQ(setBits, after.totalNodes - after.freeNodes);
+}
+
+TEST_F(BTreeTest, InsertOverHundredRecordsCausesIndexSplitAndGrowsDepth)
+{
+    // Paths are capped at kMaxPathLen (64). Use near-max names so leaves/index
+    // fill quickly and the root index splits within the catalog node budget.
+    char path[fs::kMaxPathLen];
+    for (int i = 0; i < 350; ++i)
+    {
+        // 3 + 3 digits + 1 + 50 pad = 57 chars under the 63-usable limit.
+        std::snprintf(path, sizeof(path), "/L%03d_XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX",
+                      i);
+        ASSERT_LT(std::strlen(path), fs::kMaxPathLen);
+        ASSERT_EQ(m_vol.mkdir(path), fs::kFsOk) << path << " i=" << i;
+    }
+
+    fs::hfsplus::BlockIo &io = m_vol.blockIo();
+    fs::hfsplus::ForkData &fork = m_vol.volumeHeader().catalogFile;
+    NodeBuf nodeBuf{};
+    fs::hfsplus::BTree tree;
+    tree.bind(&io, &fork, nodeBuf.data());
+
+    fs::hfsplus::BtHeader hdr{};
+    ASSERT_EQ(tree.readHeader(hdr), fs::kFsOk);
+    EXPECT_GE(hdr.depth, 3u) << "index split should grow depth beyond 2; freeNodes="
+                              << hdr.freeNodes << " leafRecords=" << hdr.leafRecords
+                              << " depth=" << hdr.depth;
+
+    for (int i : {0, 175, 349})
+    {
+        std::snprintf(path, sizeof(path), "/L%03d_XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX",
+                      i);
+        fs::FileStat st{};
+        EXPECT_EQ(m_vol.stat(path, st), fs::kFsOk) << path;
+        EXPECT_TRUE((st.attributes & fs::kAttrDirectory) != 0);
+    }
+}
+
+TEST_F(BTreeTest, DeleteAllRecordsInLeafCollapsesAndReclaimsNode)
+{
+    char path[32];
+    for (int i = 0; i < 80; ++i)
+    {
+        std::snprintf(path, sizeof(path), "/recl%03d", i);
+        ASSERT_EQ(m_vol.mkdir(path), fs::kFsOk) << path;
+    }
+
+    fs::hfsplus::BlockIo &io = m_vol.blockIo();
+    fs::hfsplus::ForkData &fork = m_vol.volumeHeader().catalogFile;
+    NodeBuf nodeBuf{};
+    fs::hfsplus::BTree tree;
+    tree.bind(&io, &fork, nodeBuf.data());
+
+    fs::hfsplus::BtHeader before{};
+    ASSERT_EQ(tree.readHeader(before), fs::kFsOk);
+    ASSERT_GE(before.depth, 2u);
+    const std::uint32_t freeBefore = before.freeNodes;
+
+    // Remove everything we created; empty leaves should return to the free map.
+    for (int i = 0; i < 80; ++i)
+    {
+        std::snprintf(path, sizeof(path), "/recl%03d", i);
+        ASSERT_EQ(m_vol.remove(path), fs::kFsOk) << path;
+    }
+
+    fs::hfsplus::BtHeader after{};
+    ASSERT_EQ(tree.readHeader(after), fs::kFsOk);
+    EXPECT_GT(after.freeNodes, freeBefore);
+
+    NodeBuf hdr{};
+    readRawNode(0, hdr);
+    const std::uint8_t *map = hdr.data() + fs::hfsplus::kBtMapRecOffset;
+    std::uint32_t setBits = 0;
+    for (std::uint32_t n = 0; n < after.totalNodes; ++n)
+    {
+        if ((map[n >> 3] & static_cast<std::uint8_t>(0x80u >> (n & 7u))) != 0)
+        {
+            ++setBits;
+        }
+    }
+    EXPECT_EQ(setBits, after.totalNodes - after.freeNodes);
 }

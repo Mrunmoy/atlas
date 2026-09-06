@@ -90,9 +90,29 @@ namespace fs
             return s_volume.format();
         }
 
+        std::int32_t hfsOpendir(const char *path)
+        {
+            return s_volume.opendir(path);
+        }
+
+        std::int32_t hfsReaddir(std::int32_t dirHandle, DirEnt *out)
+        {
+            if (out == nullptr)
+            {
+                return kFsErrInvalid;
+            }
+            return s_volume.readdir(dirHandle, *out);
+        }
+
+        std::int32_t hfsClosedir(std::int32_t dirHandle)
+        {
+            return s_volume.closedir(dirHandle);
+        }
+
         const VolumeOps kHfsPlusOps = {
-            hfsBind, hfsMount, hfsUnmount, hfsOpen,   hfsClose,     hfsRead,   hfsWrite,
-            hfsSeek, hfsStat,  hfsMkdir,   hfsRemove, hfsFreeSpace, hfsFormat,
+            hfsBind,   hfsMount,  hfsUnmount, hfsOpen,     hfsClose,   hfsRead,
+            hfsWrite,  hfsSeek,   hfsStat,    hfsMkdir,    hfsRemove,  hfsFreeSpace,
+            hfsFormat, hfsOpendir, hfsReaddir, hfsClosedir,
         };
 
         std::int32_t registerHfsPlusBackend()

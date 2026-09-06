@@ -94,6 +94,10 @@ namespace fs
         static constexpr std::uint32_t kHfsPlusHashKey = 0x000000CF;  // case-folding
         static constexpr std::uint32_t kHfsPlusBinaryKey = 0x000000BC;
 
+        // Catalog record textEncoding hint (Carbon TextEncoding).
+        // HFS+ names are Unicode; MacRoman (0) is the wrong hint for NFD UTF-16.
+        static constexpr std::uint32_t kTextEncodingMacUnicode = 0x7Eu;
+
         // Apple JournalInfoBlock (hfs_format.h): flags, device_signature[8],
         // offset at 0x24, size at 0x2C.
         static constexpr std::uint32_t kJibFlagsOffset = 0;

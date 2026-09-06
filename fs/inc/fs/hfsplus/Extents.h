@@ -1,8 +1,8 @@
 #pragma once
 
 // Fork extent resolution and byte-range I/O via BlockIo.
-// v1: inline 8 extents only. Overflow B-tree is not implemented; callers must
-// reject forks whose totalBlocks exceed the inline extent coverage.
+// Inline 8 extents first; when those fill, records go in the extents overflow
+// B-tree (TN1150). Catalog/allocation forks stay inline-only via the static APIs.
 
 #include "fs/Types.h"
 #include "fs/hfsplus/BlockIo.h"
@@ -16,18 +16,26 @@ namespace fs
     {
         class BTree;
 
+        static constexpr std::uint8_t kForkTypeData = 0x00;
+        static constexpr std::uint8_t kForkTypeResource = 0xFF;
+        static constexpr std::uint16_t kExtentOverflowRecordSize = 64;  // 8 extents
+
         class ExtentMap
         {
         public:
-            // Reserved for a future extents-overflow B-tree. Currently a no-op;
-            // resolve() never consults it.
             void bindOverflowTree(BTree *tree)
             {
                 m_overflowTree = tree;
             }
 
+            // Inline-only resolve (catalog / extents / allocation forks).
             static std::int32_t resolve(const ForkData &fork, std::uint32_t logicalBlock,
                                         std::uint32_t &physicalAbn);
+
+            // Inline first, then overflow B-tree for (fileId, forkType).
+            std::int32_t resolveFork(const ForkData &fork, std::uint32_t fileId,
+                                     std::uint8_t forkType, std::uint32_t logicalBlock,
+                                     std::uint32_t &physicalAbn);
 
             static std::int32_t readFork(BlockIo &io, const ForkData &fork,
                                          std::uint64_t byteOffset, std::uint8_t *buf,
@@ -36,10 +44,49 @@ namespace fs
             static std::int32_t writeFork(BlockIo &io, ForkData &fork, std::uint64_t byteOffset,
                                           const std::uint8_t *buf, std::uint32_t len);
 
+            std::int32_t readForkData(BlockIo &io, const ForkData &fork, std::uint32_t fileId,
+                                      std::uint8_t forkType, std::uint64_t byteOffset,
+                                      std::uint8_t *buf, std::uint32_t len);
+
+            std::int32_t writeForkData(BlockIo &io, ForkData &fork, std::uint32_t fileId,
+                                       std::uint8_t forkType, std::uint64_t byteOffset,
+                                       const std::uint8_t *buf, std::uint32_t len);
+
+            // Inline-only append (no overflow). Returns kFsErrNoSpace when full.
             static std::int32_t appendExtent(ForkData &fork, std::uint32_t startAbn,
                                              std::uint32_t blockCount);
 
+            // Inline first; on full slots, insert/update overflow for fileId.
+            std::int32_t appendExtentForFile(ForkData &fork, std::uint32_t fileId,
+                                             std::uint8_t forkType, std::uint32_t startAbn,
+                                             std::uint32_t blockCount);
+
+            // Free every overflow extent record for this file fork (bitmap clear is
+            // caller's job via returned ranges — this clears tree records and returns
+            // blocks through the provided callback path in the volume).
+            std::int32_t forEachOverflowExtent(std::uint32_t fileId, std::uint8_t forkType,
+                                               bool (*visit)(std::uint32_t startAbn,
+                                                             std::uint32_t blockCount, void *ctx),
+                                               void *ctx);
+
+            std::int32_t removeOverflowForFile(std::uint32_t fileId, std::uint8_t forkType);
+
+            static std::uint16_t encodeExtentKey(std::uint8_t forkType, std::uint32_t fileId,
+                                                 std::uint32_t startBlock, std::uint8_t *out,
+                                                 std::uint16_t outMax);
+
+            static int extentKeyCompare(const std::uint8_t *a, std::uint16_t aLen,
+                                        const std::uint8_t *b, std::uint16_t bLen, void *ctx);
+
         private:
+            std::int32_t lookupOverflowRecord(std::uint32_t fileId, std::uint8_t forkType,
+                                              std::uint32_t logicalBlock, std::uint32_t &nodeNum,
+                                              std::uint16_t &recIndex, bool &found,
+                                              std::uint32_t &recStartBlock);
+
+            std::int32_t appendOverflow(ForkData &fork, std::uint32_t fileId, std::uint8_t forkType,
+                                        std::uint32_t startAbn, std::uint32_t blockCount);
+
             BTree *m_overflowTree = nullptr;
         };
 

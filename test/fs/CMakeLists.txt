@@ -157,11 +157,13 @@ add_executable(fs_hfsplus_tests
     hfsplus/AllocationTest.cpp
     hfsplus/JournalTest.cpp
     hfsplus/UnicodeTest.cpp
+    hfsplus/MacTimeTest.cpp
     hfsplus/HfsPlusVolumeTest.cpp
     hfsplus/VolumeOpsAdapterTest.cpp
     LatencyTest.cpp
     MockBlockDevice.cpp
     ${CMAKE_SOURCE_DIR}/test/hal/MockClockUs.cpp
+    ${CMAKE_SOURCE_DIR}/test/hal/MockRtc.cpp
     ${CMAKE_SOURCE_DIR}/fs/src/FileSystem.cpp
     ${HFSPLUS_SOURCES}
 )
@@ -170,6 +172,7 @@ target_include_directories(fs_hfsplus_tests PRIVATE
     ${CMAKE_SOURCE_DIR}/fs/inc
     ${CMAKE_SOURCE_DIR}/hal/inc
     ${CMAKE_SOURCE_DIR}/common/inc
+    ${CMAKE_SOURCE_DIR}/test/hal
     ${CMAKE_CURRENT_SOURCE_DIR}
 )
 

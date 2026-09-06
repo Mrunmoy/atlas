@@ -78,6 +78,16 @@ namespace fs
             std::uint16_t recordLen = 0;
         };
 
+        // Cursor for listing children of one parent CNID (thread skipped).
+        struct CatalogDirCursor
+        {
+            std::uint32_t parentCnid = 0;
+            std::uint32_t nodeNum = 0;
+            std::uint16_t recordIndex = 0;
+            bool active = false;
+            bool eof = false;
+        };
+
         class Catalog
         {
         public:
@@ -96,6 +106,12 @@ namespace fs
             // Like resolvePath, but the final component must be a folder.
             std::int32_t resolveDirPath(const char *utf8Path, std::uint32_t &outCnid);
 
+            // Position cursor on the parent thread (or first child). readdir advances.
+            std::int32_t openDir(std::uint32_t parentCnid, CatalogDirCursor &cur);
+            // Fills out with the next non-thread child. Returns kFsErrNotFound at end.
+            std::int32_t readDir(CatalogDirCursor &cur, DirEnt &out);
+            void closeDir(CatalogDirCursor &cur);
+
             std::int32_t createFile(std::uint32_t parentCnid, const char *utf8Name,
                                     std::uint32_t fileId, const ForkData &dataFork);
 
@@ -108,6 +124,10 @@ namespace fs
 
             std::int32_t updateFileFork(std::uint32_t parentCnid, const char *utf8Name,
                                         const ForkData &dataFork);
+
+            // Updates data fork and optionally resource fork (nullptr = leave rsrc unchanged).
+            std::int32_t updateFileForks(std::uint32_t parentCnid, const char *utf8Name,
+                                         const ForkData &dataFork, const ForkData *resourceFork);
 
             std::int32_t mkdir(std::uint32_t parentCnid, const char *utf8Name,
                                std::uint32_t folderId);

@@ -255,6 +255,66 @@ TEST_F(CatalogTest, RenameRefusesExistingDestination)
     EXPECT_EQ(m_vol.stat("/a.txt", st), fs::kFsOk);
 }
 
+TEST_F(CatalogTest, AccentedNameNfcLookupIsCaseInsensitive)
+{
+    // NFC input is stored as HFS+ NFD; case-insensitive compare finds É/é forms.
+    ASSERT_EQ(m_vol.mkdir("/caf\xC3\xA9"), fs::kFsOk);  // café
+    fs::FileStat st{};
+    EXPECT_EQ(m_vol.stat("/caf\xC3\xA9", st), fs::kFsOk);
+    EXPECT_EQ(m_vol.stat("/CAF\xC3\x89", st), fs::kFsOk);  // CAFÉ
+    EXPECT_TRUE((st.attributes & fs::kAttrDirectory) != 0);
+}
+
+TEST_F(CatalogTest, OpendirListsChildrenSkipsThreads)
+{
+    ASSERT_EQ(m_vol.mkdir("/list"), fs::kFsOk);
+    ASSERT_EQ(m_vol.mkdir("/list/sub"), fs::kFsOk);
+    const std::int32_t h = m_vol.open("/list/a.txt", fs::kFsCreate | fs::kFsWrite);
+    ASSERT_GE(h, 0);
+    const char payload[] = "hi";
+    ASSERT_EQ(m_vol.write(h, reinterpret_cast<const std::uint8_t *>(payload), 2), 2);
+    ASSERT_EQ(m_vol.close(h), fs::kFsOk);
+
+    const std::int32_t d = m_vol.opendir("/list");
+    ASSERT_GE(d, 0);
+
+    bool sawSub = false;
+    bool sawFile = false;
+    for (;;)
+    {
+        fs::DirEnt ent{};
+        const std::int32_t rc = m_vol.readdir(d, ent);
+        if (rc == fs::kFsErrNotFound)
+        {
+            break;
+        }
+        ASSERT_EQ(rc, fs::kFsOk) << ent.name;
+        ASSERT_NE(ent.name[0], '\0');
+        if (std::strcmp(ent.name, "sub") == 0)
+        {
+            EXPECT_TRUE((ent.attributes & fs::kAttrDirectory) != 0);
+            sawSub = true;
+        }
+        else if (std::strcmp(ent.name, "a.txt") == 0)
+        {
+            EXPECT_EQ(ent.size, 2u);
+            EXPECT_TRUE((ent.attributes & fs::kAttrDirectory) == 0);
+            sawFile = true;
+        }
+    }
+    EXPECT_TRUE(sawSub);
+    EXPECT_TRUE(sawFile);
+    EXPECT_EQ(m_vol.closedir(d), fs::kFsOk);
+
+    // Empty directory yields immediate end.
+    ASSERT_EQ(m_vol.mkdir("/empty"), fs::kFsOk);
+    const std::int32_t e = m_vol.opendir("/empty");
+    ASSERT_GE(e, 0);
+    fs::DirEnt none{};
+    EXPECT_EQ(m_vol.readdir(e, none), fs::kFsErrNotFound);
+    EXPECT_EQ(m_vol.closedir(e), fs::kFsOk);
+}
+
 TEST_F(CatalogTest, MkdirUnderFileFails)
 {
     const std::int32_t h = m_vol.open("/file.txt", fs::kFsCreate | fs::kFsWrite);

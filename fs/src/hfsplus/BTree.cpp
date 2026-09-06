@@ -23,10 +23,25 @@ namespace fs
                 return static_cast<std::uint16_t>((v + 1u) & ~1u);
             }
 
-            // One shared leaf-snapshot buffer in BSS. Split builds left then right
-            // into m_nodeBuf so we never place three 8 KiB arrays on the CLI stack
-            // or blow the F207/F407 SRAM budget.
+            // Shared B-tree scratch (BSS). Split rebuilds halves in m_nodeBuf.
             std::array<std::uint8_t, kMaxNodeSize> g_splitSource{};
+
+            bool mapBitGet(const std::uint8_t *map, std::uint32_t nodeNum)
+            {
+                return (map[nodeNum >> 3] & static_cast<std::uint8_t>(0x80u >> (nodeNum & 7u))) !=
+                       0;
+            }
+
+            void mapBitSet(std::uint8_t *map, std::uint32_t nodeNum)
+            {
+                map[nodeNum >> 3] |= static_cast<std::uint8_t>(0x80u >> (nodeNum & 7u));
+            }
+
+            void mapBitClear(std::uint8_t *map, std::uint32_t nodeNum)
+            {
+                map[nodeNum >> 3] &=
+                    static_cast<std::uint8_t>(~(0x80u >> (nodeNum & 7u)));
+            }
         }  // namespace
 
         std::uint16_t BTree::recordBytes(std::uint16_t keyLen, std::uint16_t dataLen)
@@ -218,6 +233,16 @@ namespace fs
         std::int32_t BTree::writeHeader(const BtHeader &hdr)
         {
             m_header = hdr;
+
+            // Preserve the on-disk map so free/allocate holes survive header updates.
+            // Fresh volumes (no header node yet) fall back to a dense used prefix.
+            bool preserveMap = false;
+            if (readNodeInternal(0, g_splitSource.data()) == kFsOk &&
+                g_splitSource[8] == kNodeHeader)
+            {
+                preserveMap = true;
+            }
+
             std::memset(m_nodeBuf, 0, hdr.nodeSize);
 
             NodeDesc d{};
@@ -249,15 +274,21 @@ namespace fs
             setRecordOffset(m_nodeBuf, 2, kBtMapRecOffset);
             setRecordOffset(m_nodeBuf, 3, freeOffset);
 
-            // Map record is the node bitmap: bit i set means node i is allocated.
-            // Nodes are handed out sequentially and never reclaimed, so the used
-            // prefix is exactly totalNodes - freeNodes.
-            const std::uint32_t used = hdr.totalNodes - hdr.freeNodes;
-            const std::uint32_t capacity = mapRecordCapacity(hdr.nodeSize);
             std::uint8_t *map = m_nodeBuf + kBtMapRecOffset;
-            for (std::uint32_t i = 0; i < used && i < capacity; ++i)
+            const std::uint32_t mapBytes =
+                static_cast<std::uint32_t>(freeOffset) - kBtMapRecOffset;
+            if (preserveMap)
             {
-                map[i >> 3] |= static_cast<std::uint8_t>(0x80u >> (i & 7u));
+                std::memcpy(map, g_splitSource.data() + kBtMapRecOffset, mapBytes);
+            }
+            else
+            {
+                const std::uint32_t used = hdr.totalNodes - hdr.freeNodes;
+                const std::uint32_t capacity = mapRecordCapacity(hdr.nodeSize);
+                for (std::uint32_t i = 0; i < used && i < capacity; ++i)
+                {
+                    mapBitSet(map, i);
+                }
             }
 
             return writeNode(0);
@@ -324,6 +355,7 @@ namespace fs
                                    void *ctx, std::uint32_t &nodeNum, std::uint16_t &recordIndex,
                                    bool &found)
         {
+            m_pathLen = 0;
             if (m_header.root == 0)
             {
                 found = false;
@@ -347,11 +379,23 @@ namespace fs
                 {
                     found = false;
                     recordIndex = 0;
+                    if (m_pathLen < kMaxSearchDepth)
+                    {
+                        m_pathNode[m_pathLen] = nodeNum;
+                        m_pathChildIdx[m_pathLen] = 0;
+                        ++m_pathLen;
+                    }
                     return (d.kind == kNodeLeaf) ? kFsOk : kFsErrCorrupt;
                 }
 
                 if (d.kind == kNodeLeaf)
                 {
+                    if (m_pathLen < kMaxSearchDepth)
+                    {
+                        m_pathNode[m_pathLen] = nodeNum;
+                        m_pathChildIdx[m_pathLen] = 0;
+                        ++m_pathLen;
+                    }
                     return searchNode(key, keyLen, cmp, ctx, recordIndex, found);
                 }
 
@@ -369,6 +413,13 @@ namespace fs
                     {
                         break;
                     }
+                }
+
+                if (m_pathLen < kMaxSearchDepth)
+                {
+                    m_pathNode[m_pathLen] = nodeNum;
+                    m_pathChildIdx[m_pathLen] = childIdx;
+                    ++m_pathLen;
                 }
 
                 std::uint16_t dummy = 0;
@@ -492,14 +543,61 @@ namespace fs
                 return 0;
             }
 
-            const std::uint32_t n = m_header.totalNodes - m_header.freeNodes;
-            if (n >= mapRecordCapacity(m_header.nodeSize))
+            // Scan the header map for a free bit (holes from reclaim are reusable).
+            if (readNodeInternal(0, g_splitSource.data()) != kFsOk ||
+                g_splitSource[8] != kNodeHeader)
             {
                 return 0;
             }
 
-            --m_header.freeNodes;
-            return n;
+            std::uint8_t *map = g_splitSource.data() + kBtMapRecOffset;
+            const std::uint32_t capacity = mapRecordCapacity(m_header.nodeSize);
+            const std::uint32_t limit =
+                (m_header.totalNodes < capacity) ? m_header.totalNodes : capacity;
+
+            for (std::uint32_t n = 1; n < limit; ++n)
+            {
+                if (mapBitGet(map, n))
+                {
+                    continue;
+                }
+
+                mapBitSet(map, n);
+                --m_header.freeNodes;
+                storeBe32(g_splitSource.data() + kBtNodeDescSize + 26, m_header.freeNodes);
+                if (writeNodeInternal(0, g_splitSource.data()) != kFsOk)
+                {
+                    return 0;
+                }
+                return n;
+            }
+
+            return 0;
+        }
+
+        std::int32_t BTree::freeNode(std::uint32_t nodeNum)
+        {
+            if (nodeNum == 0 || nodeNum >= m_header.totalNodes || m_fork == nullptr)
+            {
+                return kFsErrInvalid;
+            }
+
+            if (readNodeInternal(0, g_splitSource.data()) != kFsOk ||
+                g_splitSource[8] != kNodeHeader)
+            {
+                return kFsErrCorrupt;
+            }
+
+            std::uint8_t *map = g_splitSource.data() + kBtMapRecOffset;
+            if (!mapBitGet(map, nodeNum))
+            {
+                return kFsErrInvalid;
+            }
+
+            mapBitClear(map, nodeNum);
+            ++m_header.freeNodes;
+            storeBe32(g_splitSource.data() + kBtNodeDescSize + 26, m_header.freeNodes);
+            return writeNodeInternal(0, g_splitSource.data());
         }
 
         std::int32_t BTree::splitLeaf(std::uint32_t leafNum, const std::uint8_t *key,
@@ -529,18 +627,36 @@ namespace fs
                 return kFsErrNoSpace;
             }
 
-            // Snapshot the full leaf; merged (existing + new) does not fit in one node.
             static_assert(kCatalogNodeSize <= kMaxNodeSize, "split scratch sized for max node");
             const std::uint32_t origBLink = src.bLink;
             const std::uint32_t origFLink = src.fLink;
-            std::memcpy(g_splitSource.data(), m_nodeBuf, m_header.nodeSize);
-
             const std::uint16_t total = static_cast<std::uint16_t>(src.numRecords + 1);
             const std::uint16_t mid = static_cast<std::uint16_t>(total / 2);
             if (mid == 0 || mid >= total)
             {
                 return kFsErrNoSpace;
             }
+
+            // Allocate (and persist header map) before snapshotting the leaf into
+            // g_splitSource — allocateNode/writeHeader also use that scratch.
+            newRightNode = allocateNode();
+            if (newRightNode == 0)
+            {
+                return kFsErrDiskFull;
+            }
+
+            const std::int32_t whEarly = writeHeader(m_header);
+            if (whEarly != kFsOk)
+            {
+                return whEarly;
+            }
+
+            const std::int32_t reread = readNode(leafNum);
+            if (reread != kFsOk)
+            {
+                return reread;
+            }
+            std::memcpy(g_splitSource.data(), m_nodeBuf, m_header.nodeSize);
 
             auto keyFromSource = [this](std::uint16_t index, std::uint16_t &outKeyLen) {
                 const std::uint16_t off = recordOffset(g_splitSource.data(), index);
@@ -614,20 +730,6 @@ namespace fs
                 return kFsOk;
             };
 
-            newRightNode = allocateNode();
-            if (newRightNode == 0)
-            {
-                return kFsErrDiskFull;
-            }
-
-            // Persist totalNodes before writing the new leaf so a remount never
-            // sees a child pointer past the on-disk header.
-            const std::int32_t whEarly = writeHeader(m_header);
-            if (whEarly != kFsOk)
-            {
-                return whEarly;
-            }
-
             std::uint16_t leftCount = 0;
             const std::int32_t fl = fillHalf(0, mid, leftCount, false);
             if (fl != kFsOk)
@@ -659,6 +761,204 @@ namespace fs
             return writeNodeInternal(newRightNode, m_nodeBuf);
         }
 
+        std::int32_t BTree::findParent(std::uint32_t child, std::uint32_t &parentOut,
+                                       std::uint16_t &childRecIndex)
+        {
+            for (std::uint8_t i = 1; i < m_pathLen; ++i)
+            {
+                if (m_pathNode[i] == child)
+                {
+                    parentOut = m_pathNode[i - 1];
+                    childRecIndex = m_pathChildIdx[i - 1];
+                    return kFsOk;
+                }
+            }
+
+            // Fallback: scan allocated index nodes (clobbers m_nodeBuf).
+            if (readNodeInternal(0, g_splitSource.data()) != kFsOk)
+            {
+                return kFsErrCorrupt;
+            }
+            const std::uint8_t *map = g_splitSource.data() + kBtMapRecOffset;
+            for (std::uint32_t n = 1; n < m_header.totalNodes; ++n)
+            {
+                if (!mapBitGet(map, n))
+                {
+                    continue;
+                }
+                const std::int32_t rc = readNode(n);
+                if (rc != kFsOk)
+                {
+                    return rc;
+                }
+                NodeDesc d{};
+                parseDesc(m_nodeBuf, d);
+                if (d.kind != kNodeIndex)
+                {
+                    continue;
+                }
+                for (std::uint16_t i = 0; i < d.numRecords; ++i)
+                {
+                    std::uint16_t dataLen = 0;
+                    const std::uint8_t *data = recordData(i, dataLen);
+                    if (data == nullptr || dataLen < 4)
+                    {
+                        return kFsErrCorrupt;
+                    }
+                    if (loadBe32(data) == child)
+                    {
+                        parentOut = n;
+                        childRecIndex = i;
+                        return kFsOk;
+                    }
+                }
+            }
+            return kFsErrNotFound;
+        }
+
+        std::int32_t BTree::splitIndex(std::uint32_t indexNum, const std::uint8_t *key,
+                                       std::uint16_t keyLen, std::uint32_t childNode,
+                                       KeyCompare cmp, void *ctx, std::uint8_t *promoteKey,
+                                       std::uint16_t &promoteKeyLen, std::uint32_t &newRightNode)
+        {
+            const std::int32_t rr = readNode(indexNum);
+            if (rr != kFsOk)
+            {
+                return rr;
+            }
+
+            std::uint16_t idx = 0;
+            bool found = false;
+            searchNode(key, keyLen, cmp, ctx, idx, found);
+
+            NodeDesc src{};
+            parseDesc(m_nodeBuf, src);
+            if (src.numRecords < 1)
+            {
+                return kFsErrNoSpace;
+            }
+
+            const std::uint8_t srcHeight = src.height;
+            const std::uint16_t total = static_cast<std::uint16_t>(src.numRecords + 1);
+            const std::uint16_t mid = static_cast<std::uint16_t>(total / 2);
+            if (mid == 0 || mid >= total)
+            {
+                return kFsErrNoSpace;
+            }
+
+            newRightNode = allocateNode();
+            if (newRightNode == 0)
+            {
+                return kFsErrDiskFull;
+            }
+            const std::int32_t whEarly = writeHeader(m_header);
+            if (whEarly != kFsOk)
+            {
+                return whEarly;
+            }
+
+            const std::int32_t reread = readNode(indexNum);
+            if (reread != kFsOk)
+            {
+                return reread;
+            }
+            std::memcpy(g_splitSource.data(), m_nodeBuf, m_header.nodeSize);
+
+            std::uint8_t childData[4];
+            storeBe32(childData, childNode);
+
+            auto keyFromSource = [this](std::uint16_t index, std::uint16_t &outKeyLen) {
+                const std::uint16_t off = recordOffset(g_splitSource.data(), index);
+                const std::uint8_t *rec = g_splitSource.data() + off;
+                outKeyLen = keyLenField(rec);
+                return rec + 2;
+            };
+            auto dataFromSource = [this](std::uint16_t index, std::uint16_t &outDataLen) {
+                const std::uint16_t dataOff = recordDataOffset(g_splitSource.data(), index);
+                const std::uint16_t nextOff =
+                    recordOffset(g_splitSource.data(), static_cast<std::uint16_t>(index + 1));
+                outDataLen = static_cast<std::uint16_t>(nextOff - dataOff);
+                return g_splitSource.data() + dataOff;
+            };
+
+            auto fillHalf = [&](std::uint16_t begin, std::uint16_t end, std::uint16_t &outCount,
+                                bool capturePromote) -> std::int32_t {
+                std::memset(m_nodeBuf, 0, m_header.nodeSize);
+                NodeDesc half{};
+                half.kind = kNodeIndex;
+                half.height = srcHeight;
+                writeDesc(m_nodeBuf, half);
+                setRecordOffset(m_nodeBuf, 0, kBtNodeDescSize);
+                outCount = 0;
+                for (std::uint16_t p = begin; p < end; ++p)
+                {
+                    std::array<std::uint8_t, kCatalogKeyMaxLength> kCopy{};
+                    std::uint8_t dCopy[4];
+                    std::uint16_t kL = 0;
+                    std::uint16_t dL = 4;
+
+                    if (p == idx)
+                    {
+                        if (keyLen > kCopy.size())
+                        {
+                            return kFsErrInvalid;
+                        }
+                        kL = keyLen;
+                        std::memcpy(kCopy.data(), key, keyLen);
+                        std::memcpy(dCopy, childData, 4);
+                    }
+                    else
+                    {
+                        const std::uint16_t srcIdx =
+                            static_cast<std::uint16_t>(p < idx ? p : (p - 1));
+                        const std::uint8_t *k = keyFromSource(srcIdx, kL);
+                        const std::uint8_t *dat = dataFromSource(srcIdx, dL);
+                        if (kL > kCopy.size() || dL < 4)
+                        {
+                            return kFsErrCorrupt;
+                        }
+                        std::memcpy(kCopy.data(), k, kL);
+                        std::memcpy(dCopy, dat, 4);
+                    }
+
+                    if (capturePromote && outCount == 0)
+                    {
+                        promoteKeyLen = kL;
+                        std::memcpy(promoteKey, kCopy.data(), kL);
+                    }
+
+                    const std::int32_t ir =
+                        insertRecord(m_nodeBuf, outCount, kCopy.data(), kL, dCopy, 4);
+                    if (ir != kFsOk)
+                    {
+                        return ir;
+                    }
+                    ++outCount;
+                }
+                return kFsOk;
+            };
+
+            std::uint16_t leftCount = 0;
+            const std::int32_t fl = fillHalf(0, mid, leftCount, false);
+            if (fl != kFsOk)
+            {
+                return fl;
+            }
+            const std::int32_t wl = writeNode(indexNum);
+            if (wl != kFsOk)
+            {
+                return wl;
+            }
+
+            std::uint16_t rightCount = 0;
+            const std::int32_t fr = fillHalf(mid, total, rightCount, true);
+            if (fr != kFsOk)
+            {
+                return fr;
+            }
+            return writeNodeInternal(newRightNode, m_nodeBuf);
+        }
+
         std::int32_t BTree::insertIntoIndex(std::uint32_t nodeNum, const std::uint8_t *key,
                                             std::uint16_t keyLen, std::uint32_t childNode,
                                             KeyCompare cmp, void *ctx)
@@ -675,29 +975,123 @@ namespace fs
             NodeDesc d{};
             parseDesc(m_nodeBuf, d);
             const std::uint16_t recSize = recordBytes(keyLen, 4);
-            if (freeSpace(m_nodeBuf) < recSize + 2)
+            if (freeSpace(m_nodeBuf) >= recSize + 2)
             {
-                // v1: index split not implemented
-                return kFsErrNoSpace;
+                std::uint16_t idx = 0;
+                bool found = false;
+                searchNode(key, keyLen, cmp, ctx, idx, found);
+                const std::int32_t ir = insertRecord(m_nodeBuf, idx, key, keyLen, childData, 4);
+                if (ir != kFsOk)
+                {
+                    return ir;
+                }
+
+                const std::int32_t wn = writeNode(nodeNum);
+                if (wn != kFsOk)
+                {
+                    return wn;
+                }
+
+                return writeHeader(m_header);
             }
 
-            std::uint16_t idx = 0;
-            bool found = false;
-            searchNode(key, keyLen, cmp, ctx, idx, found);
-            const std::int32_t ir = insertRecord(m_nodeBuf, idx, key, keyLen, childData, 4);
-            if (ir != kFsOk)
+            if (m_header.freeNodes < 1)
             {
-                return ir;
+                return kFsErrDiskFull;
             }
 
-            const std::int32_t wn = writeNode(nodeNum);
-            if (wn != kFsOk)
+            std::array<std::uint8_t, kCatalogKeyMaxLength> promoteKey{};
+            std::uint16_t promoteKeyLen = 0;
+            std::uint32_t newRight = 0;
+            const std::int32_t sp = splitIndex(nodeNum, key, keyLen, childNode, cmp, ctx,
+                                               promoteKey.data(), promoteKeyLen, newRight);
+            if (sp != kFsOk)
             {
-                return wn;
+                return sp;
             }
 
-            // Persist totalNodes / leaf links after splitLeaf allocated new nodes.
-            return writeHeader(m_header);
+            if (nodeNum == m_header.root)
+            {
+                if (m_header.freeNodes < 1)
+                {
+                    return kFsErrDiskFull;
+                }
+                const std::uint32_t newRoot = allocateNode();
+                if (newRoot == 0)
+                {
+                    return kFsErrDiskFull;
+                }
+                const std::int32_t whEarly = writeHeader(m_header);
+                if (whEarly != kFsOk)
+                {
+                    return whEarly;
+                }
+
+                std::array<std::uint8_t, kCatalogKeyMaxLength> leftKey{};
+                std::uint16_t leftKeyLen = 0;
+                const std::int32_t rl = readNode(nodeNum);
+                if (rl != kFsOk)
+                {
+                    return rl;
+                }
+                {
+                    std::uint16_t kL = 0;
+                    const std::uint8_t *k = recordKey(0, kL);
+                    if (kL > leftKey.size())
+                    {
+                        return kFsErrCorrupt;
+                    }
+                    leftKeyLen = kL;
+                    std::memcpy(leftKey.data(), k, kL);
+                }
+
+                NodeDesc oldRoot{};
+                parseDesc(m_nodeBuf, oldRoot);
+                const std::uint8_t newHeight =
+                    static_cast<std::uint8_t>(oldRoot.height + 1);
+
+                std::memset(m_nodeBuf, 0, m_header.nodeSize);
+                NodeDesc nd{};
+                nd.kind = kNodeIndex;
+                nd.height = newHeight;
+                writeDesc(m_nodeBuf, nd);
+                setRecordOffset(m_nodeBuf, 0, kBtNodeDescSize);
+
+                std::uint8_t leftChild[4];
+                storeBe32(leftChild, nodeNum);
+                const std::int32_t i0 =
+                    insertRecord(m_nodeBuf, 0, leftKey.data(), leftKeyLen, leftChild, 4);
+                if (i0 != kFsOk)
+                {
+                    return i0;
+                }
+                std::uint8_t rightChild[4];
+                storeBe32(rightChild, newRight);
+                const std::int32_t i1 =
+                    insertRecord(m_nodeBuf, 1, promoteKey.data(), promoteKeyLen, rightChild, 4);
+                if (i1 != kFsOk)
+                {
+                    return i1;
+                }
+
+                m_header.root = newRoot;
+                m_header.depth = static_cast<std::uint16_t>(m_header.depth + 1);
+                const std::int32_t wn = writeNode(newRoot);
+                if (wn != kFsOk)
+                {
+                    return wn;
+                }
+                return writeHeader(m_header);
+            }
+
+            std::uint32_t parent = 0;
+            std::uint16_t unused = 0;
+            const std::int32_t fp = findParent(nodeNum, parent, unused);
+            if (fp != kFsOk)
+            {
+                return fp;
+            }
+            return insertIntoIndex(parent, promoteKey.data(), promoteKeyLen, newRight, cmp, ctx);
         }
 
         std::int32_t BTree::insertIntoLeaf(std::uint32_t nodeNum, const std::uint8_t *key,
@@ -737,27 +1131,31 @@ namespace fs
                 return writeHeader(m_header);
             }
 
-            // Refuse to split if we cannot finish the structural update — a
-            // half-applied split remounts as Corrupt.
-            const std::uint32_t nodesNeeded = (m_header.depth <= 1) ? 2u : 1u;
+            // Leaf split always needs one new node; depth-1 also needs a new root.
+            // Index parent may also need a split (+1) and possibly a new root (+1).
+            std::uint32_t nodesNeeded = (m_header.depth <= 1) ? 2u : 1u;
+            if (m_header.depth > 1)
+            {
+                std::uint32_t parent = 0;
+                std::uint16_t parentIdx = 0;
+                if (findParent(nodeNum, parent, parentIdx) == kFsOk)
+                {
+                    const std::int32_t pr = readNode(parent);
+                    if (pr != kFsOk)
+                    {
+                        return pr;
+                    }
+                    const std::uint16_t maxNeed = recordBytes(m_header.maxKeyLength, 4);
+                    if (freeSpace(m_nodeBuf) < maxNeed + 2)
+                    {
+                        nodesNeeded = (parent == m_header.root) ? 3u : 2u;
+                    }
+                }
+            }
+
             if (m_fork == nullptr || m_header.freeNodes < nodesNeeded)
             {
                 return kFsErrDiskFull;
-            }
-
-            if (m_header.depth > 1)
-            {
-                const std::int32_t rr = readNodeInternal(m_header.root, g_splitSource.data());
-                if (rr != kFsOk)
-                {
-                    return rr;
-                }
-                // Worst-case index record size; refuse before tearing the leaf.
-                const std::uint16_t maxNeed = recordBytes(m_header.maxKeyLength, 4);
-                if (freeSpace(g_splitSource.data()) < maxNeed + 2)
-                {
-                    return kFsErrNoSpace;
-                }
             }
 
             std::array<std::uint8_t, kCatalogKeyMaxLength> promoteKey{};
@@ -789,7 +1187,6 @@ namespace fs
                     return whEarly;
                 }
 
-                // First key of left leaf for index record 0.
                 std::array<std::uint8_t, kCatalogKeyMaxLength> leftKey{};
                 std::uint16_t leftKeyLen = 0;
                 const std::int32_t rl = readNode(nodeNum);
@@ -847,8 +1244,14 @@ namespace fs
                 return writeHeader(m_header);
             }
 
-            return insertIntoIndex(m_header.root, promoteKey.data(), promoteKeyLen, newRight, cmp,
-                                   ctx);
+            std::uint32_t parent = 0;
+            std::uint16_t unused = 0;
+            const std::int32_t fp = findParent(nodeNum, parent, unused);
+            if (fp != kFsOk)
+            {
+                return fp;
+            }
+            return insertIntoIndex(parent, promoteKey.data(), promoteKeyLen, newRight, cmp, ctx);
         }
 
         std::int32_t BTree::insert(const std::uint8_t *key, std::uint16_t keyLen,
@@ -924,6 +1327,150 @@ namespace fs
             return insertIntoLeaf(leafNum, key, keyLen, data, dataLen, cmp, ctx);
         }
 
+        std::int32_t BTree::removeChildFromIndex(std::uint32_t parent, std::uint16_t childRecIndex)
+        {
+            const std::int32_t rc = readNode(parent);
+            if (rc != kFsOk)
+            {
+                return rc;
+            }
+            NodeDesc d{};
+            parseDesc(m_nodeBuf, d);
+            if (d.kind != kNodeIndex || childRecIndex >= d.numRecords)
+            {
+                return kFsErrCorrupt;
+            }
+            const std::int32_t dr = deleteRecord(m_nodeBuf, childRecIndex);
+            if (dr != kFsOk)
+            {
+                return dr;
+            }
+            return writeNode(parent);
+        }
+
+        std::int32_t BTree::unlinkAndFreeLeaf(std::uint32_t leafNum)
+        {
+            const std::int32_t rc = readNode(leafNum);
+            if (rc != kFsOk)
+            {
+                return rc;
+            }
+            NodeDesc leaf{};
+            parseDesc(m_nodeBuf, leaf);
+            if (leaf.kind != kNodeLeaf || leaf.numRecords != 0)
+            {
+                return kFsErrInvalid;
+            }
+
+            const std::uint32_t prev = leaf.bLink;
+            const std::uint32_t next = leaf.fLink;
+
+            if (prev != 0)
+            {
+                const std::int32_t rp = readNode(prev);
+                if (rp != kFsOk)
+                {
+                    return rp;
+                }
+                NodeDesc pd{};
+                parseDesc(m_nodeBuf, pd);
+                pd.fLink = next;
+                writeDesc(m_nodeBuf, pd);
+                const std::int32_t wp = writeNode(prev);
+                if (wp != kFsOk)
+                {
+                    return wp;
+                }
+            }
+            if (next != 0)
+            {
+                const std::int32_t rn = readNode(next);
+                if (rn != kFsOk)
+                {
+                    return rn;
+                }
+                NodeDesc nd{};
+                parseDesc(m_nodeBuf, nd);
+                nd.bLink = prev;
+                writeDesc(m_nodeBuf, nd);
+                const std::int32_t wn = writeNode(next);
+                if (wn != kFsOk)
+                {
+                    return wn;
+                }
+            }
+
+            if (m_header.firstLeaf == leafNum)
+            {
+                m_header.firstLeaf = next;
+            }
+            if (m_header.lastLeaf == leafNum)
+            {
+                m_header.lastLeaf = prev;
+            }
+
+            std::uint32_t parent = 0;
+            std::uint16_t childIdx = 0;
+            const std::int32_t fp = findParent(leafNum, parent, childIdx);
+            if (fp != kFsOk)
+            {
+                return fp;
+            }
+
+            const std::int32_t ri = removeChildFromIndex(parent, childIdx);
+            if (ri != kFsOk)
+            {
+                return ri;
+            }
+
+            // If the root index now has a single leaf child, collapse to depth 1.
+            if (parent == m_header.root)
+            {
+                const std::int32_t rr = readNode(parent);
+                if (rr != kFsOk)
+                {
+                    return rr;
+                }
+                NodeDesc rootDesc{};
+                parseDesc(m_nodeBuf, rootDesc);
+                if (rootDesc.numRecords == 1)
+                {
+                    std::uint16_t dataLen = 0;
+                    const std::uint8_t *data = recordData(0, dataLen);
+                    if (data == nullptr || dataLen < 4)
+                    {
+                        return kFsErrCorrupt;
+                    }
+                    const std::uint32_t sole = loadBe32(data);
+                    const std::int32_t rl = readNode(sole);
+                    if (rl != kFsOk)
+                    {
+                        return rl;
+                    }
+                    NodeDesc soleDesc{};
+                    parseDesc(m_nodeBuf, soleDesc);
+                    if (soleDesc.kind == kNodeLeaf)
+                    {
+                        const std::int32_t fr = freeNode(parent);
+                        if (fr != kFsOk)
+                        {
+                            return fr;
+                        }
+                        m_header.root = sole;
+                        m_header.depth = 1;
+                        m_header.firstLeaf = sole;
+                        m_header.lastLeaf = sole;
+                    }
+                }
+                else if (rootDesc.numRecords == 0)
+                {
+                    return kFsErrCorrupt;
+                }
+            }
+
+            return freeNode(leafNum);
+        }
+
         std::int32_t BTree::remove(const std::uint8_t *key, std::uint16_t keyLen, KeyCompare cmp,
                                    void *ctx)
         {
@@ -960,10 +1507,23 @@ namespace fs
                 --m_header.leafRecords;
             }
 
+            parseDesc(m_nodeBuf, d);
             const std::int32_t wn = writeNode(nodeNum);
             if (wn != kFsOk)
             {
                 return wn;
+            }
+
+            // Reclaim empty leaves when the tree has an index (depth >= 2) and this
+            // is not the sole remaining leaf.
+            if (d.numRecords == 0 && m_header.depth >= 2 &&
+                !(m_header.firstLeaf == nodeNum && m_header.lastLeaf == nodeNum))
+            {
+                const std::int32_t ul = unlinkAndFreeLeaf(nodeNum);
+                if (ul != kFsOk)
+                {
+                    return ul;
+                }
             }
 
             return writeHeader(m_header);
@@ -1036,6 +1596,52 @@ namespace fs
             }
 
             return writeNode(nodeNum);
+        }
+
+        std::int32_t BTree::nextRecord(std::uint32_t &nodeNum, std::uint16_t &recordIndex)
+        {
+            if (m_nodeBuf == nullptr || nodeNum == 0)
+            {
+                return kFsErrInvalid;
+            }
+
+            const std::int32_t rc = readNode(nodeNum);
+            if (rc != kFsOk)
+            {
+                return rc;
+            }
+
+            NodeDesc d{};
+            parseDesc(m_nodeBuf, d);
+            if (d.kind != kNodeLeaf)
+            {
+                return kFsErrCorrupt;
+            }
+
+            if (static_cast<std::uint32_t>(recordIndex) + 1u < d.numRecords)
+            {
+                ++recordIndex;
+                return kFsOk;
+            }
+
+            if (d.fLink == 0)
+            {
+                return kFsErrNotFound;
+            }
+
+            nodeNum = d.fLink;
+            recordIndex = 0;
+            const std::int32_t rn = readNode(nodeNum);
+            if (rn != kFsOk)
+            {
+                return rn;
+            }
+            parseDesc(m_nodeBuf, d);
+            if (d.kind != kNodeLeaf || d.numRecords == 0)
+            {
+                return kFsErrCorrupt;
+            }
+            return kFsOk;
         }
 
     }  // namespace hfsplus

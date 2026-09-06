@@ -1,6 +1,9 @@
 #include "fs/hfsplus/HfsPlusVolume.h"
 #include "MockBlockDevice.h"
 #include "fs/hfsplus/Endian.h"
+#include "fs/hfsplus/MacTime.h"
+
+#include "MockRegisters.h"
 
 #include <gtest/gtest.h>
 
@@ -15,7 +18,8 @@ namespace
     protected:
         void SetUp() override
         {
-            test::initMockDisk(2048);
+            test::resetMockState();
+            test::initMockDisk(4096);
             ASSERT_EQ(m_vol.bind(&test::g_mockBlockDev), fs::kFsOk);
         }
 
@@ -41,6 +45,43 @@ namespace
                         test::g_mockDisk.storage.data() + fs::hfsplus::kVolumeHeaderOffset,
                         raw.size());
             ASSERT_TRUE(fs::hfsplus::decodeVolumeHeader(raw.data(), out));
+        }
+
+        static void writeRawVolumeHeader(const fs::hfsplus::VolumeHeader &vh)
+        {
+            std::array<std::uint8_t, fs::hfsplus::kVolumeHeaderSize> raw{};
+            fs::hfsplus::encodeVolumeHeader(raw.data(), vh);
+            std::memcpy(test::g_mockDisk.storage.data() + fs::hfsplus::kVolumeHeaderOffset,
+                        raw.data(), raw.size());
+
+            const std::uint64_t volBytes =
+                static_cast<std::uint64_t>(vh.totalBlocks) * vh.blockSize;
+            const std::uint64_t altOff = volBytes - fs::hfsplus::kAlternateVolumeHeaderOffset;
+            std::memcpy(test::g_mockDisk.storage.data() + static_cast<std::size_t>(altOff),
+                        raw.data(), raw.size());
+        }
+
+        // Wipe ms-os JNL2 magic so mount disables the redo journal (Mac-shaped).
+        void stripMsosJournalMagic()
+        {
+            fs::hfsplus::VolumeHeader vh{};
+            readRawVolumeHeader(vh);
+            const std::uint32_t infoAbn = vh.startupFile.extents[0].startBlock;
+            ASSERT_NE(infoAbn, 0u);
+            const std::uint32_t blockSize = vh.blockSize;
+            ASSERT_NE(blockSize, 0u);
+            std::memset(test::g_mockDisk.storage.data() +
+                            static_cast<std::size_t>(infoAbn) * blockSize,
+                        0, blockSize);
+        }
+
+        // Clear startup fork extents entirely (no ms-os journal area).
+        void clearStartupFork()
+        {
+            fs::hfsplus::VolumeHeader vh{};
+            readRawVolumeHeader(vh);
+            vh.startupFile = {};
+            writeRawVolumeHeader(vh);
         }
 
         fs::hfsplus::HfsPlusVolume m_vol;
@@ -515,13 +556,122 @@ TEST_F(HfsPlusVolumeTest, LargeFileChunkedWritePastEightExtents)
     ASSERT_EQ(m_vol.close(r), fs::kFsOk);
 }
 
+TEST_F(HfsPlusVolumeTest, RemoveFileWhileUnrelatedFileIsOpenWorks)
+{
+    formatAndMount();
+    const std::int32_t keep = m_vol.open("/keep.txt", fs::kFsCreate | fs::kFsWrite | fs::kFsRead);
+    ASSERT_GE(keep, 0);
+    const std::int32_t doomed =
+        m_vol.open("/doomed.txt", fs::kFsCreate | fs::kFsWrite | fs::kFsRead);
+    ASSERT_GE(doomed, 0);
+    ASSERT_EQ(m_vol.close(doomed), fs::kFsOk);
+
+    EXPECT_EQ(m_vol.remove("/doomed.txt"), fs::kFsOk);
+    fs::FileStat st{};
+    EXPECT_EQ(m_vol.stat("/doomed.txt", st), fs::kFsErrNotFound);
+    EXPECT_EQ(m_vol.close(keep), fs::kFsOk);
+}
+
+TEST_F(HfsPlusVolumeTest, RemoveOpenFileReturnsBusy)
+{
+    formatAndMount();
+    const std::int32_t h = m_vol.open("/busy.txt", fs::kFsCreate | fs::kFsWrite | fs::kFsRead);
+    ASSERT_GE(h, 0);
+    EXPECT_EQ(m_vol.remove("/busy.txt"), fs::kFsErrBusy);
+    ASSERT_EQ(m_vol.close(h), fs::kFsOk);
+    EXPECT_EQ(m_vol.remove("/busy.txt"), fs::kFsOk);
+}
+
+TEST_F(HfsPlusVolumeTest, RemoveFileWithResourceForkFreesAllBlocks)
+{
+    formatAndMount();
+    const std::int32_t h =
+        m_vol.open("/with-rsrc.bin", fs::kFsCreate | fs::kFsWrite | fs::kFsRead);
+    ASSERT_GE(h, 0);
+    std::array<std::uint8_t, 64> payload{};
+    payload.fill(0x42);
+    ASSERT_EQ(m_vol.write(h, payload.data(), static_cast<std::uint32_t>(payload.size())),
+              static_cast<std::int32_t>(payload.size()));
+    ASSERT_EQ(m_vol.close(h), fs::kFsOk);
+
+    std::uint32_t freeBefore = 0;
+    ASSERT_EQ(m_vol.freeSpace(freeBefore), fs::kFsOk);
+
+    // Attach a one-block resource fork using a freshly allocated user ABN.
+    std::uint32_t rsrcStart = 0;
+    ASSERT_EQ(m_vol.allocation().findFree(1, m_vol.volumeHeader().nextAllocation, rsrcStart),
+              fs::kFsOk);
+    ASSERT_GE(rsrcStart, m_vol.firstUserAbn());
+    ASSERT_EQ(m_vol.allocation().setRange(rsrcStart, 1), fs::kFsOk);
+    m_vol.volumeHeader().freeBlocks -= 1;
+    m_vol.volumeHeader().nextAllocation = rsrcStart + 1;
+
+    fs::hfsplus::CatalogLookupResult lr{};
+    ASSERT_EQ(m_vol.catalog().lookup(fs::hfsplus::kCnRootFolder, "with-rsrc.bin", lr), fs::kFsOk);
+    fs::hfsplus::CatalogFileRecord fr{};
+    ASSERT_EQ(fs::hfsplus::Catalog::decodeFileRecord(lr.recordBuf, lr.recordLen, fr), fs::kFsOk);
+    fs::hfsplus::ForkData rsrc{};
+    rsrc.logicalSize = m_vol.blockIo().blockSize();
+    rsrc.totalBlocks = 1;
+    rsrc.extents[0].startBlock = rsrcStart;
+    rsrc.extents[0].blockCount = 1;
+    ASSERT_EQ(m_vol.catalog().updateFileForks(fs::hfsplus::kCnRootFolder, "with-rsrc.bin",
+                                              fr.dataFork, &rsrc),
+              fs::kFsOk);
+    ASSERT_EQ(m_vol.allocation().flush(), fs::kFsOk);
+
+    std::uint32_t freeMid = 0;
+    ASSERT_EQ(m_vol.freeSpace(freeMid), fs::kFsOk);
+    EXPECT_LT(freeMid, freeBefore);
+
+    ASSERT_EQ(m_vol.remove("/with-rsrc.bin"), fs::kFsOk);
+    std::uint32_t freeAfter = 0;
+    ASSERT_EQ(m_vol.freeSpace(freeAfter), fs::kFsOk);
+    EXPECT_GE(freeAfter, freeBefore);
+}
+
+TEST_F(HfsPlusVolumeTest, RenameOpenFileFlushesToNewNameOnClose)
+{
+    formatAndMount();
+    const std::int32_t h = m_vol.open("/oldname.txt", fs::kFsCreate | fs::kFsWrite | fs::kFsRead);
+    ASSERT_GE(h, 0);
+    ASSERT_EQ(m_vol.rename("/oldname.txt", "/newname.txt"), fs::kFsOk);
+
+    const char payload[] = "after-rename";
+    ASSERT_EQ(m_vol.write(h, reinterpret_cast<const std::uint8_t *>(payload),
+                          static_cast<std::uint32_t>(sizeof(payload) - 1)),
+              static_cast<std::int32_t>(sizeof(payload) - 1));
+    ASSERT_EQ(m_vol.close(h), fs::kFsOk);
+
+    fs::FileStat gone{};
+    EXPECT_EQ(m_vol.stat("/oldname.txt", gone), fs::kFsErrNotFound);
+
+    const std::int32_t r = m_vol.open("/newname.txt", fs::kFsRead);
+    ASSERT_GE(r, 0);
+    char buf[32] = {};
+    EXPECT_EQ(m_vol.read(r, reinterpret_cast<std::uint8_t *>(buf), sizeof(buf)),
+              static_cast<std::int32_t>(sizeof(payload) - 1));
+    EXPECT_STREQ(buf, payload);
+    ASSERT_EQ(m_vol.close(r), fs::kFsOk);
+}
+
+TEST_F(HfsPlusVolumeTest, RenameDirectoryIntoOwnSubdirectoryFails)
+{
+    formatAndMount();
+    ASSERT_EQ(m_vol.mkdir("/parent"), fs::kFsOk);
+    ASSERT_EQ(m_vol.mkdir("/parent/child"), fs::kFsOk);
+    EXPECT_EQ(m_vol.rename("/parent", "/parent/child/nested"), fs::kFsErrInvalid);
+    fs::FileStat st{};
+    EXPECT_EQ(m_vol.stat("/parent", st), fs::kFsOk);
+    EXPECT_EQ(m_vol.stat("/parent/child", st), fs::kFsOk);
+}
+
 TEST_F(HfsPlusVolumeTest, OpenRequiresAccessFlagsAndEnforcesThem)
 {
     formatAndMount();
     EXPECT_EQ(m_vol.open("/x.txt", fs::kFsCreate), fs::kFsErrInvalid);
 
-    const std::int32_t w =
-        m_vol.open("/x.txt", fs::kFsCreate | fs::kFsWrite);
+    const std::int32_t w = m_vol.open("/x.txt", fs::kFsCreate | fs::kFsWrite);
     ASSERT_GE(w, 0);
     const char payload[] = "rw";
     ASSERT_EQ(m_vol.write(w, reinterpret_cast<const std::uint8_t *>(payload), 2), 2);
@@ -539,3 +689,187 @@ TEST_F(HfsPlusVolumeTest, OpenRequiresAccessFlagsAndEnforcesThem)
     EXPECT_EQ(m_vol.read(wo, scratch, 2), fs::kFsErrInvalid);
     ASSERT_EQ(m_vol.close(wo), fs::kFsOk);
 }
+
+TEST_F(HfsPlusVolumeTest, FormatStampsVolumeHeaderFromRtc)
+{
+    test::g_rtcReady = true;
+    test::g_rtcYear = 26;
+    test::g_rtcMonth = 9;
+    test::g_rtcDay = 6;
+    test::g_rtcHours = 6;
+    test::g_rtcMinutes = 18;
+    test::g_rtcSeconds = 0;
+    const std::uint32_t expected = fs::hfsplus::MacTime::fromCalendar(2026, 9, 6, 6, 18, 0);
+
+    formatAndMount();
+
+    fs::hfsplus::VolumeHeader vh{};
+    readRawVolumeHeader(vh);
+    EXPECT_EQ(vh.createDate, expected);
+    EXPECT_EQ(vh.modifyDate, expected);
+}
+
+TEST_F(HfsPlusVolumeTest, WriteBumpsFileContentModDate)
+{
+    formatAndMount();
+
+    test::g_rtcYear = 26;
+    test::g_rtcMonth = 9;
+    test::g_rtcDay = 6;
+    test::g_rtcHours = 10;
+    test::g_rtcMinutes = 0;
+    test::g_rtcSeconds = 0;
+    const std::uint32_t tCreate = fs::hfsplus::MacTime::fromCalendar(2026, 9, 6, 10, 0, 0);
+
+    const std::int32_t h = m_vol.open("/stamp.txt", fs::kFsWrite | fs::kFsCreate);
+    ASSERT_GE(h, 0);
+    ASSERT_EQ(m_vol.close(h), fs::kFsOk);
+
+    fs::hfsplus::CatalogLookupResult lr{};
+    ASSERT_EQ(m_vol.catalog().lookup(fs::hfsplus::kCnRootFolder, "stamp.txt", lr), fs::kFsOk);
+    fs::hfsplus::CatalogFileRecord fr{};
+    ASSERT_EQ(fs::hfsplus::Catalog::decodeFileRecord(lr.recordBuf, lr.recordLen, fr), fs::kFsOk);
+    EXPECT_EQ(fr.createDate, tCreate);
+    EXPECT_EQ(fr.contentModDate, tCreate);
+
+    test::g_rtcHours = 11;
+    const std::uint32_t tWrite = fs::hfsplus::MacTime::fromCalendar(2026, 9, 6, 11, 0, 0);
+    const std::int32_t w = m_vol.open("/stamp.txt", fs::kFsWrite);
+    ASSERT_GE(w, 0);
+    const char *payload = "hi";
+    ASSERT_EQ(m_vol.write(w, reinterpret_cast<const std::uint8_t *>(payload), 2), 2);
+    ASSERT_EQ(m_vol.close(w), fs::kFsOk);
+
+    ASSERT_EQ(m_vol.catalog().lookup(fs::hfsplus::kCnRootFolder, "stamp.txt", lr), fs::kFsOk);
+    ASSERT_EQ(fs::hfsplus::Catalog::decodeFileRecord(lr.recordBuf, lr.recordLen, fr), fs::kFsOk);
+    EXPECT_EQ(fr.createDate, tCreate);
+    EXPECT_EQ(fr.contentModDate, tWrite);
+}
+
+TEST_F(HfsPlusVolumeTest, FormatUsesFallbackWhenRtcNotReady)
+{
+    test::g_rtcReady = false;
+    formatAndMount();
+
+    fs::hfsplus::VolumeHeader vh{};
+    readRawVolumeHeader(vh);
+    EXPECT_EQ(vh.createDate, fs::hfsplus::MacTime::kFallback);
+}
+
+TEST_F(HfsPlusVolumeTest, CreateStampsMacUnicodeTextEncoding)
+{
+    formatAndMount();
+    ASSERT_EQ(m_vol.mkdir("/enc"), fs::kFsOk);
+
+    const std::int32_t h = m_vol.open("/enc/a.txt", fs::kFsCreate | fs::kFsWrite);
+    ASSERT_GE(h, 0);
+    ASSERT_EQ(m_vol.close(h), fs::kFsOk);
+
+    fs::hfsplus::CatalogLookupResult lr{};
+    ASSERT_EQ(m_vol.catalog().lookup(fs::hfsplus::kCnRootFolder, "enc", lr), fs::kFsOk);
+    fs::hfsplus::CatalogFolderRecord folder{};
+    ASSERT_EQ(fs::hfsplus::Catalog::decodeFolderRecord(lr.recordBuf, lr.recordLen, folder),
+              fs::kFsOk);
+    EXPECT_EQ(folder.textEncoding, fs::hfsplus::kTextEncodingMacUnicode);
+
+    ASSERT_EQ(m_vol.catalog().lookup(folder.folderId, "a.txt", lr), fs::kFsOk);
+    fs::hfsplus::CatalogFileRecord file{};
+    ASSERT_EQ(fs::hfsplus::Catalog::decodeFileRecord(lr.recordBuf, lr.recordLen, file),
+              fs::kFsOk);
+    EXPECT_EQ(file.textEncoding, fs::hfsplus::kTextEncodingMacUnicode);
+}
+
+TEST_F(HfsPlusVolumeTest, ForeignVolumeWithoutJournalMagicSupportsCrud)
+{
+    ASSERT_EQ(m_vol.format(), fs::kFsOk);
+    stripMsosJournalMagic();
+
+    ASSERT_EQ(m_vol.mount(), fs::kFsOk);
+    EXPECT_FALSE(m_vol.journal().enabled());
+    EXPECT_FALSE(m_vol.isReadOnly());
+
+    fs::hfsplus::VolumeHeader before{};
+    readRawVolumeHeader(before);
+    const std::uint32_t freeBefore = before.freeBlocks;
+    const std::uint32_t filesBefore = before.fileCount;
+    const std::uint32_t foldersBefore = before.folderCount;
+    const std::uint32_t nextIdBefore = before.nextCatalogId;
+
+    ASSERT_EQ(m_vol.mkdir("/foreign"), fs::kFsOk);
+    const std::int32_t h =
+        m_vol.open("/foreign/note.txt", fs::kFsCreate | fs::kFsWrite | fs::kFsRead);
+    ASSERT_GE(h, 0);
+    const char payload[] = "mac-shaped";
+    ASSERT_EQ(m_vol.write(h, reinterpret_cast<const std::uint8_t *>(payload),
+                          static_cast<std::uint32_t>(sizeof(payload) - 1)),
+              static_cast<std::int32_t>(sizeof(payload) - 1));
+    ASSERT_EQ(m_vol.close(h), fs::kFsOk);
+    ASSERT_EQ(m_vol.rename("/foreign/note.txt", "/foreign/moved.txt"), fs::kFsOk);
+
+    const std::int32_t dh = m_vol.opendir("/foreign");
+    ASSERT_GE(dh, 0);
+    fs::DirEnt ent{};
+    bool sawMoved = false;
+    for (;;)
+    {
+        const std::int32_t rc = m_vol.readdir(dh, ent);
+        if (rc == fs::kFsErrNotFound)
+        {
+            break;
+        }
+        ASSERT_EQ(rc, fs::kFsOk);
+        if (std::strcmp(ent.name, "moved.txt") == 0)
+        {
+            sawMoved = true;
+        }
+    }
+    EXPECT_TRUE(sawMoved);
+    ASSERT_EQ(m_vol.closedir(dh), fs::kFsOk);
+
+    ASSERT_EQ(m_vol.unmount(), fs::kFsOk);
+
+    fs::hfsplus::VolumeHeader afterUnmount{};
+    readRawVolumeHeader(afterUnmount);
+    EXPECT_NE(afterUnmount.attributes & fs::hfsplus::kAttrUnmounted, 0u);
+    EXPECT_EQ(afterUnmount.fileCount, filesBefore + 1);
+    EXPECT_EQ(afterUnmount.folderCount, foldersBefore + 1);
+    EXPECT_GT(afterUnmount.nextCatalogId, nextIdBefore);
+    EXPECT_LT(afterUnmount.freeBlocks, freeBefore);
+
+    ASSERT_EQ(m_vol.mount(), fs::kFsOk);
+    EXPECT_FALSE(m_vol.journal().enabled());
+
+    const std::int32_t rh = m_vol.open("/foreign/moved.txt", fs::kFsRead);
+    ASSERT_GE(rh, 0);
+    char buf[16] = {};
+    EXPECT_EQ(m_vol.read(rh, reinterpret_cast<std::uint8_t *>(buf), sizeof(buf)),
+              static_cast<std::int32_t>(sizeof(payload) - 1));
+    EXPECT_STREQ(buf, payload);
+    ASSERT_EQ(m_vol.close(rh), fs::kFsOk);
+
+    ASSERT_EQ(m_vol.remove("/foreign/moved.txt"), fs::kFsOk);
+    ASSERT_EQ(m_vol.remove("/foreign"), fs::kFsOk);
+    ASSERT_EQ(m_vol.unmount(), fs::kFsOk);
+}
+
+TEST_F(HfsPlusVolumeTest, ForeignVolumeWithEmptyStartupForkSupportsWrite)
+{
+    ASSERT_EQ(m_vol.format(), fs::kFsOk);
+    clearStartupFork();
+
+    ASSERT_EQ(m_vol.mount(), fs::kFsOk);
+    EXPECT_FALSE(m_vol.journal().enabled());
+
+    const std::int32_t h = m_vol.open("/nostart.txt", fs::kFsCreate | fs::kFsWrite);
+    ASSERT_GE(h, 0);
+    const char payload[] = "ok";
+    ASSERT_EQ(m_vol.write(h, reinterpret_cast<const std::uint8_t *>(payload), 2), 2);
+    ASSERT_EQ(m_vol.close(h), fs::kFsOk);
+    ASSERT_EQ(m_vol.unmount(), fs::kFsOk);
+
+    ASSERT_EQ(m_vol.mount(), fs::kFsOk);
+    fs::FileStat st{};
+    EXPECT_EQ(m_vol.stat("/nostart.txt", st), fs::kFsOk);
+    EXPECT_EQ(st.size, 2u);
+}
+

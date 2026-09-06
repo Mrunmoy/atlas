@@ -1,6 +1,7 @@
 #include "fs/hfsplus/Extents.h"
 #include "MockBlockDevice.h"
 #include "fs/hfsplus/BlockIo.h"
+#include "fs/hfsplus/HfsPlusVolume.h"
 #include "fs/hfsplus/OnDisk.h"
 
 #include <gtest/gtest.h>
@@ -138,4 +139,61 @@ TEST(HfsPlusExtents, AppendExtentRejectsWhenAllSlotsUsed)
     fork.totalBlocks = 8;
 
     EXPECT_EQ(fs::hfsplus::ExtentMap::appendExtent(fork, 200, 1), fs::kFsErrNoSpace);
+}
+
+TEST_F(ExtentsTest, OverflowAppendResolveReadWriteAndRemove)
+{
+    // Use a real formatted volume so the extents B-tree exists.
+    fs::hfsplus::HfsPlusVolume vol;
+    ASSERT_EQ(vol.bind(&test::g_mockBlockDev), fs::kFsOk);
+    ASSERT_EQ(vol.format(), fs::kFsOk);
+    ASSERT_EQ(vol.mount(), fs::kFsOk);
+
+    fs::hfsplus::ForkData fork{};
+    for (std::uint32_t i = 0; i < 8; ++i)
+    {
+        fork.extents[i].startBlock = 100 + i * 3;
+        fork.extents[i].blockCount = 1;
+    }
+    fork.totalBlocks = 8;
+    fork.clumpSize = fs::hfsplus::kDefaultBlockSize;
+
+    constexpr std::uint32_t kFileId = 42;
+    auto &emap = vol.extentMap();
+
+    // Ninth non-contiguous extent goes to the overflow tree.
+    ASSERT_EQ(emap.appendExtentForFile(fork, kFileId, fs::hfsplus::kForkTypeData, 80, 2),
+              fs::kFsOk);
+    EXPECT_EQ(fork.totalBlocks, 10u);
+    // Inline slots unchanged.
+    EXPECT_EQ(fork.extents[7].startBlock, 100u + 7u * 3u);
+
+    std::uint32_t abn = 0;
+    ASSERT_EQ(emap.resolveFork(fork, kFileId, fs::hfsplus::kForkTypeData, 8, abn), fs::kFsOk);
+    EXPECT_EQ(abn, 80u);
+    ASSERT_EQ(emap.resolveFork(fork, kFileId, fs::hfsplus::kForkTypeData, 9, abn), fs::kFsOk);
+    EXPECT_EQ(abn, 81u);
+
+    std::array<std::uint8_t, fs::hfsplus::kDefaultBlockSize> pat{};
+    pat.fill(0x5A);
+    ASSERT_EQ(m_io.writeBlock(80, pat.data(), static_cast<std::uint32_t>(pat.size())), fs::kFsOk);
+    pat.fill(0xA5);
+    ASSERT_EQ(m_io.writeBlock(81, pat.data(), static_cast<std::uint32_t>(pat.size())), fs::kFsOk);
+
+    const std::uint64_t off =
+        static_cast<std::uint64_t>(8) * fs::hfsplus::kDefaultBlockSize;
+    std::array<std::uint8_t, 16> out{};
+    ASSERT_EQ(emap.readForkData(m_io, fork, kFileId, fs::hfsplus::kForkTypeData, off, out.data(),
+                                static_cast<std::uint32_t>(out.size())),
+              fs::kFsOk);
+    for (std::uint8_t b : out)
+    {
+        EXPECT_EQ(b, 0x5A);
+    }
+
+    ASSERT_EQ(emap.removeOverflowForFile(kFileId, fs::hfsplus::kForkTypeData), fs::kFsOk);
+    EXPECT_EQ(emap.resolveFork(fork, kFileId, fs::hfsplus::kForkTypeData, 8, abn),
+              fs::kFsErrInvalid);
+
+    ASSERT_EQ(vol.unmount(), fs::kFsOk);
 }

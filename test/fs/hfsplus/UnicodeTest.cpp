@@ -77,7 +77,56 @@ TEST(HfsPlusUnicode, CaseFoldAscii)
               static_cast<std::uint16_t>('A'));
     EXPECT_EQ(UnicodeConverter::caseFold(static_cast<std::uint16_t>('Z')),
               static_cast<std::uint16_t>('Z'));
-    EXPECT_EQ(UnicodeConverter::caseFold(0x00E9), 0x00E9);
+    EXPECT_EQ(UnicodeConverter::caseFold(0x00E9), 0x00C9);
+}
+
+TEST(HfsPlusUnicode, NfdDecomposesLatin1)
+{
+    const std::array<std::uint16_t, 1> nfc = {0x00E9};  // e-acute
+    std::array<std::uint16_t, 4> nfd{};
+    const std::uint16_t n =
+        UnicodeConverter::toHfsPlusNfd(nfc.data(), 1, nfd.data(), static_cast<std::uint16_t>(nfd.size()));
+    ASSERT_EQ(n, 2u);
+    EXPECT_EQ(nfd[0], 0x0065);
+    EXPECT_EQ(nfd[1], 0x0301);
+}
+
+TEST(HfsPlusUnicode, Utf8ToHfsPlusNfd)
+{
+    const char utf8[] = "\xC3\xA9";  // NFC e-acute
+    std::array<std::uint16_t, 8> out{};
+    const std::uint16_t n = UnicodeConverter::utf8ToHfsPlusUtf16(
+        utf8, out.data(), static_cast<std::uint16_t>(out.size()));
+    ASSERT_EQ(n, 2u);
+    EXPECT_EQ(out[0], 0x0065);
+    EXPECT_EQ(out[1], 0x0301);
+}
+
+TEST(HfsPlusUnicode, FastUnicodeCompareNfdCaseInsensitive)
+{
+    // NFC "É" vs NFD "e" + acute — after NFD + fold they compare equal.
+    std::array<std::uint16_t, 4> a{};
+    std::array<std::uint16_t, 4> b{};
+    const std::uint16_t na = UnicodeConverter::utf8ToHfsPlusUtf16(
+        "\xC3\x89", a.data(), static_cast<std::uint16_t>(a.size()));  // É
+    const std::uint16_t nb = UnicodeConverter::utf8ToHfsPlusUtf16(
+        "\xC3\xA9", b.data(), static_cast<std::uint16_t>(b.size()));  // é
+    ASSERT_EQ(na, 2u);
+    ASSERT_EQ(nb, 2u);
+    EXPECT_EQ(UnicodeConverter::compareUtf16Be(a.data(), na, b.data(), nb, false), 0);
+    EXPECT_NE(UnicodeConverter::compareUtf16Be(a.data(), na, b.data(), nb, true), 0);
+}
+
+TEST(HfsPlusUnicode, HangulSyllableDecomposes)
+{
+    // U+AC00 (가) -> U+1100 U+1161
+    const std::array<std::uint16_t, 1> s = {0xAC00};
+    std::array<std::uint16_t, 4> out{};
+    const std::uint16_t n =
+        UnicodeConverter::toHfsPlusNfd(s.data(), 1, out.data(), static_cast<std::uint16_t>(out.size()));
+    ASSERT_EQ(n, 2u);
+    EXPECT_EQ(out[0], 0x1100);
+    EXPECT_EQ(out[1], 0x1161);
 }
 
 TEST(HfsPlusUnicode, U10000SurrogatePair)

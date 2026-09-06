@@ -76,6 +76,10 @@ namespace fs
                                            const std::uint8_t *data, std::uint16_t dataLen,
                                            KeyCompare cmp, void *ctx);
 
+            // Advance (nodeNum, recordIndex) to the next record in the leaf chain.
+            // Returns kFsErrNotFound past the last leaf record.
+            std::int32_t nextRecord(std::uint32_t &nodeNum, std::uint16_t &recordIndex);
+
             std::uint32_t allocateNode();
 
             // Bytes a record occupies on disk: [keyLen u16][key][pad to even][data][pad].
@@ -123,6 +127,18 @@ namespace fs
                                          std::uint16_t keyLen, std::uint32_t childNode,
                                          KeyCompare cmp, void *ctx);
 
+            std::int32_t splitIndex(std::uint32_t indexNum, const std::uint8_t *key,
+                                    std::uint16_t keyLen, std::uint32_t childNode, KeyCompare cmp,
+                                    void *ctx, std::uint8_t *promoteKey,
+                                    std::uint16_t &promoteKeyLen, std::uint32_t &newRightNode);
+
+            std::int32_t findParent(std::uint32_t child, std::uint32_t &parentOut,
+                                    std::uint16_t &childRecIndex);
+
+            std::int32_t freeNode(std::uint32_t nodeNum);
+            std::int32_t unlinkAndFreeLeaf(std::uint32_t leafNum);
+            std::int32_t removeChildFromIndex(std::uint32_t parent, std::uint16_t childRecIndex);
+
             std::int32_t insertRecord(std::uint8_t *buf, std::uint16_t index,
                                       const std::uint8_t *key, std::uint16_t keyLen,
                                       const std::uint8_t *data, std::uint16_t dataLen);
@@ -136,6 +152,12 @@ namespace fs
             std::uint8_t *m_nodeBuf = nullptr;
             Journal *m_journal = nullptr;
             BtHeader m_header{};
+
+            // Filled by search(): path from root to the landed leaf (inclusive).
+            static constexpr std::uint8_t kMaxSearchDepth = 16;
+            std::uint32_t m_pathNode[kMaxSearchDepth]{};
+            std::uint16_t m_pathChildIdx[kMaxSearchDepth]{};
+            std::uint8_t m_pathLen = 0;
         };
 
     }  // namespace hfsplus

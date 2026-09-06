@@ -1,6 +1,7 @@
 #include "fs/hfsplus/HfsPlusVolume.h"
 
 #include "fs/hfsplus/Endian.h"
+#include "fs/hfsplus/MacTime.h"
 
 #include <algorithm>
 #include <cstring>
@@ -12,11 +13,6 @@ namespace fs
         namespace
         {
             static constexpr std::uint32_t kAbnAllocation = 1;
-
-            std::uint32_t hfsNow()
-            {
-                return 0xC0000000u;
-            }
 
             void setSingleExtent(ForkData &fork, std::uint32_t startAbn, std::uint32_t blockCount)
             {
@@ -79,6 +75,131 @@ namespace fs
             return end;
         }
 
+        std::int32_t HfsPlusVolume::freeInlineForkExtents(const ForkData &fork)
+        {
+            for (std::uint32_t i = 0; i < 8; ++i)
+            {
+                if (fork.extents[i].blockCount == 0)
+                {
+                    continue;
+                }
+                if (fork.extents[i].startBlock < firstUserAbn())
+                {
+                    return kFsErrCorrupt;
+                }
+                const std::int32_t cr =
+                    m_alloc.clearRange(fork.extents[i].startBlock, fork.extents[i].blockCount);
+                if (cr != kFsOk)
+                {
+                    return cr;
+                }
+                m_vh.freeBlocks += fork.extents[i].blockCount;
+            }
+            return kFsOk;
+        }
+
+        std::int32_t HfsPlusVolume::freeForkExtents(std::uint32_t cnid, std::uint8_t forkType,
+                                                    const ForkData &fork)
+        {
+            const std::int32_t fi = freeInlineForkExtents(fork);
+            if (fi != kFsOk)
+            {
+                return fi;
+            }
+
+            struct Ctx
+            {
+                HfsPlusVolume *vol;
+                std::int32_t rc;
+            } ctx{this, kFsOk};
+
+            const auto visit = [](std::uint32_t startAbn, std::uint32_t blockCount,
+                                  void *vctx) -> bool {
+                auto *c = static_cast<Ctx *>(vctx);
+                if (startAbn < c->vol->firstUserAbn())
+                {
+                    c->rc = kFsErrCorrupt;
+                    return false;
+                }
+                const std::int32_t cr = c->vol->m_alloc.clearRange(startAbn, blockCount);
+                if (cr != kFsOk)
+                {
+                    c->rc = cr;
+                    return false;
+                }
+                c->vol->m_vh.freeBlocks += blockCount;
+                return true;
+            };
+
+            const std::int32_t fo =
+                m_extentMap.forEachOverflowExtent(cnid, forkType, visit, &ctx);
+            if (ctx.rc != kFsOk)
+            {
+                return ctx.rc;
+            }
+            if (fo != kFsOk)
+            {
+                return fo;
+            }
+            return m_extentMap.removeOverflowForFile(cnid, forkType);
+        }
+
+        bool HfsPlusVolume::isFileOpen(std::uint32_t cnid, std::uint32_t parentCnid,
+                                       const char *name) const
+        {
+            for (const auto &s : m_openFiles)
+            {
+                if (!s.inUse)
+                {
+                    continue;
+                }
+                if (cnid != 0 && s.cnid == cnid)
+                {
+                    return true;
+                }
+                if (name != nullptr && s.parentCnid == parentCnid &&
+                    std::strcmp(s.name.data(), name) == 0)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        std::int32_t HfsPlusVolume::renameWouldCycle(std::uint32_t movingCnid,
+                                                     std::uint32_t newParent)
+        {
+            if (movingCnid == 0)
+            {
+                return kFsOk;
+            }
+            if (newParent == movingCnid)
+            {
+                return kFsErrInvalid;
+            }
+
+            std::uint32_t cur = newParent;
+            for (std::uint32_t steps = 0; steps < m_vh.nextCatalogId + 8u; ++steps)
+            {
+                if (cur == 0 || cur == kCnRootFolder)
+                {
+                    return kFsOk;
+                }
+                if (cur == movingCnid)
+                {
+                    return kFsErrInvalid;
+                }
+                CatalogThreadRecord tr{};
+                const std::int32_t lt = m_catalog.lookupThread(cur, tr);
+                if (lt != kFsOk)
+                {
+                    return lt;
+                }
+                cur = tr.parentId;
+            }
+            return kFsErrCorrupt;
+        }
+
         std::int32_t HfsPlusVolume::bind(BlockDevice *dev)
         {
             if (dev == nullptr || dev->read == nullptr || dev->write == nullptr ||
@@ -110,6 +231,7 @@ namespace fs
 
         std::int32_t HfsPlusVolume::writeVolumeHeader()
         {
+            m_vh.modifyDate = MacTime::now();
             encodeVolumeHeader(m_blockScratch.data(), m_vh);
             return m_io.writeBytes(kVolumeHeaderOffset, m_blockScratch.data(), kVolumeHeaderSize);
         }
@@ -219,6 +341,13 @@ namespace fs
                 return cr;
             }
 
+            BtHeader eh{};
+            const std::int32_t er = m_extentsTree.readHeader(eh);
+            if (er != kFsOk)
+            {
+                return er;
+            }
+
             const bool caseSensitive = (m_vh.signature == kSigHfsX);
             m_catalog.bind(&m_catalogTree, caseSensitive);
 
@@ -307,6 +436,11 @@ namespace fs
                 {
                     return kFsErrInvalid;
                 }
+            }
+
+            for (auto &d : m_openDirs)
+            {
+                d = {};
             }
 
             const std::int32_t cf = setCleanFlag(true);
@@ -404,6 +538,10 @@ namespace fs
             {
                 s = {};
             }
+            for (auto &d : m_openDirs)
+            {
+                d = {};
+            }
 
             m_vh = {};
             m_vh.signature = kSigHfsPlus;
@@ -414,7 +552,7 @@ namespace fs
             m_vh.attributes = kAttrUnmounted;
             m_vh.lastMountedVersion = kMountVersionHfsPlus;
             m_vh.journalInfoBlock = 0;
-            m_vh.createDate = hfsNow();
+            m_vh.createDate = MacTime::now();
             m_vh.modifyDate = m_vh.createDate;
             m_vh.blockSize = kDefaultBlockSize;
             m_vh.totalBlocks = totalBlocks;
@@ -568,10 +706,11 @@ namespace fs
             CatalogFolderRecord rootFolder{};
             rootFolder.folderId = kCnRootFolder;
             rootFolder.valence = 0;
-            rootFolder.createDate = hfsNow();
+            rootFolder.createDate = MacTime::now();
             rootFolder.contentModDate = rootFolder.createDate;
             rootFolder.attributeModDate = rootFolder.createDate;
             rootFolder.accessDate = rootFolder.createDate;
+            rootFolder.textEncoding = kTextEncodingMacUnicode;
 
             std::array<std::uint8_t, kCatalogRecordMax> rec{};
             std::uint16_t recLen = 0;
@@ -869,19 +1008,6 @@ namespace fs
                 return dr;
             }
 
-            // Overflow B-tree is not implemented; refuse forks that need it.
-            {
-                std::uint32_t inlineBlocks = 0;
-                for (std::uint32_t i = 0; i < 8; ++i)
-                {
-                    inlineBlocks += fr.dataFork.extents[i].blockCount;
-                }
-                if (fr.dataFork.totalBlocks > inlineBlocks)
-                {
-                    return kFsErrInvalid;
-                }
-            }
-
             auto &s = m_openFiles[static_cast<std::uint32_t>(slot)];
             s.inUse = true;
             s.cnid = cnid;
@@ -901,24 +1027,11 @@ namespace fs
             s.dirty = false;
             if ((flags & kFsTrunc) != 0)
             {
-                for (std::uint32_t i = 0; i < 8; ++i)
+                const std::int32_t ff = freeForkExtents(cnid, kForkTypeData, s.fork);
+                if (ff != kFsOk)
                 {
-                    if (s.fork.extents[i].blockCount != 0)
-                    {
-                        if (s.fork.extents[i].startBlock < firstUserAbn())
-                        {
-                            s.inUse = false;
-                            return kFsErrCorrupt;
-                        }
-                        const std::int32_t cr = m_alloc.clearRange(s.fork.extents[i].startBlock,
-                                                                   s.fork.extents[i].blockCount);
-                        if (cr != kFsOk)
-                        {
-                            s.inUse = false;
-                            return cr;
-                        }
-                        m_vh.freeBlocks += s.fork.extents[i].blockCount;
-                    }
+                    s.inUse = false;
+                    return ff;
                 }
                 s.fork = {};
                 s.dirty = true;
@@ -982,7 +1095,8 @@ namespace fs
             return kFsOk;
         }
 
-        std::int32_t HfsPlusVolume::growFork(ForkData &fork, std::uint64_t newLogicalSize)
+        std::int32_t HfsPlusVolume::growFork(ForkData &fork, std::uint32_t cnid,
+                                             std::uint64_t newLogicalSize)
         {
             const std::uint32_t blockSize = m_io.blockSize();
             const std::uint32_t needBlocks =
@@ -1025,7 +1139,8 @@ namespace fs
             }
             m_vh.nextAllocation = start + extra;
 
-            const std::int32_t ae = ExtentMap::appendExtent(fork, start, extra);
+            const std::int32_t ae =
+                m_extentMap.appendExtentForFile(fork, cnid, kForkTypeData, start, extra);
             if (ae != kFsOk)
             {
                 (void)m_alloc.clearRange(start, extra);
@@ -1061,7 +1176,9 @@ namespace fs
             const std::uint32_t toRead =
                 static_cast<std::uint32_t>(std::min(static_cast<std::uint64_t>(count), remain));
 
-            const std::int32_t rr = ExtentMap::readFork(m_io, s->fork, s->position, buf, toRead);
+            const std::int32_t rr =
+                m_extentMap.readForkData(m_io, s->fork, s->cnid, kForkTypeData, s->position, buf,
+                                         toRead);
             if (rr != kFsOk)
             {
                 return rr;
@@ -1089,13 +1206,15 @@ namespace fs
             }
 
             const std::uint64_t end = s->position + count;
-            const std::int32_t gr = growFork(s->fork, end);
+            const std::int32_t gr = growFork(s->fork, s->cnid, end);
             if (gr != kFsOk)
             {
                 return gr;
             }
 
-            const std::int32_t wr = ExtentMap::writeFork(m_io, s->fork, s->position, buf, count);
+            const std::int32_t wr =
+                m_extentMap.writeForkData(m_io, s->fork, s->cnid, kForkTypeData, s->position, buf,
+                                          count);
             if (wr != kFsOk)
             {
                 return wr;
@@ -1205,12 +1324,15 @@ namespace fs
                 return pn;
             }
 
-            for (const auto &s : m_openFiles)
+            CatalogLookupResult existing{};
+            const std::int32_t lk = m_catalog.lookup(parent, name, existing);
+            if (lk != kFsOk)
             {
-                if (s.inUse)
-                {
-                    return kFsErrInvalid;
-                }
+                return lk;
+            }
+            if (isFileOpen(existing.cnid, parent, name))
+            {
+                return kFsErrBusy;
             }
 
             const std::int32_t jb = m_journal.begin();
@@ -1236,24 +1358,18 @@ namespace fs
                     return dr;
                 }
 
-                for (std::uint32_t i = 0; i < 8; ++i)
+                const std::int32_t fd = freeForkExtents(fr.fileId, kForkTypeData, fr.dataFork);
+                if (fd != kFsOk)
                 {
-                    if (fr.dataFork.extents[i].blockCount != 0)
-                    {
-                        if (fr.dataFork.extents[i].startBlock < firstUserAbn())
-                        {
-                            (void)m_journal.abort();
-                            return kFsErrCorrupt;
-                        }
-                        const std::int32_t cr = m_alloc.clearRange(
-                            fr.dataFork.extents[i].startBlock, fr.dataFork.extents[i].blockCount);
-                        if (cr != kFsOk)
-                        {
-                            (void)m_journal.abort();
-                            return cr;
-                        }
-                        m_vh.freeBlocks += fr.dataFork.extents[i].blockCount;
-                    }
+                    (void)m_journal.abort();
+                    return fd;
+                }
+                const std::int32_t frc =
+                    freeForkExtents(fr.fileId, kForkTypeResource, fr.resourceFork);
+                if (frc != kFsOk)
+                {
+                    (void)m_journal.abort();
+                    return frc;
                 }
 
                 if (m_vh.fileCount > 0)
@@ -1302,6 +1418,22 @@ namespace fs
                 return kFsErrInvalid;
             }
 
+            CatalogLookupResult src{};
+            const std::int32_t lk = m_catalog.lookup(oldParent, oldName, src);
+            if (lk != kFsOk)
+            {
+                return lk;
+            }
+
+            if (src.recordType == kCatalogFolderRecord)
+            {
+                const std::int32_t cy = renameWouldCycle(src.cnid, newParent);
+                if (cy != kFsOk)
+                {
+                    return cy;
+                }
+            }
+
             const std::int32_t jb = m_journal.begin();
             if (jb != kFsOk)
             {
@@ -1313,6 +1445,32 @@ namespace fs
                 (void)m_journal.abort();
                 return rn;
             }
+
+            // Keep open handles pointing at the renamed entry.
+            for (auto &s : m_openFiles)
+            {
+                if (!s.inUse)
+                {
+                    continue;
+                }
+                const bool matchCnid = (src.cnid != 0 && s.cnid == src.cnid);
+                const bool matchName =
+                    (s.parentCnid == oldParent && std::strcmp(s.name.data(), oldName) == 0);
+                if (!matchCnid && !matchName)
+                {
+                    continue;
+                }
+                s.parentCnid = newParent;
+                s.name = {};
+                const std::size_t nlen = std::strlen(newName);
+                if (nlen >= kMaxPathLen)
+                {
+                    (void)m_journal.abort();
+                    return kFsErrInvalid;
+                }
+                std::memcpy(s.name.data(), newName, nlen);
+            }
+
             return m_journal.commit();
         }
 
@@ -1326,6 +1484,83 @@ namespace fs
             const std::uint64_t bytes =
                 static_cast<std::uint64_t>(m_vh.freeBlocks) * m_io.blockSize();
             freeBytes = bytes > 0xFFFFFFFFull ? 0xFFFFFFFFu : static_cast<std::uint32_t>(bytes);
+            return kFsOk;
+        }
+
+        std::int32_t HfsPlusVolume::opendir(const char *path)
+        {
+            if (!m_mounted)
+            {
+                return kFsErrNotMounted;
+            }
+            const std::int32_t ap = requireAbsolutePath(path);
+            if (ap != kFsOk)
+            {
+                return ap;
+            }
+
+            std::uint32_t dirCnid = 0;
+            const std::int32_t rd = m_catalog.resolveDirPath(path, dirCnid);
+            if (rd != kFsOk)
+            {
+                return rd;
+            }
+
+            std::int32_t slot = -1;
+            for (std::uint32_t i = 0; i < m_openDirs.size(); ++i)
+            {
+                if (!m_openDirs[i].inUse)
+                {
+                    slot = static_cast<std::int32_t>(i);
+                    break;
+                }
+            }
+            if (slot < 0)
+            {
+                return kFsErrNoHandle;
+            }
+
+            auto &d = m_openDirs[static_cast<std::uint32_t>(slot)];
+            const std::int32_t od = m_catalog.openDir(dirCnid, d.cursor);
+            if (od != kFsOk)
+            {
+                return od;
+            }
+            d.inUse = true;
+            return slot;
+        }
+
+        std::int32_t HfsPlusVolume::readdir(std::int32_t dirHandle, DirEnt &out)
+        {
+            if (!m_mounted)
+            {
+                return kFsErrNotMounted;
+            }
+            if (dirHandle < 0 || static_cast<std::uint32_t>(dirHandle) >= m_openDirs.size())
+            {
+                return kFsErrNoHandle;
+            }
+            auto &d = m_openDirs[static_cast<std::uint32_t>(dirHandle)];
+            if (!d.inUse)
+            {
+                return kFsErrNoHandle;
+            }
+            return m_catalog.readDir(d.cursor, out);
+        }
+
+        std::int32_t HfsPlusVolume::closedir(std::int32_t dirHandle)
+        {
+            if (dirHandle < 0 || static_cast<std::uint32_t>(dirHandle) >= m_openDirs.size())
+            {
+                return kFsErrNoHandle;
+            }
+            auto &d = m_openDirs[static_cast<std::uint32_t>(dirHandle)];
+            if (!d.inUse)
+            {
+                return kFsErrNoHandle;
+            }
+            m_catalog.closeDir(d.cursor);
+            d = {};
             return kFsOk;
         }
 
