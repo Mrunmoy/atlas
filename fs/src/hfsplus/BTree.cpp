@@ -148,7 +148,43 @@ namespace fs
                 return kFsErrInvalid;
             }
             const std::uint64_t off = static_cast<std::uint64_t>(nodeNum) * m_header.nodeSize;
-            return ExtentMap::readFork(*m_io, *m_fork, off, buf, m_header.nodeSize);
+            const std::int32_t rc =
+                ExtentMap::readFork(*m_io, *m_fork, off, buf, m_header.nodeSize);
+            if (rc != kFsOk)
+            {
+                return rc;
+            }
+
+            // Overlay in-flight journal payloads so deferred home writes still
+            // read-your-writes within the open transaction.
+            if (m_journal != nullptr && m_journal->enabled() && m_journal->inTransaction())
+            {
+                const std::uint32_t blockSize = m_io->blockSize();
+                if (blockSize == 0 || (m_header.nodeSize % blockSize) != 0)
+                {
+                    return kFsErrCorrupt;
+                }
+                const std::uint32_t blocksPerNode = m_header.nodeSize / blockSize;
+                const std::uint32_t firstLogical = static_cast<std::uint32_t>(off / blockSize);
+                for (std::uint32_t i = 0; i < blocksPerNode; ++i)
+                {
+                    std::uint32_t phys = 0;
+                    const std::int32_t rr =
+                        ExtentMap::resolve(*m_fork, firstLogical + i, phys);
+                    if (rr != kFsOk)
+                    {
+                        return rr;
+                    }
+                    bool found = false;
+                    const std::int32_t lr =
+                        m_journal->readLoggedBlock(phys, buf + i * blockSize, found);
+                    if (lr != kFsOk)
+                    {
+                        return lr;
+                    }
+                }
+            }
+            return kFsOk;
         }
 
         std::int32_t BTree::writeNodeInternal(std::uint32_t nodeNum, const std::uint8_t *buf)
@@ -160,7 +196,8 @@ namespace fs
             const std::uint64_t off = static_cast<std::uint64_t>(nodeNum) * m_header.nodeSize;
 
             // Stage catalog/extents node payloads into the redo journal when a
-            // transaction is open so commit() has something to replay.
+            // transaction is open. Home-block writes wait for commit() so a crash
+            // before the dirty marker still leaves a clean, replayable volume.
             if (m_journal != nullptr && m_journal->enabled() && m_journal->inTransaction())
             {
                 const std::uint32_t blockSize = m_io->blockSize();
@@ -186,6 +223,7 @@ namespace fs
                         return lr;
                     }
                 }
+                return kFsOk;
             }
 
             return ExtentMap::writeFork(*m_io, *m_fork, off, buf, m_header.nodeSize);

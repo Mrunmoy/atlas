@@ -663,6 +663,41 @@ namespace fs
             return kFsOk;
         }
 
+        std::int32_t Journal::readLoggedBlock(std::uint32_t abn, std::uint8_t *out, bool &found)
+        {
+            found = false;
+            if (!m_inTransaction || out == nullptr || m_io == nullptr ||
+                m_mode == JournalMode::Disabled || m_entryCount == 0)
+            {
+                return kFsOk;
+            }
+
+            std::int32_t idx = -1;
+            for (std::uint32_t i = 0; i < m_entryCount; ++i)
+            {
+                if (m_entryAbns[i] == abn)
+                {
+                    idx = static_cast<std::int32_t>(i);
+                }
+            }
+            if (idx < 0)
+            {
+                return kFsOk;
+            }
+
+            found = true;
+            if (m_mode == JournalMode::Jnl2)
+            {
+                return m_io->readBlock(m_journalStartAbn + 1 + static_cast<std::uint32_t>(idx), out,
+                                       m_io->blockSize());
+            }
+
+            const std::uint64_t dataOff =
+                kAppleJnlHdrSize + kAppleBlhdrSize +
+                static_cast<std::uint64_t>(idx) * m_io->blockSize();
+            return m_io->readBytes(m_appleOffset + dataOff, out, m_io->blockSize());
+        }
+
         std::int32_t Journal::writeJournalArea()
         {
             if (m_staging == nullptr || m_io == nullptr || m_mode != JournalMode::Jnl2)

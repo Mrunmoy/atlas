@@ -48,6 +48,20 @@ TEST_F(JournalTest, BeginLogBlockCommitRoundTrip)
     ASSERT_EQ(
         m_journal.logBlock(kTargetAbn, updated.data(), static_cast<std::uint32_t>(updated.size())),
         fs::kFsOk);
+
+    // Home block must stay unchanged until commit publishes + applies.
+    std::array<std::uint8_t, fs::hfsplus::kDefaultBlockSize> stillOriginal{};
+    ASSERT_EQ(m_io.readBlock(kTargetAbn, stillOriginal.data(),
+                             static_cast<std::uint32_t>(stillOriginal.size())),
+              fs::kFsOk);
+    EXPECT_EQ(std::memcmp(stillOriginal.data(), original.data(), original.size()), 0);
+
+    bool found = false;
+    std::array<std::uint8_t, fs::hfsplus::kDefaultBlockSize> logged{};
+    ASSERT_EQ(m_journal.readLoggedBlock(kTargetAbn, logged.data(), found), fs::kFsOk);
+    EXPECT_TRUE(found);
+    EXPECT_EQ(std::memcmp(logged.data(), updated.data(), updated.size()), 0);
+
     ASSERT_EQ(m_journal.commit(), fs::kFsOk);
     EXPECT_FALSE(m_journal.dirty());
 

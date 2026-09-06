@@ -59,6 +59,10 @@ namespace fs
                         return lr;
                     }
                 }
+                // Defer home-fork writes until Journal::commit(); RAM window stays
+                // authoritative for subsequent lookups in this transaction.
+                m_windowDirty = false;
+                return kFsOk;
             }
 
             const std::int32_t rc =
@@ -107,6 +111,45 @@ namespace fs
                 {
                     m_windowValid = false;
                     return rr;
+                }
+
+                if (m_journal != nullptr && m_journal->enabled() && m_journal->inTransaction())
+                {
+                    const std::uint32_t blockSize = m_io->blockSize();
+                    if (blockSize == 0 || (kBitmapWindowBytes % blockSize) != 0)
+                    {
+                        m_windowValid = false;
+                        return kFsErrCorrupt;
+                    }
+                    // Overlay journaled home blocks that intersect the bytes we
+                    // read. The final allocation-file window may be shorter than
+                    // one device block (toRead % blockSize != 0); that is normal.
+                    const std::uint32_t blocksPerWindow = kBitmapWindowBytes / blockSize;
+                    const std::uint32_t firstLogical =
+                        static_cast<std::uint32_t>(off / blockSize);
+                    for (std::uint32_t i = 0; i < blocksPerWindow; ++i)
+                    {
+                        if (i * blockSize >= toRead)
+                        {
+                            break;
+                        }
+                        std::uint32_t phys = 0;
+                        const std::int32_t er =
+                            ExtentMap::resolve(*m_fork, firstLogical + i, phys);
+                        if (er != kFsOk)
+                        {
+                            m_windowValid = false;
+                            return er;
+                        }
+                        bool found = false;
+                        const std::int32_t lr = m_journal->readLoggedBlock(
+                            phys, m_window.data() + i * blockSize, found);
+                        if (lr != kFsOk)
+                        {
+                            m_windowValid = false;
+                            return lr;
+                        }
+                    }
                 }
             }
 

@@ -545,7 +545,8 @@ namespace fs
                 {
                     return lr;
                 }
-                return m_io.writeBlock(abn, m_blockScratch.data(), bs);
+                // Home write deferred until Journal::commit() applies logged blocks.
+                return kFsOk;
             }
 
             encodeVolumeHeader(m_blockScratch.data(), m_vh);

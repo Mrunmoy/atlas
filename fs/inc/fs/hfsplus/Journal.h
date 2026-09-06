@@ -52,6 +52,9 @@ namespace fs
             std::int32_t createEmpty();
             std::int32_t begin();
             std::int32_t logBlock(std::uint32_t abn, const std::uint8_t *data, std::uint32_t len);
+            // Read the latest in-flight logged payload for `abn` (read-your-writes while
+            // home blocks stay deferred until commit). found=false when not logged.
+            std::int32_t readLoggedBlock(std::uint32_t abn, std::uint8_t *out, bool &found);
             std::int32_t commit();
             std::int32_t abort();
 

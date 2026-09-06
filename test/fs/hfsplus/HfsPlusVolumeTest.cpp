@@ -509,6 +509,59 @@ TEST_F(HfsPlusVolumeTest, JournaledVolumeWithCleanAppleJournalMountsWritable)
     EXPECT_EQ(m_vol.mkdir("/ok"), fs::kFsOk);
 }
 
+TEST_F(HfsPlusVolumeTest, CrashBeforeCommitApplyLeavesCatalogHomeUnchanged)
+{
+    // Catalog/bitmap/VH home writes are deferred until journal commit applies.
+    // Injecting failure after the journal is durable must not leave partial
+    // metadata on the live forks.
+    ASSERT_EQ(m_vol.format(), fs::kFsOk);
+    ASSERT_EQ(m_vol.mount(), fs::kFsOk);
+
+    m_vol.journal().setInjectFailAfterJournalWrite(true);
+    EXPECT_EQ(m_vol.mkdir("/partial"), fs::kFsErrIo);
+    EXPECT_TRUE(m_vol.journal().dirty());
+    ASSERT_EQ(m_vol.unmount(), fs::kFsOk);
+
+    // Wipe the dirty journal so remount cannot replay, then confirm the live
+    // catalog never received the mkdir metadata.
+    fs::hfsplus::VolumeHeader vh{};
+    {
+        fs::hfsplus::BlockIo io;
+        io.bind(&test::g_mockBlockDev, fs::hfsplus::kDefaultBlockSize);
+        std::array<std::uint8_t, fs::hfsplus::kVolumeHeaderSize> raw{};
+        ASSERT_EQ(io.readBytes(fs::hfsplus::kVolumeHeaderOffset, raw.data(), raw.size()),
+                  fs::kFsOk);
+        ASSERT_TRUE(fs::hfsplus::decodeVolumeHeader(raw.data(), vh));
+    }
+    const std::uint32_t jibAbn = vh.journalInfoBlock;
+    ASSERT_GT(jibAbn, 0u);
+    std::uint8_t *jib = test::g_mockDisk.storage.data() +
+                        static_cast<std::size_t>(jibAbn) * fs::hfsplus::kDefaultBlockSize;
+    const std::uint64_t journalOff = fs::hfsplus::loadBe64(jib + fs::hfsplus::kJibOffsetOffset);
+    const std::uint64_t journalSize = fs::hfsplus::loadBe64(jib + fs::hfsplus::kJibSizeOffset);
+    std::memset(test::g_mockDisk.storage.data() + static_cast<std::size_t>(journalOff), 0,
+                static_cast<std::size_t>(journalSize));
+    // Force a clean Apple journal header so mount stays writable without replay.
+    std::uint8_t *jhdr = test::g_mockDisk.storage.data() + static_cast<std::size_t>(journalOff);
+    fs::hfsplus::storeBe32(jhdr, fs::hfsplus::kAppleJournalMagic);
+    fs::hfsplus::storeBe32(jhdr + 4, fs::hfsplus::kAppleJournalEndian);
+    fs::hfsplus::storeBe64(jhdr + fs::hfsplus::kAppleJnlStartOffset, fs::hfsplus::kAppleJnlHdrSize);
+    fs::hfsplus::storeBe64(jhdr + fs::hfsplus::kAppleJnlEndOffset, fs::hfsplus::kAppleJnlHdrSize);
+    fs::hfsplus::storeBe64(jhdr + fs::hfsplus::kAppleJnlSizeOffset, journalSize);
+    fs::hfsplus::storeBe32(jhdr + fs::hfsplus::kAppleJnlBlhdrSizeOffset,
+                           fs::hfsplus::kAppleBlhdrSize);
+    fs::hfsplus::storeBe32(jhdr + fs::hfsplus::kAppleJnlJhdrSizeOffset,
+                           fs::hfsplus::kAppleJnlHdrSize);
+    const std::uint32_t ck = fs::hfsplus::Journal::appleChecksum(
+        jhdr, fs::hfsplus::kAppleJnlJhdrSizeOffset + 4);
+    fs::hfsplus::storeBe32(jhdr + fs::hfsplus::kAppleJnlChecksumOffset, ck);
+
+    ASSERT_EQ(m_vol.mount(), fs::kFsOk);
+    EXPECT_FALSE(m_vol.isReadOnly());
+    fs::FileStat st{};
+    EXPECT_EQ(m_vol.stat("/partial", st), fs::kFsErrNotFound);
+}
+
 TEST_F(HfsPlusVolumeTest, DirtyAppleJournalReplaysOnRemount)
 {
     ASSERT_EQ(m_vol.format(), fs::kFsOk);
