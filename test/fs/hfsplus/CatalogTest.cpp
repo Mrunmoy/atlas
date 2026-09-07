@@ -270,6 +270,14 @@ TEST_F(CatalogTest, AccentedNameNfcLookupIsCaseInsensitive)
     EXPECT_TRUE((st.attributes & fs::kAttrDirectory) != 0);
 }
 
+TEST_F(CatalogTest, DirEntNameCapacityExceedsPathLimit)
+{
+    // Path APIs stay at kMaxPathLen; readdir must fit HFS+ 255 UTF-16 -> UTF-8.
+    EXPECT_EQ(fs::kMaxPathLen, 64u);
+    EXPECT_GE(fs::kMaxDirEntNameLen, 255u * 3u + 1u);
+    EXPECT_EQ(sizeof(static_cast<fs::DirEnt *>(nullptr)->name), fs::kMaxDirEntNameLen);
+}
+
 TEST_F(CatalogTest, OpendirListsChildrenSkipsThreads)
 {
     ASSERT_EQ(m_vol.mkdir("/list"), fs::kFsOk);

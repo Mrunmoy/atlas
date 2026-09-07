@@ -83,6 +83,27 @@ TEST(GptTest, WriteProtectiveGptOneAppleHfsPartition)
     EXPECT_EQ(loadLe64(backupHdr + 32), 1u);
 }
 
+TEST(GptTest, SuccessiveFormatsGetDistinctGuids)
+{
+    constexpr std::uint32_t kDiskSectors = 600000;
+    constexpr std::uint32_t kPartFirst = 48;
+    constexpr std::uint32_t kPartCount = 524288;
+    initMockDisk(kDiskSectors);
+    ASSERT_EQ(fs::writeProtectiveGptForHfsPlus(&g_mockBlockDev, kPartFirst, kPartCount), fs::kFsOk);
+    std::uint8_t diskA[16]{};
+    std::uint8_t partA[16]{};
+    std::memcpy(diskA, sector(1) + 56, 16);
+    std::memcpy(partA, sector(2) + 16, 16);
+    // Primary and backup copies must match within one format.
+    EXPECT_EQ(std::memcmp(diskA, sector(kDiskSectors - 1) + 56, 16), 0);
+    EXPECT_EQ(std::memcmp(partA, sector(kDiskSectors - 1 - 32) + 16, 16), 0);
+
+    initMockDisk(kDiskSectors);
+    ASSERT_EQ(fs::writeProtectiveGptForHfsPlus(&g_mockBlockDev, kPartFirst, kPartCount), fs::kFsOk);
+    EXPECT_NE(std::memcmp(diskA, sector(1) + 56, 16), 0);
+    EXPECT_NE(std::memcmp(partA, sector(2) + 16, 16), 0);
+}
+
 TEST(GptTest, FindAppleHfsPartition)
 {
     constexpr std::uint32_t kDiskSectors = 600000;

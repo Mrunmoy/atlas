@@ -58,6 +58,17 @@ TEST_F(MacTimeTest, NowUsesRtcWhenReady)
     EXPECT_EQ(MacTime::now(), MacTime::fromCalendar(2026, 9, 6, 6, 18, 0));
 }
 
+TEST_F(MacTimeTest, NowReadsTimeBeforeDate)
+{
+    // STM32F2/F4: TR lock requires TR then DR.
+    test::g_rtcReady = true;
+    test::g_rtcGetOrder.clear();
+    (void)MacTime::now();
+    ASSERT_GE(test::g_rtcGetOrder.size(), 2u);
+    EXPECT_EQ(test::g_rtcGetOrder[0], 'T');
+    EXPECT_EQ(test::g_rtcGetOrder[1], 'D');
+}
+
 TEST_F(MacTimeTest, NowFallsBackWhenRtcNotReady)
 {
     test::g_rtcReady = false;

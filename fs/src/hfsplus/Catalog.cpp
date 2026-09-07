@@ -1345,8 +1345,8 @@ namespace fs
                 {
                     nameBe[i] = loadBe16(key + 6 + i * 2);
                 }
-                const std::int32_t u8 =
-                    UnicodeConverter::utf16BeToUtf8(nameBe.data(), nameUnits, out.name, kMaxPathLen);
+                const std::int32_t u8 = UnicodeConverter::utf16BeToUtf8(
+                    nameBe.data(), nameUnits, out.name, kMaxDirEntNameLen);
                 if (u8 < 0)
                 {
                     return u8;

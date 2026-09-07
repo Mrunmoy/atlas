@@ -77,10 +77,12 @@ namespace fs
                 return kFallback;
             }
 
-            hal::RtcDate date{};
+            // STM32F2/F4: reading TR locks calendar shadows until DR is read.
+            // Always fetch time first, then date, so midnight crossings stay coherent.
             hal::RtcTime time{};
-            hal::rtcGetDate(date);
+            hal::RtcDate date{};
             hal::rtcGetTime(time);
+            hal::rtcGetDate(date);
 
             // HAL year is offset from 2000 (0-99).
             const std::uint16_t year = static_cast<std::uint16_t>(2000u + date.year);
