@@ -1215,8 +1215,18 @@ namespace fs
                 return kFsOk;
             }
 
+            // Bounds the leaf-chain walk against a corrupted/crafted fLink cycle
+            // (BTree::nextRecord has no cycle detection of its own); a real
+            // catalog can never legitimately have more leaf hops than nodes.
+            constexpr std::uint32_t kMaxDirWalk = 65536;
+            std::uint32_t walked = 0;
             for (;;)
             {
+                if (++walked > kMaxDirWalk)
+                {
+                    closeDir(cur);
+                    return kFsErrCorrupt;
+                }
                 const std::int32_t rn = m_tree->readNode(cur.nodeNum);
                 if (rn != kFsOk)
                 {
@@ -1280,8 +1290,18 @@ namespace fs
             }
 
             out = {};
+            // Bounds the leaf-chain walk against a corrupted/crafted fLink cycle
+            // (BTree::nextRecord has no cycle detection of its own); a real
+            // catalog can never legitimately have more leaf hops than nodes.
+            constexpr std::uint32_t kMaxDirWalk = 65536;
+            std::uint32_t walked = 0;
             for (;;)
             {
+                if (++walked > kMaxDirWalk)
+                {
+                    cur.eof = true;
+                    return kFsErrCorrupt;
+                }
                 const std::int32_t rn = m_tree->readNode(cur.nodeNum);
                 if (rn != kFsOk)
                 {

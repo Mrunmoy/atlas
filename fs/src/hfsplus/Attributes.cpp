@@ -596,8 +596,16 @@ namespace fs
                 return kFsErrCorrupt;
             }
 
+            // Bounds the leaf-chain walk against a corrupted/crafted fLink cycle
+            // (BTree::nextRecord has no cycle detection of its own).
+            constexpr std::uint32_t kMaxAttrExtentsWalk = 65536;
+            std::uint32_t walked = 0;
             for (;;)
             {
+                if (++walked > kMaxAttrExtentsWalk)
+                {
+                    return kFsErrCorrupt;
+                }
                 std::uint16_t kLen = 0;
                 const std::uint8_t *key = m_tree->recordKey(recIndex, kLen);
                 if (key == nullptr || kLen < 12)
@@ -793,8 +801,17 @@ namespace fs
             std::uint32_t written = 0;
             bool scanning = true;
 
+            // Bounds the leaf-chain walk against a corrupted/crafted fLink cycle
+            // (BTree::nextRecord has no cycle detection of its own).
+            constexpr std::uint32_t kMaxAttrListWalk = 65536;
+            std::uint32_t walked = 0;
+
             while (scanning)
             {
+                if (++walked > kMaxAttrListWalk)
+                {
+                    return kFsErrCorrupt;
+                }
                 // Empty tree / past end: search leaves nodeNum=0 when root is 0.
                 if (nodeNum == 0)
                 {
@@ -831,14 +848,19 @@ namespace fs
                 const std::uint16_t nameUnits = loadBe16(recKey + 10);
                 if (startBlock == 0 && nameUnits > 0)
                 {
-                    if (recKeyLen < kAttrKeyMinLength + nameUnits * 2u)
+                    // nameUnits is an on-disk, untrusted field: TN1150 caps attribute
+                    // names at kMaxAttrNameLen (127) UTF-16 units, matching the
+                    // m_nameScratch/nameBe buffer size below. A larger value is
+                    // corruption, not a legitimately longer name -- reject it before
+                    // it can be passed unclamped past a fixed-size buffer.
+                    if (nameUnits > kMaxAttrNameLen || recKeyLen < kAttrKeyMinLength + nameUnits * 2u)
                     {
                         return kFsErrCorrupt;
                     }
 
                     char nameUtf8[kMaxPathLen]{};
                     std::array<std::uint16_t, kMaxAttrNameLen> nameBe{};
-                    for (std::uint16_t i = 0; i < nameUnits && i < kMaxAttrNameLen; ++i)
+                    for (std::uint16_t i = 0; i < nameUnits; ++i)
                     {
                         nameBe[i] = loadBe16(recKey + 12 + i * 2);
                     }
