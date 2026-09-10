@@ -128,6 +128,13 @@ namespace fs
             void parseDesc(const std::uint8_t *buf, NodeDesc &d) const;
             void writeDesc(std::uint8_t *buf, const NodeDesc &d) const;
 
+            // Validates a leaf/index node's record-offset table (and each record's
+            // self-reported key length) against the node buffer before any other
+            // code indexes into it. On-disk nodes are untrusted: SD card corruption
+            // or a crafted/foreign volume can set numRecords, an offset-table entry,
+            // or a key length to anything.
+            bool validateNodeRecords(const std::uint8_t *buf, const NodeDesc &d) const;
+
             std::uint16_t recordOffset(const std::uint8_t *buf, std::uint16_t index) const;
             void setRecordOffset(std::uint8_t *buf, std::uint16_t index, std::uint16_t off) const;
             std::uint16_t recordDataOffset(const std::uint8_t *buf, std::uint16_t index) const;

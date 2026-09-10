@@ -125,6 +125,37 @@ namespace fs
             return alignUp2(static_cast<std::uint32_t>(off) + 2u + keyLen);
         }
 
+        bool BTree::validateNodeRecords(const std::uint8_t *buf, const NodeDesc &d) const
+        {
+            const std::uint16_t nodeSize = m_header.nodeSize;
+            const std::uint32_t tableBytes = 2u * (static_cast<std::uint32_t>(d.numRecords) + 1u);
+            if (tableBytes > nodeSize || nodeSize - tableBytes < kBtNodeDescSize)
+            {
+                return false;
+            }
+            const std::uint16_t tableStart = static_cast<std::uint16_t>(nodeSize - tableBytes);
+
+            std::uint16_t prevOff = static_cast<std::uint16_t>(kBtNodeDescSize);
+            for (std::uint16_t i = 0; i < d.numRecords; ++i)
+            {
+                const std::uint16_t off = recordOffset(buf, i);
+                const std::uint16_t nextOff = recordOffset(buf, static_cast<std::uint16_t>(i + 1));
+                if (off < prevOff || off > tableStart || nextOff < off || nextOff > tableStart)
+                {
+                    return false;
+                }
+
+                const std::uint16_t keyLen = keyLenField(buf + off);
+                const std::uint32_t keyEnd = static_cast<std::uint32_t>(off) + 2u + keyLen;
+                if (keyLen > m_header.maxKeyLength || keyEnd > nextOff)
+                {
+                    return false;
+                }
+                prevOff = off;
+            }
+            return true;
+        }
+
         std::uint16_t BTree::freeSpace(const std::uint8_t *buf) const
         {
             NodeDesc d{};
@@ -183,6 +214,17 @@ namespace fs
                         return lr;
                     }
                 }
+            }
+
+            // Reject corrupted leaf/index nodes before any caller (search, insert,
+            // delete, enumeration) trusts numRecords, the offset table, or a
+            // record's key length to index into this buffer. Header/map nodes use
+            // fixed layouts decoded separately and are not covered here.
+            NodeDesc d{};
+            parseDesc(buf, d);
+            if ((d.kind == kNodeLeaf || d.kind == kNodeIndex) && !validateNodeRecords(buf, d))
+            {
+                return kFsErrCorrupt;
             }
             return kFsOk;
         }
@@ -1895,10 +1937,53 @@ namespace fs
                 return ri;
             }
 
-            // If the root index now has a single leaf child, collapse to depth 1.
-            if (parent == m_header.root)
+            // An index node that just lost its last child cannot be left in the
+            // tree: TN1150 B-trees never contain a childless non-root index node,
+            // and a later search routing through it would hit numRecords==0 and
+            // fail with kFsErrCorrupt. Walk upward, unlinking each level that
+            // empties out from its own parent in turn, until we reach a level
+            // that still has records or hit the root.
+            std::uint32_t emptyNode = parent;
+            for (std::uint8_t hops = 0; hops < kMaxSearchDepth; ++hops)
             {
-                const std::int32_t rr = readNode(parent);
+                const std::int32_t rr = readNode(emptyNode);
+                if (rr != kFsOk)
+                {
+                    return rr;
+                }
+                NodeDesc levelDesc{};
+                parseDesc(m_nodeBuf, levelDesc);
+                if (levelDesc.numRecords != 0 || emptyNode == m_header.root)
+                {
+                    break;
+                }
+
+                std::uint32_t gpParent = 0;
+                std::uint16_t gpChildIdx = 0;
+                const std::int32_t gfp = findParent(emptyNode, gpParent, gpChildIdx);
+                if (gfp != kFsOk)
+                {
+                    return gfp;
+                }
+                const std::int32_t gri = removeChildFromIndex(gpParent, gpChildIdx);
+                if (gri != kFsOk)
+                {
+                    return gri;
+                }
+                const std::int32_t gfr = freeNode(emptyNode);
+                if (gfr != kFsOk)
+                {
+                    return gfr;
+                }
+                emptyNode = gpParent;
+            }
+
+            // If the root index now has a single leaf child, collapse to depth 1.
+            // If it has none, the last surviving leaf under it was just reclaimed
+            // too: the tree is legitimately empty, not corrupt.
+            if (emptyNode == m_header.root)
+            {
+                const std::int32_t rr = readNode(emptyNode);
                 if (rr != kFsOk)
                 {
                     return rr;
@@ -1923,7 +2008,7 @@ namespace fs
                     parseDesc(m_nodeBuf, soleDesc);
                     if (soleDesc.kind == kNodeLeaf)
                     {
-                        const std::int32_t fr = freeNode(parent);
+                        const std::int32_t fr = freeNode(emptyNode);
                         if (fr != kFsOk)
                         {
                             return fr;
@@ -1936,7 +2021,15 @@ namespace fs
                 }
                 else if (rootDesc.numRecords == 0)
                 {
-                    return kFsErrCorrupt;
+                    const std::int32_t fr = freeNode(emptyNode);
+                    if (fr != kFsOk)
+                    {
+                        return fr;
+                    }
+                    m_header.root = 0;
+                    m_header.depth = 0;
+                    m_header.firstLeaf = 0;
+                    m_header.lastLeaf = 0;
                 }
             }
 

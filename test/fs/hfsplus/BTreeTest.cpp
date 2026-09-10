@@ -53,6 +53,19 @@ namespace
                                          2 * (index + 1));
         }
 
+        // Writes a catalog node's raw bytes straight to the mock disk, bypassing
+        // BTree entirely, so tests can inject a hostile/corrupted node exactly as
+        // a bad SD card or crafted foreign volume would present one.
+        void writeRawNode(std::uint32_t nodeNum, const NodeBuf &in)
+        {
+            const std::uint64_t offset =
+                static_cast<std::uint64_t>(nodeNum) * fs::hfsplus::kCatalogNodeSize;
+            ASSERT_EQ(fs::hfsplus::ExtentMap::writeFork(m_vol.blockIo(),
+                                                        m_vol.volumeHeader().catalogFile, offset,
+                                                        in.data(), fs::hfsplus::kCatalogNodeSize),
+                      fs::kFsOk);
+        }
+
         fs::hfsplus::HfsPlusVolume m_vol;
     };
 }  // namespace
@@ -577,5 +590,214 @@ TEST(BTree, AllocateNodeCreatesMapNodePastHeaderCapacity)
     const std::uint32_t n2 = tree.allocateNode();
     ASSERT_NE(n2, 0u);
     EXPECT_EQ(n2, headerCap + 2u);
+}
+
+TEST_F(BTreeTest, HostileNumRecordsRejectedOnRead)
+{
+    ASSERT_EQ(m_vol.mkdir("/a"), fs::kFsOk);
+
+    fs::hfsplus::BlockIo &io = m_vol.blockIo();
+    fs::hfsplus::ForkData &fork = m_vol.volumeHeader().catalogFile;
+    NodeBuf scratch{};
+    fs::hfsplus::BTree tree;
+    tree.bind(&io, &fork, scratch.data());
+    fs::hfsplus::BtHeader hdr{};
+    ASSERT_EQ(tree.readHeader(hdr), fs::kFsOk);
+
+    NodeBuf node{};
+    readRawNode(hdr.root, node);
+    ASSERT_EQ(node[8], fs::hfsplus::kNodeLeaf) << "test expects the catalog root to still be a leaf";
+
+    // Corrupt numRecords (big-endian u16 at descriptor offset 10) to an
+    // absurd value that, pre-fix, drove recordOffset()'s offset-table
+    // arithmetic out of the node buffer's bounds.
+    node[10] = 0xFF;
+    node[11] = 0xFF;
+    writeRawNode(hdr.root, node);
+
+    fs::FileStat st{};
+    EXPECT_EQ(m_vol.stat("/a", st), fs::kFsErrCorrupt);
+}
+
+TEST_F(BTreeTest, HostileKeyLengthRejectedOnRead)
+{
+    ASSERT_EQ(m_vol.mkdir("/a"), fs::kFsOk);
+
+    fs::hfsplus::BlockIo &io = m_vol.blockIo();
+    fs::hfsplus::ForkData &fork = m_vol.volumeHeader().catalogFile;
+    NodeBuf scratch{};
+    fs::hfsplus::BTree tree;
+    tree.bind(&io, &fork, scratch.data());
+    fs::hfsplus::BtHeader hdr{};
+    ASSERT_EQ(tree.readHeader(hdr), fs::kFsOk);
+
+    NodeBuf node{};
+    readRawNode(hdr.root, node);
+    ASSERT_EQ(node[8], fs::hfsplus::kNodeLeaf) << "test expects the catalog root to still be a leaf";
+    const std::uint16_t recOff = rawRecordOffset(node, 0);
+    ASSERT_LT(static_cast<std::uint32_t>(recOff) + 1u, node.size());
+
+    // Corrupt record 0's self-reported key length (big-endian u16 stored at
+    // its own offset) to a value that, pre-fix, made recordKey() hand callers
+    // a key far longer than the space actually remaining in the node.
+    node[recOff] = 0xFF;
+    node[recOff + 1] = 0xFE;
+    writeRawNode(hdr.root, node);
+
+    fs::FileStat st{};
+    EXPECT_EQ(m_vol.stat("/a", st), fs::kFsErrCorrupt);
+}
+
+namespace
+{
+    int compareU32BeKeys(const std::uint8_t *a, std::uint16_t, const std::uint8_t *b, std::uint16_t,
+                         void *)
+    {
+        const std::uint32_t av = fs::hfsplus::loadBe32(a);
+        const std::uint32_t bv = fs::hfsplus::loadBe32(b);
+        if (av < bv)
+        {
+            return -1;
+        }
+        if (av > bv)
+        {
+            return 1;
+        }
+        return 0;
+    }
+}  // namespace
+
+TEST(BTree, DeleteEmptyingIntermediateIndexNodeStaysSearchable)
+{
+    // A synthetic tree with plain 4-byte keys and a small node size, built
+    // directly on BTree (bypassing Catalog) so record packing is dense and a
+    // moderate insert count reliably forces a real multi-level index
+    // (depth >= 3, i.e. at least one non-root index level between root and
+    // leaves) without any permanent catalog bookkeeping records to interfere.
+    constexpr std::uint16_t kNodeSize = 512;
+    constexpr std::uint32_t kPhysNodes = 4096;
+    test::initMockDisk(65536);
+    fs::hfsplus::BlockIo io;
+    io.bind(&test::g_mockBlockDev, fs::hfsplus::kDefaultBlockSize);
+
+    const std::uint32_t physBlocks =
+        (kPhysNodes * kNodeSize + fs::hfsplus::kDefaultBlockSize - 1) /
+        fs::hfsplus::kDefaultBlockSize;
+    fs::hfsplus::ForkData fork{};
+    fork.extents[0].startBlock = 8;
+    fork.extents[0].blockCount = physBlocks;
+    fork.totalBlocks = physBlocks;
+    fork.clumpSize = 32u * kNodeSize;  // extend in batches, not 1 node at a time
+    // Bootstrap with the header's full inline map capacity already
+    // pre-provisioned as free (matching mapRecordCapacity(kNodeSize)) so
+    // ordinary inserts can split freely without ever needing node-map growth
+    // -- that mechanism is orthogonal to what this test exercises.
+    const std::uint32_t kInitialNodes = fs::hfsplus::BTree::mapRecordCapacity(kNodeSize);
+    fork.logicalSize = static_cast<std::uint64_t>(kInitialNodes) * kNodeSize;
+
+    std::array<std::uint8_t, fs::hfsplus::kMaxNodeSize> nodeBuf{};
+    fs::hfsplus::BTree tree;
+    tree.bind(&io, &fork, nodeBuf.data());
+
+    fs::hfsplus::BtHeader hdr{};
+    hdr.depth = 1;
+    hdr.root = 1;
+    hdr.firstLeaf = 1;
+    hdr.lastLeaf = 1;
+    hdr.nodeSize = kNodeSize;
+    hdr.maxKeyLength = 16;
+    hdr.totalNodes = kInitialNodes;
+    hdr.freeNodes = kInitialNodes - 2u;  // node 0 = header, node 1 = first leaf
+    hdr.clumpSize = 32u * kNodeSize;
+    hdr.btreeType = fs::hfsplus::kBtreeTypeHfs;
+    hdr.keyCompareType = 0xCF;
+    hdr.attributes = fs::hfsplus::kBtBigKeysMask | fs::hfsplus::kBtVariableIndexKeysMask;
+    ASSERT_EQ(tree.writeHeader(hdr), fs::kFsOk);
+
+    // writeHeader only initializes node 0 (the header); seed node 1 as the
+    // tree's first, empty leaf.
+    std::array<std::uint8_t, kNodeSize> emptyLeaf{};
+    fs::hfsplus::storeBe32(emptyLeaf.data() + 0, 0);  // fLink
+    fs::hfsplus::storeBe32(emptyLeaf.data() + 4, 0);  // bLink
+    emptyLeaf[8] = fs::hfsplus::kNodeLeaf;
+    emptyLeaf[9] = 0;
+    fs::hfsplus::storeBe16(emptyLeaf.data() + 10, 0);  // numRecords
+    fs::hfsplus::storeBe16(emptyLeaf.data() + kNodeSize - 2, fs::hfsplus::kBtNodeDescSize);
+    ASSERT_EQ(fs::hfsplus::ExtentMap::writeFork(io, fork, kNodeSize, emptyLeaf.data(), kNodeSize),
+              fs::kFsOk);
+
+    ExtendTestCtx extendCtx{};
+    extendCtx.fork = &fork;
+    extendCtx.nodeSize = kNodeSize;
+    tree.setExtendHandler(extendTestHandler, &extendCtx);
+
+    constexpr std::uint32_t kTotal = 2000;
+    for (std::uint32_t i = 0; i < kTotal; ++i)
+    {
+        std::array<std::uint8_t, 4> key{};
+        fs::hfsplus::storeBe32(key.data(), i);
+        ASSERT_EQ(tree.insert(key.data(), 4, key.data(), 4, compareU32BeKeys, nullptr), fs::kFsOk)
+            << "i=" << i;
+    }
+
+    fs::hfsplus::BtHeader afterInsert{};
+    ASSERT_EQ(tree.readHeader(afterInsert), fs::kFsOk);
+    ASSERT_GE(afterInsert.depth, 3u)
+        << "test needs a multi-level index to exercise a non-root collapse";
+
+    // Delete a large contiguous prefix of the keyspace -- enough to fully
+    // drain whole intermediate index nodes, not just leaves -- leaving a
+    // tail of surviving keys.
+    constexpr std::uint32_t kDeleteUpTo = 1800;
+    for (std::uint32_t i = 0; i < kDeleteUpTo; ++i)
+    {
+        std::array<std::uint8_t, 4> key{};
+        fs::hfsplus::storeBe32(key.data(), i);
+        ASSERT_EQ(tree.remove(key.data(), 4, compareU32BeKeys, nullptr), fs::kFsOk) << "i=" << i;
+    }
+
+    // The surviving tail must still resolve.
+    for (std::uint32_t i = kDeleteUpTo; i < kTotal; ++i)
+    {
+        std::array<std::uint8_t, 4> key{};
+        fs::hfsplus::storeBe32(key.data(), i);
+        std::uint32_t nodeNum = 0;
+        std::uint16_t recIdx = 0;
+        bool found = false;
+        ASSERT_EQ(tree.search(key.data(), 4, compareU32BeKeys, nullptr, nodeNum, recIdx, found),
+                  fs::kFsOk)
+            << "i=" << i;
+        EXPECT_TRUE(found) << "i=" << i;
+    }
+
+    // The actual regression: a lookup for a now-deleted key whose position
+    // used to route through a since-emptied intermediate index node must
+    // land on a clean "not found" (kFsOk, found=false) -- pre-fix, that
+    // stale grandparent pointer routes the search straight into the
+    // orphaned, empty index node, which returns kFsErrCorrupt instead.
+    for (std::uint32_t i : {0u, 50u, 100u, 150u, 200u, 250u, 300u, kDeleteUpTo - 1u})
+    {
+        std::array<std::uint8_t, 4> key{};
+        fs::hfsplus::storeBe32(key.data(), i);
+        std::uint32_t nodeNum = 0;
+        std::uint16_t recIdx = 0;
+        bool found = false;
+        EXPECT_EQ(tree.search(key.data(), 4, compareU32BeKeys, nullptr, nodeNum, recIdx, found),
+                  fs::kFsOk)
+            << "i=" << i;
+        EXPECT_FALSE(found) << "i=" << i;
+    }
+
+    // The tree must still accept new inserts after the collapse.
+    std::array<std::uint8_t, 4> freshKey{};
+    fs::hfsplus::storeBe32(freshKey.data(), kTotal + 1u);
+    ASSERT_EQ(tree.insert(freshKey.data(), 4, freshKey.data(), 4, compareU32BeKeys, nullptr),
+              fs::kFsOk);
+    std::uint32_t nodeNum = 0;
+    std::uint16_t recIdx = 0;
+    bool found = false;
+    ASSERT_EQ(tree.search(freshKey.data(), 4, compareU32BeKeys, nullptr, nodeNum, recIdx, found),
+              fs::kFsOk);
+    EXPECT_TRUE(found);
 }
 
