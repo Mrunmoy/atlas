@@ -467,8 +467,13 @@ namespace fs
                 return kFsErrInvalid;
             }
 
+            // Bound by the volume's actual folder count, not nextCatalogId: that
+            // counter only ever grows (it never resets, even across deletions),
+            // so on a long-lived or heavily soak-tested volume it can reach
+            // into the millions while the real ancestor chain a valid tree can
+            // ever produce is at most one hop per existing folder.
             std::uint32_t cur = newParent;
-            for (std::uint32_t steps = 0; steps < m_vh.nextCatalogId + 8u; ++steps)
+            for (std::uint32_t steps = 0; steps < m_vh.folderCount + 8u; ++steps)
             {
                 if (cur == 0 || cur == kCnRootFolder)
                 {
@@ -1765,11 +1770,28 @@ namespace fs
             s.compressedSize = 0;
             if ((flags & kFsTrunc) != 0)
             {
+                // freeForkExtents() can delete records from the extents-overflow
+                // B-tree, exactly like remove()'s identical call -- wrap it in
+                // the same journal protection remove() uses, instead of leaving
+                // it as the one un-journaled caller of this function.
+                const std::int32_t jb = m_journal.begin();
+                if (jb != kFsOk)
+                {
+                    s.inUse = false;
+                    return jb;
+                }
                 const std::int32_t ff = freeForkExtents(cnid, forkType, s.fork);
                 if (ff != kFsOk)
                 {
+                    (void)m_journal.abort();
                     s.inUse = false;
                     return ff;
+                }
+                const std::int32_t jc = m_journal.commit();
+                if (jc != kFsOk)
+                {
+                    s.inUse = false;
+                    return jc;
                 }
                 s.fork = {};
                 s.dirty = true;
@@ -2882,10 +2904,31 @@ namespace fs
             const std::uint8_t forkType =
                 s->resourceFork ? kForkTypeResource : kForkTypeData;
             const std::uint64_t end = s->position + count;
+
+            // growFork() can allocate blocks and insert into the extents-overflow
+            // B-tree once the fork exceeds its 8 inline extents -- unlike every
+            // other path that can mutate the catalog/extents B-trees or the
+            // allocation bitmap, this was previously done with no active
+            // transaction, so a power loss could leave the overflow tree
+            // advanced ahead of the catalog fork record (updated separately, at
+            // close()).
+            const std::int32_t jb = m_journal.begin();
+            if (jb != kFsOk)
+            {
+                return jb;
+            }
+
             const std::int32_t gr = growFork(s->fork, s->cnid, forkType, end);
             if (gr != kFsOk)
             {
+                (void)m_journal.abort();
                 return gr;
+            }
+
+            const std::int32_t jc = m_journal.commit();
+            if (jc != kFsOk)
+            {
+                return jc;
             }
 
             const std::int32_t wr =

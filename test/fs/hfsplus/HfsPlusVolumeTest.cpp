@@ -99,6 +99,47 @@ namespace
             writeRawVolumeHeader(vh);
         }
 
+        // Overwrites a catalog thread record's parentId in place, by scanning
+        // the raw on-disk leaf chain for the key (cnid, "") -- keyLen==6 (a
+        // bare 4-byte primary + 2-byte nameLen=0) uniquely identifies a
+        // thread record versus a real folder/file entry, which always has a
+        // non-empty name.
+        static void corruptThreadParent(std::uint32_t cnid, std::uint32_t newParent)
+        {
+            fs::hfsplus::VolumeHeader vh{};
+            readRawVolumeHeader(vh);
+            std::uint8_t *cat = test::g_mockDisk.storage.data() +
+                                static_cast<std::size_t>(vh.catalogFile.extents[0].startBlock) *
+                                    vh.blockSize;
+            const std::uint16_t nodeSize = fs::hfsplus::loadBe16(cat + 14 + 18);
+            std::uint32_t node = fs::hfsplus::loadBe32(cat + 14 + 10);
+
+            while (node != 0)
+            {
+                std::uint8_t *n = cat + static_cast<std::size_t>(node) * nodeSize;
+                const std::uint16_t count = fs::hfsplus::loadBe16(n + 10);
+                for (std::uint16_t i = 0; i < count; ++i)
+                {
+                    const std::uint16_t off = fs::hfsplus::loadBe16(n + nodeSize - 2 * (i + 1));
+                    const std::uint16_t keyLen = fs::hfsplus::loadBe16(n + off);
+                    const std::uint32_t primary = fs::hfsplus::loadBe32(n + off + 2);
+                    if (primary == cnid && keyLen == 6)
+                    {
+                        std::uint16_t dataOff = static_cast<std::uint16_t>(off + 2 + keyLen);
+                        if ((dataOff & 1u) != 0)
+                        {
+                            ++dataOff;
+                        }
+                        // record: recordType(2) reserved(2) parentId(4) ...
+                        fs::hfsplus::storeBe32(n + dataOff + 4, newParent);
+                        return;
+                    }
+                }
+                node = fs::hfsplus::loadBe32(n + 0);
+            }
+            FAIL() << "thread record for cnid " << cnid << " not found";
+        }
+
         fs::hfsplus::HfsPlusVolume m_vol;
     };
 }  // namespace
@@ -1448,5 +1489,42 @@ TEST_F(HfsPlusVolumeTest, FormatWrappedMountsViaMdb)
     ASSERT_EQ(m_vol.mount(), fs::kFsOk);
     EXPECT_EQ(m_vol.blockIo().volumeByteOffset(), 4096u);
     ASSERT_EQ(m_vol.mkdir("/wrapped"), fs::kFsOk);
+}
+
+TEST_F(HfsPlusVolumeTest, RenameCycleCheckBoundedByFolderCountNotCatalogIdHighWaterMark)
+{
+    formatAndMount();
+    ASSERT_EQ(m_vol.mkdir("/a"), fs::kFsOk);
+    ASSERT_EQ(m_vol.mkdir("/b"), fs::kFsOk);
+    ASSERT_EQ(m_vol.mkdir("/c"), fs::kFsOk);
+
+    fs::hfsplus::CatalogLookupResult bLr{};
+    fs::hfsplus::CatalogLookupResult cLr{};
+    ASSERT_EQ(m_vol.catalog().lookup(fs::hfsplus::kCnRootFolder, "b", bLr), fs::kFsOk);
+    ASSERT_EQ(m_vol.catalog().lookup(fs::hfsplus::kCnRootFolder, "c", cLr), fs::kFsOk);
+
+    // A corrupted thread-parent chain that cycles between b and c only --
+    // deliberately excluding both the root and the folder actually being
+    // moved (a), so the walk can never terminate by reaching either of
+    // those and must instead run to the loop's own bound.
+    corruptThreadParent(bLr.cnid, cLr.cnid);
+    corruptThreadParent(cLr.cnid, bLr.cnid);
+
+    // Simulate a long-lived, heavily soak-tested volume: nextCatalogId is
+    // huge (it only ever grows) while the real folder count stays tiny.
+    // Pre-fix, the cycle-check loop bound tracked nextCatalogId directly, so
+    // this alone would make a single corrupted-cycle rename spin through
+    // millions of blocking catalog lookups.
+    m_vol.volumeHeader().nextCatalogId = 10000000u;
+
+    const auto start = std::chrono::steady_clock::now();
+    const std::int32_t rn = m_vol.rename("/a", "/c/moved-a");
+    const auto elapsed = std::chrono::steady_clock::now() - start;
+
+    EXPECT_EQ(rn, fs::kFsErrCorrupt)
+        << "an unresolvable ancestor chain (never reaching root or the moving "
+           "folder) must report corruption once the bound is exhausted";
+    EXPECT_LT(elapsed, std::chrono::seconds(2))
+        << "cycle check should bound its walk to the volume's own folder count";
 }
 
