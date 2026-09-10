@@ -20,6 +20,14 @@ namespace fs
                                                std::uint8_t *out, std::uint16_t outMax,
                                                std::uint16_t &outLen)
         {
+            // nameLen is caller-supplied and, on some paths, ultimately traces back
+            // to an on-disk value; reject it before the size math below, which
+            // otherwise truncates (4 + 2 + nameLen*2) to uint16_t and can wrap to a
+            // tiny "need" that then lets the write loop run far past outMax.
+            if (nameLen > kMaxUtf16Name)
+            {
+                return kFsErrInvalid;
+            }
             const std::uint16_t need = static_cast<std::uint16_t>(4 + 2 + nameLen * 2);
             if (out == nullptr || outMax < need)
             {
@@ -683,6 +691,14 @@ namespace fs
                                catalogKeyCompare, &ctx);
             if (it != kFsOk)
             {
+                // Roll back the primary record: a file/folder entry with no
+                // matching thread record breaks lookupThread()/rename()/fsck
+                // for its CNID and leaves the parent's valence unadjusted for
+                // an entry that would otherwise remain enumerable.
+                std::uint16_t primaryKeyLen = 0;
+                encodeCatalogKey(parentCnid, nameBe, nameLen, m_keyScratch.data(),
+                                 static_cast<std::uint16_t>(m_keyScratch.size()), primaryKeyLen);
+                (void)m_tree->remove(m_keyScratch.data(), primaryKeyLen, catalogKeyCompare, &ctx);
                 return it;
             }
 
@@ -1040,16 +1056,13 @@ namespace fs
             CatalogCompareCtx ctx{m_caseSensitive};
 
             std::uint16_t keyLen = 0;
-            encodeCatalogKey(parentCnid, m_nameScratch.data(), n, m_keyScratch.data(),
-                             static_cast<std::uint16_t>(m_keyScratch.size()), keyLen);
 
-            const std::int32_t rr =
-                m_tree->remove(m_keyScratch.data(), keyLen, catalogKeyCompare, &ctx);
-            if (rr != kFsOk)
-            {
-                return rr;
-            }
-
+            // Remove the thread record first: if this fails, the primary
+            // record is untouched and the catalog is unchanged. Removing
+            // them in the opposite order (as before) could delete the
+            // primary record, then fail to remove its thread record,
+            // leaving a dangling thread pointing at a now-nonexistent
+            // entry with the parent's valence never decremented.
             if (lr.recordType == kCatalogFolderRecord || lr.recordType == kCatalogFileRecord)
             {
                 encodeCatalogKey(cnid, nullptr, 0, m_keyScratch.data(),
@@ -1060,6 +1073,15 @@ namespace fs
                 {
                     return tr;
                 }
+            }
+
+            encodeCatalogKey(parentCnid, m_nameScratch.data(), n, m_keyScratch.data(),
+                             static_cast<std::uint16_t>(m_keyScratch.size()), keyLen);
+            const std::int32_t rr =
+                m_tree->remove(m_keyScratch.data(), keyLen, catalogKeyCompare, &ctx);
+            if (rr != kFsOk)
+            {
+                return rr;
             }
 
             return adjustValence(parentCnid, -1);
@@ -1143,8 +1165,17 @@ namespace fs
             if (ins != kFsOk)
             {
                 // Best-effort rollback: restore the source entry under its old key.
-                (void)insertEntry(parentCnid, oldName.data(), oldN, rec.data(), recLen, cnid,
-                                  threadType);
+                const std::int32_t rb = insertEntry(parentCnid, oldName.data(), oldN, rec.data(),
+                                                    recLen, cnid, threadType);
+                if (rb != kFsOk)
+                {
+                    // The rollback itself failed too (e.g. the volume is still
+                    // full): the entry is now gone from both the old and new
+                    // location, not merely "not moved". Report that distinctly
+                    // rather than `ins`, which would misleadingly suggest the
+                    // source is still intact under its old name.
+                    return kFsErrCorrupt;
+                }
                 return ins;
             }
             return kFsOk;

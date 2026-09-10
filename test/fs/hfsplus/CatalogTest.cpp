@@ -529,3 +529,24 @@ TEST(HfsPlusCatalogRecords, CatalogKeyIsParentIdThenUniStr255)
               fs::kFsOk);
     EXPECT_EQ(len, fs::hfsplus::kCatalogKeyMaxLength);
 }
+
+TEST(HfsPlusCatalog, EncodeCatalogKeyRejectsNameLenAboveMaximum)
+{
+    // A nameLen past kMaxUtf16Name (255) is never legitimate. Pre-fix, the
+    // buffer-size guard computed `need` as a truncating uint16_t cast of
+    // (4 + 2 + nameLen*2); nameLen=32768 wrapped that to 6, which let the
+    // write loop below run 65536 bytes into a much smaller caller buffer.
+    std::array<std::uint16_t, 4> nameBe = {1, 2, 3, 4};
+    std::array<std::uint8_t, 512> key{};
+    std::uint16_t len = 0xFFFF;
+    EXPECT_EQ(fs::hfsplus::Catalog::encodeCatalogKey(
+                  2, nameBe.data(), 32768, key.data(),
+                  static_cast<std::uint16_t>(key.size()), len),
+              fs::kFsErrInvalid);
+    EXPECT_EQ(len, 0xFFFF) << "outLen must be left untouched on rejection";
+
+    EXPECT_EQ(fs::hfsplus::Catalog::encodeCatalogKey(
+                  2, nameBe.data(), fs::hfsplus::kMaxUtf16Name + 1, key.data(),
+                  static_cast<std::uint16_t>(key.size()), len),
+              fs::kFsErrInvalid);
+}
