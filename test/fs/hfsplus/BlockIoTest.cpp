@@ -96,3 +96,69 @@ TEST_F(BlockIoTest, NullBufferReturnsInvalid)
     EXPECT_EQ(m_io.readBytes(0, nullptr, 16), fs::kFsErrInvalid);
     EXPECT_EQ(m_io.writeBytes(0, nullptr, 16), fs::kFsErrInvalid);
 }
+
+TEST_F(BlockIoTest, UnboundedByDefaultAllowsAnyInRangeAccess)
+{
+    // setTotalBlocks() is never called here (matches the pre-mount bootstrap
+    // window, before the volume header's own totalBlocks is known) -- I/O
+    // within the physical device stays unrestricted.
+    std::array<std::uint8_t, 16> buf{};
+    EXPECT_EQ(m_io.readBlock(127, buf.data(), static_cast<std::uint32_t>(buf.size())), fs::kFsOk);
+}
+
+TEST_F(BlockIoTest, RejectsBlockAtOrPastTotalBlocks)
+{
+    // 128 blocks of kDefaultBlockSize fit in the 1024-sector mock disk.
+    m_io.setTotalBlocks(10);
+
+    std::array<std::uint8_t, 16> buf{};
+    EXPECT_EQ(m_io.readBlock(9, buf.data(), static_cast<std::uint32_t>(buf.size())), fs::kFsOk);
+    EXPECT_EQ(m_io.writeBlock(9, buf.data(), static_cast<std::uint32_t>(buf.size())), fs::kFsOk);
+
+    // Block 10 is the first block past the volume's declared 10-block extent
+    // -- exactly what a corrupted extent/journal entry could point at.
+    EXPECT_EQ(m_io.readBlock(10, buf.data(), static_cast<std::uint32_t>(buf.size())),
+              fs::kFsErrCorrupt);
+    EXPECT_EQ(m_io.writeBlock(10, buf.data(), static_cast<std::uint32_t>(buf.size())),
+              fs::kFsErrCorrupt);
+
+    // A wildly out-of-range ABN (the shape a corrupted 32-bit on-disk field
+    // actually takes) must not overflow into an in-range check either.
+    EXPECT_EQ(m_io.readBlock(0xFFFFFFF0u, buf.data(), static_cast<std::uint32_t>(buf.size())),
+              fs::kFsErrCorrupt);
+    EXPECT_EQ(m_io.writeBlock(0xFFFFFFF0u, buf.data(), static_cast<std::uint32_t>(buf.size())),
+              fs::kFsErrCorrupt);
+}
+
+TEST_F(BlockIoTest, RejectsByteRangeStraddlingTotalBlocksBoundary)
+{
+    m_io.setTotalBlocks(10);
+    const std::uint64_t volumeBytes =
+        static_cast<std::uint64_t>(10) * fs::hfsplus::kDefaultBlockSize;
+
+    std::array<std::uint8_t, 32> buf{};
+    // Starts just inside the volume but the requested length runs past its end
+    // -- the shape Journal's block_list_header replay produces for a
+    // corrupted/oversized entry.
+    EXPECT_EQ(m_io.readBytes(volumeBytes - 16, buf.data(), static_cast<std::uint32_t>(buf.size())),
+              fs::kFsErrCorrupt);
+    EXPECT_EQ(m_io.writeBytes(volumeBytes - 16, buf.data(), static_cast<std::uint32_t>(buf.size())),
+              fs::kFsErrCorrupt);
+
+    // Fully in range must still succeed.
+    EXPECT_EQ(m_io.readBytes(volumeBytes - 32, buf.data(), static_cast<std::uint32_t>(buf.size())),
+              fs::kFsOk);
+}
+
+TEST_F(BlockIoTest, RebindResetsTotalBlocksBound)
+{
+    m_io.setTotalBlocks(1);
+    std::array<std::uint8_t, 16> buf{};
+    ASSERT_EQ(m_io.readBlock(5, buf.data(), static_cast<std::uint32_t>(buf.size())),
+              fs::kFsErrCorrupt);
+
+    // A fresh bind() (the pre-mount bootstrap pattern) must not leave a stale
+    // bound from a previous mount/format in place.
+    m_io.bind(&test::g_mockBlockDev, fs::hfsplus::kDefaultBlockSize);
+    EXPECT_EQ(m_io.readBlock(5, buf.data(), static_cast<std::uint32_t>(buf.size())), fs::kFsOk);
+}

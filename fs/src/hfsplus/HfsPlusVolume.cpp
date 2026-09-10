@@ -753,6 +753,10 @@ namespace fs
                 return kFsErrCorrupt;
             }
             m_io.bind(m_dev, m_vh.blockSize, m_io.volumeByteOffset());
+            // Every subsequent read/write (B-tree nodes, extents, journal replay,
+            // fork data) now trusts this bound instead of letting a corrupted
+            // extent/journal entry resolve to an arbitrary out-of-range block.
+            m_io.setTotalBlocks(m_vh.totalBlocks);
 
             m_readOnly = (m_vh.attributes & kAttrSoftwareLock) != 0;
 
@@ -1016,6 +1020,7 @@ namespace fs
             m_vh.modifyDate = m_vh.createDate;
             m_vh.blockSize = kDefaultBlockSize;
             m_vh.totalBlocks = totalBlocks;
+            m_io.setTotalBlocks(totalBlocks);
             // The final allocation block holds the alternate volume header, so it is
             // never available to files.
             m_vh.freeBlocks = totalBlocks - abnUserStart - 1;
