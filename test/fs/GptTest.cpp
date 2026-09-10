@@ -124,6 +124,47 @@ TEST(GptTest, FindAppleHfsPartition)
     EXPECT_EQ(count, kPartCount);
 }
 
+TEST(GptTest, FindAppleHfsPartitionRejectsCorruptedEntryLba)
+{
+    // A single bit-flip confined to the partition entry's "last LBA" field
+    // (offset 40) must be caught by the entry-array CRC32 -- the type GUID,
+    // first LBA, and the volume-header magic at the (unaffected) first LBA
+    // would otherwise all still look valid, letting a corrupted, inflated
+    // sectorCount through with kFsOk.
+    constexpr std::uint32_t kDiskSectors = 600000;
+    constexpr std::uint32_t kPartFirst = 40;
+    constexpr std::uint32_t kPartCount = 100000;
+    initMockDisk(kDiskSectors);
+    ASSERT_EQ(fs::writeProtectiveGptForHfsPlus(&g_mockBlockDev, kPartFirst, kPartCount), fs::kFsOk);
+
+    std::uint8_t *vh = g_mockDisk.storage.data() + (kPartFirst + 2) * fs::kSectorSize;
+    vh[0] = 'H';
+    vh[1] = '+';
+
+    std::uint8_t *entry = g_mockDisk.storage.data() + 2 * fs::kSectorSize;
+    entry[40] ^= 0x01;
+
+    std::uint32_t first = 0;
+    std::uint32_t count = 0;
+    EXPECT_EQ(fs::findAppleHfsPartition(&g_mockBlockDev, &first, &count), fs::kFsErrCorrupt);
+}
+
+TEST(GptTest, FindAppleHfsPartitionRejectsCorruptedHeader)
+{
+    // A bit-flip in the header itself (e.g. entryLba) must be caught by the
+    // header's own CRC32 before any of its fields are trusted.
+    constexpr std::uint32_t kDiskSectors = 600000;
+    initMockDisk(kDiskSectors);
+    ASSERT_EQ(fs::writeProtectiveGptForHfsPlus(&g_mockBlockDev, 40, 100000), fs::kFsOk);
+
+    std::uint8_t *hdr = g_mockDisk.storage.data() + 1 * fs::kSectorSize;
+    hdr[72] ^= 0x01;  // entryLba field
+
+    std::uint32_t first = 0;
+    std::uint32_t count = 0;
+    EXPECT_EQ(fs::findAppleHfsPartition(&g_mockBlockDev, &first, &count), fs::kFsErrCorrupt);
+}
+
 TEST(GptTest, RejectsPartitionPastUsableRegion)
 {
     initMockDisk(1000);
