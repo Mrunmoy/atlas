@@ -10,6 +10,7 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <vector>
@@ -1226,6 +1227,26 @@ TEST_F(HfsPlusVolumeTest, CheckDetectsFileCountMismatch)
     errors = 0;
     EXPECT_EQ(m_vol.check(errors), fs::kFsErrCorrupt);
     EXPECT_GT(errors, 0u);
+}
+
+TEST_F(HfsPlusVolumeTest, CheckBoundsWalkForCorruptedExtentBlockCount)
+{
+    formatAndMount();
+    ASSERT_EQ(m_vol.mkdir("/d"), fs::kFsOk);
+
+    // A corrupted/crafted extent blockCount is an untrusted on-disk field
+    // (up to 4 billion); check() must not spend anywhere near that many
+    // AllocationBitmap::isUsed() iterations walking a single extent.
+    m_vol.volumeHeader().catalogFile.extents[0].blockCount = 0xFFFFFFFFu;
+
+    std::uint32_t errors = 0;
+    const auto start = std::chrono::steady_clock::now();
+    EXPECT_EQ(m_vol.check(errors), fs::kFsErrCorrupt);
+    const auto elapsed = std::chrono::steady_clock::now() - start;
+
+    EXPECT_GT(errors, 0u);
+    EXPECT_LT(elapsed, std::chrono::seconds(2))
+        << "check() should bound its walk to the volume's own total block count";
 }
 
 TEST_F(HfsPlusVolumeTest, CheckDetectsCorruptVolumeHeaderSignature)

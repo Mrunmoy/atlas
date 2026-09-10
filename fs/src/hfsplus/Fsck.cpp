@@ -3,6 +3,7 @@
 #include "fs/hfsplus/Endian.h"
 #include "fs/hfsplus/HfsPlusVolume.h"
 
+#include <algorithm>
 #include <array>
 #include <cstring>
 
@@ -22,6 +23,7 @@ namespace fs
 
             void markForkUsed(AllocationBitmap &alloc, const ForkData &fork, std::uint32_t &errors)
             {
+                const std::uint32_t totalBlocks = alloc.totalBlocks();
                 for (std::uint32_t i = 0; i < 8; ++i)
                 {
                     const Extent &e = fork.extents[i];
@@ -29,7 +31,16 @@ namespace fs
                     {
                         break;
                     }
-                    for (std::uint32_t b = 0; b < e.blockCount; ++b)
+                    // blockCount is an untrusted on-disk field (up to 4 billion);
+                    // no legitimate extent ever needs more iterations than the
+                    // volume's own total block count, so cap the walk there
+                    // instead of looping for an effectively unbounded time.
+                    const std::uint32_t count = std::min(e.blockCount, totalBlocks);
+                    if (count < e.blockCount)
+                    {
+                        noteError(errors);
+                    }
+                    for (std::uint32_t b = 0; b < count; ++b)
                     {
                         if (!alloc.isUsed(e.startBlock + b))
                         {
