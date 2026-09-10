@@ -3459,10 +3459,36 @@ namespace fs
                 return kFsOk;
             }
 
+            // Not found: this is a mutating path (creates a new catalog folder
+            // record) reachable from read-only callers too (open()/stat()
+            // resolving a hard link whose Private Data folder is missing).
+            // Refuse on a read-only mount, and open our own journal
+            // transaction only if the caller (e.g. link()) hasn't already
+            // begun one -- a nested begin() would reset the outer
+            // transaction's already-staged blocks (Journal::begin() always
+            // clears m_entryCount).
+            if (m_readOnly)
+            {
+                return kFsErrReadOnly;
+            }
+            const bool ownTransaction = !m_journal.inTransaction();
+            if (ownTransaction)
+            {
+                const std::int32_t jb = m_journal.begin();
+                if (jb != kFsOk)
+                {
+                    return jb;
+                }
+            }
+
             CatalogFolderRecord fr{};
             const std::int32_t aid = allocateCatalogId(fr.folderId);
             if (aid != kFsOk)
             {
+                if (ownTransaction)
+                {
+                    (void)m_journal.abort();
+                }
                 return aid;
             }
             fr.createDate = MacTime::now();
@@ -3480,10 +3506,23 @@ namespace fs
                 m_catalog.createFolderRecordUtf16(kCnRootFolder, name.data(), nameLen, fr);
             if (cr != kFsOk)
             {
+                if (ownTransaction)
+                {
+                    (void)m_journal.abort();
+                }
                 return cr;
             }
             ++m_vh.folderCount;
             outCnid = fr.folderId;
+
+            if (ownTransaction)
+            {
+                const std::int32_t jc = m_journal.commit();
+                if (jc != kFsOk)
+                {
+                    return jc;
+                }
+            }
             return kFsOk;
         }
 
@@ -3723,6 +3762,22 @@ namespace fs
             if (isSymLinkMode(oldFr.permissions.fileMode))
             {
                 return kFsErrInvalid;
+            }
+            // link() moves the source's catalog entry into the Private Data
+            // folder (or bumps an existing inode's link count) -- exactly the
+            // kind of catalog-identity change remove() also guards against
+            // racing with an open, dirty OpenSlot that still targets the old
+            // (parent, name) and would splice a stale write into the wrong
+            // record on close().
+            // link() moves the source's catalog entry into the Private Data
+            // folder (or bumps an existing inode's link count) -- exactly the
+            // kind of catalog-identity change remove() also guards against
+            // racing with an open, dirty OpenSlot that still targets the old
+            // (parent, name) and would splice a stale write into the wrong
+            // record on close().
+            if (isFileOpen(oldFr.fileId, oldParent, oldName))
+            {
+                return kFsErrBusy;
             }
 
             std::uint32_t newParent = 0;

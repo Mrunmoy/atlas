@@ -163,3 +163,24 @@ TEST_F(LinksPermsTest, HardLinkThirdNameIncrements)
     ASSERT_EQ(m_vol.close(h), fs::kFsOk);
     ASSERT_EQ(m_vol.remove("/c.txt"), fs::kFsOk);
 }
+
+TEST_F(LinksPermsTest, LinkOnOpenFileReturnsBusy)
+{
+    createFileWithPayload("/orig.txt", "abc");
+
+    const std::int32_t h = m_vol.open("/orig.txt", fs::kFsWrite | fs::kFsRead);
+    ASSERT_GE(h, 0);
+
+    // link() moves the source's catalog entry (or bumps an inode's link
+    // count) while an OpenSlot still targets the old (parent, name) --
+    // exactly the race remove() already guards against with isFileOpen().
+    EXPECT_EQ(m_vol.link("/orig.txt", "/other.txt"), fs::kFsErrBusy);
+    fs::FileStat st{};
+    EXPECT_EQ(m_vol.stat("/other.txt", st), fs::kFsErrNotFound);
+
+    ASSERT_EQ(m_vol.close(h), fs::kFsOk);
+
+    // Once closed, the same link() succeeds normally.
+    EXPECT_EQ(m_vol.link("/orig.txt", "/other.txt"), fs::kFsOk);
+    EXPECT_EQ(m_vol.stat("/other.txt", st), fs::kFsOk);
+}
