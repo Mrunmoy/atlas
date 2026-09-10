@@ -279,7 +279,11 @@ namespace fs
                     loadNative32(hdrCopy + kAppleJnlChecksumOffset, littleEndian);
                 std::memset(hdrCopy + kAppleJnlChecksumOffset, 0, 4);
                 const std::uint32_t calc = appleChecksum(hdrCopy, kAppleJnlJhdrSizeOffset + 4);
-                if (stored != 0 && stored != calc)
+                // A stored checksum of exactly 0 is not "not present" -- real
+                // macOS always computes and stores a real checksum, so a zero
+                // value here is corruption (or a crafted header trying to
+                // bypass validation), not a legitimate legacy convention.
+                if (stored != calc)
                 {
                     return kFsErrCorrupt;
                 }
@@ -468,7 +472,11 @@ namespace fs
                         std::memcpy(blCopy, m_staging, blhdrSize);
                         std::memset(blCopy + kBlhdrChecksumOffset, 0, 4);
                         const std::uint32_t calc = appleChecksum(blCopy, blhdrSize);
-                        if (storedCk != 0 && storedCk != calc)
+                        // See readAppleHeader(): a stored checksum of exactly 0
+                        // is corruption, not "not present" -- accepting it here
+                        // let a corrupted block_list_header with bogus
+                        // numBlocks/binfo/sector/bsize fields through unverified.
+                        if (storedCk != calc)
                         {
                             return kFsErrCorrupt;
                         }

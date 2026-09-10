@@ -314,6 +314,59 @@ TEST_F(JournalTest, AppleJournalInjectFailLeavesDirtyAndReplayRestores)
     EXPECT_EQ(std::memcmp(restored.data(), updated.data(), updated.size()), 0);
 }
 
+TEST_F(JournalTest, AppleJournalRejectsZeroChecksumHeader)
+{
+    static constexpr std::uint32_t kJibAbn = 100;
+    static constexpr std::uint32_t kJournalAbn = 101;
+    static constexpr std::uint32_t kJournalBlocks = 32;
+    static constexpr std::uint32_t kTargetAbn = 50;
+
+    const std::uint64_t jOff =
+        static_cast<std::uint64_t>(kJournalAbn) * fs::hfsplus::kDefaultBlockSize;
+    const std::uint64_t jSize =
+        static_cast<std::uint64_t>(kJournalBlocks) * fs::hfsplus::kDefaultBlockSize;
+
+    fs::hfsplus::Journal apple;
+    apple.bindApple(&m_io, kJibAbn, m_staging.data(), jOff, jSize);
+    ASSERT_EQ(apple.createEmpty(), fs::kFsOk);
+
+    std::array<std::uint8_t, fs::hfsplus::kDefaultBlockSize> updated{};
+    updated.fill(0xBB);
+    ASSERT_EQ(apple.begin(), fs::kFsOk);
+    ASSERT_EQ(apple.logBlock(kTargetAbn, updated.data(), static_cast<std::uint32_t>(updated.size())),
+              fs::kFsOk);
+    apple.setInjectFailAfterJournalWrite(true);
+    EXPECT_EQ(apple.commit(), fs::kFsErrIo);
+    EXPECT_TRUE(apple.dirty());
+    apple.setInjectFailAfterJournalWrite(false);
+
+    std::array<std::uint8_t, fs::hfsplus::kDefaultBlockSize> cleared{};
+    cleared.fill(0);
+    ASSERT_EQ(
+        m_io.writeBlock(kTargetAbn, cleared.data(), static_cast<std::uint32_t>(cleared.size())),
+        fs::kFsOk);
+
+    // Corrupt the on-disk journal_header checksum to exactly 0, leaving every
+    // other field (including start/end/size/blhdrSize/jhdrSize) untouched and
+    // internally consistent -- this is exactly the shape a bit-flip or a
+    // crafted header could produce, and must no longer be treated as
+    // "checksum not present".
+    std::array<std::uint8_t, 4> zero{0, 0, 0, 0};
+    ASSERT_EQ(m_io.writeBytes(jOff + fs::hfsplus::kAppleJnlChecksumOffset, zero.data(),
+                              static_cast<std::uint32_t>(zero.size())),
+              fs::kFsOk);
+
+    EXPECT_EQ(apple.replay(), fs::kFsErrCorrupt);
+
+    // The transaction must not have been applied: replay was refused before
+    // ever touching the target block.
+    std::array<std::uint8_t, fs::hfsplus::kDefaultBlockSize> afterReplay{};
+    ASSERT_EQ(m_io.readBlock(kTargetAbn, afterReplay.data(),
+                             static_cast<std::uint32_t>(afterReplay.size())),
+              fs::kFsOk);
+    EXPECT_EQ(std::memcmp(afterReplay.data(), cleared.data(), cleared.size()), 0);
+}
+
 TEST_F(JournalTest, AppleJournalWrappedTransactionReplays)
 {
     static constexpr std::uint32_t kJibAbn = 100;
@@ -348,6 +401,11 @@ TEST_F(JournalTest, AppleJournalWrappedTransactionReplays)
                            static_cast<std::uint64_t>(kTargetAbn) *
                                (fs::hfsplus::kDefaultBlockSize / fs::kSectorSize));
     fs::hfsplus::storeBe32(hdr.data() + 16 + 16 + 8, bsize);
+    // block_list_header.checksum lives at offset 8; it must be a real,
+    // non-zero checksum -- Journal::applyAppleTransaction() no longer treats
+    // a stored 0 as "not present" (see PR #19 review finding #18).
+    const std::uint32_t blhdrCk = fs::hfsplus::Journal::appleChecksum(hdr.data(), blhdr);
+    fs::hfsplus::storeBe32(hdr.data() + 8, blhdrCk);
 
     const std::uint32_t first = static_cast<std::uint32_t>(
         std::min(static_cast<std::uint64_t>(blhdr), jSize - start));
