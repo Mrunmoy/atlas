@@ -1,6 +1,7 @@
 #include "fs/hfsplus/Journal.h"
 
 #include "fs/hfsplus/Endian.h"
+#include "fs/hfsplus/FsCcmScratch.h"
 
 #include <algorithm>
 #include <cstring>
@@ -162,7 +163,7 @@ namespace fs
                 return kFsErrInvalid;
             }
 
-            std::array<std::uint8_t, kMaxAllocationBlockSize> block{};
+            auto &block = fsIoScratch();
             const std::int32_t rc =
                 m_io->readBlock(m_infoBlockAbn, block.data(), m_io->blockSize());
             if (rc != kFsOk)
@@ -191,7 +192,7 @@ namespace fs
                 return kFsErrInvalid;
             }
 
-            std::array<std::uint8_t, kMaxAllocationBlockSize> block{};
+            auto &block = fsIoScratch();
             std::memset(block.data(), 0, block.size());
             storeBe32(block.data() + kJournalInfoMagicOffset, kJournalMagic);
             storeBe32(block.data() + kJournalInfoFlagsOffset, dirty ? kJournalInfoDirty : 0);
@@ -294,7 +295,7 @@ namespace fs
         std::int32_t Journal::createEmptyApple()
         {
             // JournalInfoBlock: in-FS journal at m_appleOffset / m_appleSize.
-            std::array<std::uint8_t, kMaxAllocationBlockSize> jib{};
+            auto &jib = fsIoScratch();
             std::memset(jib.data(), 0, jib.size());
             storeBe32(jib.data() + kJibFlagsOffset, kJiJournalInFsMask);
             storeBe64(jib.data() + kJibOffsetOffset, m_appleOffset);
@@ -363,7 +364,7 @@ namespace fs
                 return writeInfoBlock(false);
             }
 
-            std::array<std::uint8_t, kMaxAllocationBlockSize> data{};
+            auto &data = fsIoScratch();
             for (std::uint32_t i = 0; i < count; ++i)
             {
                 const std::uint32_t abn = loadBe32(m_staging + 16 + i * 4);
@@ -503,7 +504,7 @@ namespace fs
                 const std::uint32_t nextOff = loadNative32(b0 + 8, littleEndian);
 
                 std::uint64_t dataOff = journalAdvance(listOff, blhdrSize, m_appleSize, jhdrSize);
-                std::array<std::uint8_t, kMaxAllocationBlockSize> data{};
+                auto &data = fsIoScratch();
                 for (std::uint16_t i = 1; i < numBlocks; ++i)
                 {
                     const std::uint8_t *bi = m_staging + kBlhdrBinfoOffset + i * kBlockInfoSize;
@@ -855,7 +856,7 @@ namespace fs
                 return kFsErrIo;
             }
 
-            std::array<std::uint8_t, kMaxAllocationBlockSize> data{};
+            auto &data = fsIoScratch();
             for (std::uint32_t i = 0; i < m_entryCount; ++i)
             {
                 const std::int32_t rr =

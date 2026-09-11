@@ -1,6 +1,7 @@
 #include "fs/hfsplus/HfsPlusVolume.h"
 
 #include "fs/hfsplus/Endian.h"
+#include "fs/hfsplus/FsCcmScratch.h"
 #include "fs/hfsplus/HotFiles.h"
 #include "fs/hfsplus/MacTime.h"
 
@@ -2271,7 +2272,7 @@ namespace fs
                 }
                 else
                 {
-                    std::array<std::uint8_t, kMaxAllocationBlockSize> scratch{};
+                    auto &scratch = fsIoScratch();
                     const std::int32_t br = m_io.readBlock(abn, scratch.data(), bs);
                     if (br != kFsOk)
                     {
@@ -2315,7 +2316,7 @@ namespace fs
                 }
                 else
                 {
-                    std::array<std::uint8_t, kMaxAllocationBlockSize> scratch{};
+                    auto &scratch = fsIoScratch();
                     const std::int32_t br = m_io.readBlock(abn, scratch.data(), bs);
                     if (br != kFsOk)
                     {

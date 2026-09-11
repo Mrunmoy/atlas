@@ -2,6 +2,7 @@
 
 #include "fs/hfsplus/BTree.h"
 #include "fs/hfsplus/Endian.h"
+#include "fs/hfsplus/FsCcmScratch.h"
 
 #include <algorithm>
 #include <array>
@@ -273,6 +274,10 @@ namespace fs
                 }
                 else
                 {
+                    // Not fsIoScratch(): this is B-tree node I/O (BTree.cpp's
+                    // readNodeInternal), which can run while a split has that
+                    // shared arena's first kMaxNodeSize bytes checked out as
+                    // g_splitSource. See FsCcmScratch.h.
                     std::array<std::uint8_t, kMaxAllocationBlockSize> scratch{};
                     const std::int32_t br = io.readBlock(abn, scratch.data(), blockSize);
                     if (br != kFsOk)
@@ -325,6 +330,8 @@ namespace fs
                 }
                 else
                 {
+                    // Not fsIoScratch(): see the identical note in readFork() above --
+                    // this is the B-tree node I/O write path.
                     std::array<std::uint8_t, kMaxAllocationBlockSize> scratch{};
                     const std::int32_t br = io.readBlock(abn, scratch.data(), blockSize);
                     if (br != kFsOk)
@@ -389,7 +396,7 @@ namespace fs
                 }
                 else
                 {
-                    std::array<std::uint8_t, kMaxAllocationBlockSize> scratch{};
+                    auto &scratch = fsIoScratch();
                     const std::int32_t br = io.readBlock(abn, scratch.data(), blockSize);
                     if (br != kFsOk)
                     {
@@ -442,7 +449,7 @@ namespace fs
                 }
                 else
                 {
-                    std::array<std::uint8_t, kMaxAllocationBlockSize> scratch{};
+                    auto &scratch = fsIoScratch();
                     const std::int32_t br = io.readBlock(abn, scratch.data(), blockSize);
                     if (br != kFsOk)
                     {
