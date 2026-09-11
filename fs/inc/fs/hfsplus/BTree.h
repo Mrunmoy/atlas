@@ -119,6 +119,16 @@ namespace fs
             };
 
             std::uint32_t allocateNodeFromMap();
+
+            // Grows the fork (via the extend handler) until at least `need`
+            // nodes are free, or returns kFsErrDiskFull if that isn't
+            // possible. Split paths must call this BEFORE committing to a
+            // split they cannot safely unwind partway through -- checking
+            // freeNodes and failing immediately, without ever attempting to
+            // grow first, silently caps the tree at whatever node budget it
+            // happened to start with.
+            std::int32_t ensureFreeNodes(std::uint32_t need);
+
             std::int32_t readNodeInternal(std::uint32_t nodeNum, std::uint8_t *buf);
             std::int32_t writeNodeInternal(std::uint32_t nodeNum, const std::uint8_t *buf);
 

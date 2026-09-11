@@ -288,6 +288,19 @@ namespace fs
                             noteError(errorCount);
                         }
                     }
+                    else
+                    {
+                        // P2-5: the walk was capped before visiting every
+                        // catalog record, so `files`/`folders` are partial
+                        // counts -- comparing them against the volume
+                        // header's true totals would be meaningless (a
+                        // spurious match is as likely as a spurious
+                        // mismatch). Report the check as incomplete rather
+                        // than silently returning kFsOk on a volume whose
+                        // catalog might actually be inconsistent with its
+                        // header.
+                        noteError(errorCount);
+                    }
                 }
             }
 
@@ -388,7 +401,18 @@ namespace fs
                 BTree hotTree{};
                 hotTree.bind(&m_io, &m_hotFilesFork, m_attributesNodeBuf.data());
                 BtHeader hh{};
-                if (hotTree.readHeader(hh) != kFsOk || hh.nodeSize == 0)
+                // P3-7: previously only checked readHeader()'s own success and
+                // nodeSize != 0, with no cross-check of the header's internal
+                // consistency (freeNodes/totalNodes) or the root node itself --
+                // unlike the catalog/attributes walks above, which read
+                // through their trees and so benefit from BTree's own
+                // record-table validation catching a hostile/corrupted node.
+                if (hotTree.readHeader(hh) != kFsOk || hh.nodeSize == 0 ||
+                    hh.freeNodes > hh.totalNodes)
+                {
+                    noteError(errorCount);
+                }
+                else if (hh.root != 0 && hotTree.readNode(hh.root) != kFsOk)
                 {
                     noteError(errorCount);
                 }

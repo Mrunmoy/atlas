@@ -75,6 +75,47 @@ TEST(HfsPlusVolumeHeader, DecodeRejectsBadSignature)
     EXPECT_FALSE(decodeVolumeHeader(raw.data(), vh));
 }
 
+TEST(HfsPlusVolumeHeader, DecodeRejectsNonPowerOfTwoOrTooSmallBlockSize)
+{
+    // P3-9: only the signature-rejection branch was previously tested; the
+    // blockSize half of decodeVolumeHeader's return-value contract
+    // (power-of-two AND >= 512) had no negative test at all.
+    std::array<std::uint8_t, kVolumeHeaderSize> raw{};
+
+    VolumeHeader tooSmall{};
+    tooSmall.signature = kSigHfsPlus;
+    tooSmall.version = kVersionHfsPlus;
+    tooSmall.blockSize = 256;  // < 512
+    encodeVolumeHeader(raw.data(), tooSmall);
+    VolumeHeader out{};
+    EXPECT_FALSE(decodeVolumeHeader(raw.data(), out));
+
+    VolumeHeader notPow2{};
+    notPow2.signature = kSigHfsPlus;
+    notPow2.version = kVersionHfsPlus;
+    notPow2.blockSize = 4097;  // not a power of two
+    encodeVolumeHeader(raw.data(), notPow2);
+    EXPECT_FALSE(decodeVolumeHeader(raw.data(), out));
+}
+
+TEST(HfsPlusVolumeHeader, DecodeRejectsBlockSizeAboveMaximum)
+{
+    // P2-7: decodeVolumeHeader only checked the power-of-two/>=512 half of
+    // the contract, not the upper bound (kMaxAllocationBlockSize) the same
+    // header format declares -- a corrupted/crafted blockSize of e.g.
+    // 0x80000000 (still a valid power of two, still >= 512) previously
+    // passed this foundational decode routine as "structurally valid".
+    std::array<std::uint8_t, kVolumeHeaderSize> raw{};
+    VolumeHeader huge{};
+    huge.signature = kSigHfsPlus;
+    huge.version = kVersionHfsPlus;
+    huge.blockSize = 0x80000000u;
+    encodeVolumeHeader(raw.data(), huge);
+
+    VolumeHeader out{};
+    EXPECT_FALSE(decodeVolumeHeader(raw.data(), out));
+}
+
 TEST(HfsPlusVolumeHeader, ForkDataLayoutGoldenBytes)
 {
     ForkData fork{};

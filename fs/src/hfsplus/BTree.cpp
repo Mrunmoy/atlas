@@ -1125,6 +1125,68 @@ namespace fs
             return writeNodeInternal(0, g_splitSource.data());
         }
 
+        std::int32_t BTree::ensureFreeNodes(std::uint32_t need)
+        {
+            if (m_header.freeNodes >= need)
+            {
+                return kFsOk;
+            }
+
+            // allocateNode() only takes the "grow the fork" branch once the
+            // free-node map is fully exhausted (allocateNodeFromMap returns 0
+            // only when freeNodes==0); a nonzero-but-insufficient freeNodes
+            // (e.g. 2 free, 3 needed for a multi-level split cascade) would
+            // otherwise let allocateNode() keep quietly recycling the same
+            // handful of existing free nodes forever. Drain what's currently
+            // free first (remembering the node numbers) so the next call is
+            // forced to grow, then hand everything back.
+            std::array<std::uint32_t, 8> drained{};
+            std::uint32_t drainedCount = 0;
+            std::int32_t result = kFsOk;
+
+            while (m_header.freeNodes > 0 && result == kFsOk)
+            {
+                if (drainedCount >= drained.size())
+                {
+                    result = kFsErrCorrupt;
+                    break;
+                }
+                const std::uint32_t n = allocateNode();
+                if (n == 0)
+                {
+                    result = kFsErrDiskFull;
+                    break;
+                }
+                drained[drainedCount++] = n;
+            }
+
+            while (result == kFsOk && m_header.freeNodes < need)
+            {
+                if (drainedCount >= drained.size())
+                {
+                    result = kFsErrCorrupt;
+                    break;
+                }
+                const std::uint32_t n = allocateNode();
+                if (n == 0)
+                {
+                    result = kFsErrDiskFull;
+                    break;
+                }
+                drained[drainedCount++] = n;
+            }
+
+            for (std::uint32_t i = 0; i < drainedCount; ++i)
+            {
+                const std::int32_t fr = freeNode(drained[i]);
+                if (fr != kFsOk && result == kFsOk)
+                {
+                    result = fr;
+                }
+            }
+            return result;
+        }
+
         std::int32_t BTree::splitLeaf(std::uint32_t leafNum, const std::uint8_t *key,
                                       std::uint16_t keyLen, const std::uint8_t *data,
                                       std::uint16_t dataLen, KeyCompare cmp, void *ctx,
@@ -1520,9 +1582,12 @@ namespace fs
                 return writeHeader(m_header);
             }
 
-            if (m_header.freeNodes < 1)
             {
-                return kFsErrDiskFull;
+                const std::int32_t ef = ensureFreeNodes(1);
+                if (ef != kFsOk)
+                {
+                    return ef;
+                }
             }
 
             std::array<std::uint8_t, kCatalogKeyMaxLength> promoteKey{};
@@ -1537,9 +1602,12 @@ namespace fs
 
             if (nodeNum == m_header.root)
             {
-                if (m_header.freeNodes < 1)
                 {
-                    return kFsErrDiskFull;
+                    const std::int32_t ef = ensureFreeNodes(1);
+                    if (ef != kFsOk)
+                    {
+                        return ef;
+                    }
                 }
                 const std::uint32_t newRoot = allocateNode();
                 if (newRoot == 0)
@@ -1678,9 +1746,17 @@ namespace fs
                 }
             }
 
-            if (m_fork == nullptr || m_header.freeNodes < nodesNeeded)
+            if (m_fork == nullptr)
             {
                 return kFsErrDiskFull;
+            }
+            if (m_header.freeNodes < nodesNeeded)
+            {
+                const std::int32_t ef = ensureFreeNodes(nodesNeeded);
+                if (ef != kFsOk)
+                {
+                    return ef;
+                }
             }
 
             std::array<std::uint8_t, kCatalogKeyMaxLength> promoteKey{};

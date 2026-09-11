@@ -1741,3 +1741,52 @@ TEST_F(HfsPlusVolumeTest, RenameToDifferentCaseOfSamePathStillRenames)
     ASSERT_EQ(m_vol.catalog().lookup(fs::hfsplus::kCnRootFolder, "A.txt", lr), fs::kFsOk);
 }
 
+TEST_F(HfsPlusVolumeTest, CheckReportsIncompleteWhenCatalogWalkIsCapped)
+{
+    // P2-5: Fsck's catalog leaf walk caps at kMaxWalk (4096) records. Below
+    // that cap, the fix is a no-op (still compares files/folders against the
+    // volume header). Past it, a genuine fileCount/folderCount mismatch was
+    // previously silently skipped and check() could return kFsOk on a
+    // catalog whose header disagreed with reality -- it must now report the
+    // check as incomplete (kFsErrCorrupt) instead of false confidence.
+    test::initMockDisk(262144);  // 128 MiB: room for 4096+ catalog entries.
+    ASSERT_EQ(m_vol.format(), fs::kFsOk);
+    ASSERT_EQ(m_vol.mount(), fs::kFsOk);
+
+    constexpr std::uint32_t kFileCount = 4200;  // > Fsck's kMaxWalk
+    for (std::uint32_t i = 0; i < kFileCount; ++i)
+    {
+        char path[32];
+        std::snprintf(path, sizeof(path), "/f%05u", i);
+        ASSERT_EQ(m_vol.mkdir(path), fs::kFsOk) << "i=" << i;
+    }
+
+    std::uint32_t errors = 0;
+    EXPECT_EQ(m_vol.check(errors), fs::kFsErrCorrupt);
+    EXPECT_GT(errors, 0u);
+}
+
+
+TEST_F(HfsPlusVolumeTest, CheckDetectsCorruptHotFilesHeader)
+{
+    // P3-7: the Hot Files B-tree header check only verified readHeader()'s
+    // own success and nodeSize != 0 -- no cross-check of the header's
+    // internal consistency. Corrupt freeNodes to exceed totalNodes (an
+    // invariant BTree::allocateNode itself relies on elsewhere) via the
+    // normal file API against the real ".hotfiles.btree" pass-through file.
+    ASSERT_EQ(m_vol.format(), fs::kFsOk);
+    ASSERT_EQ(m_vol.mount(), fs::kFsOk);
+
+    const std::int32_t h = m_vol.open("/.hotfiles.btree", fs::kFsRead | fs::kFsWrite);
+    ASSERT_GE(h, 0);
+    constexpr std::int32_t kFreeNodesOffset =
+        static_cast<std::int32_t>(fs::hfsplus::kBtNodeDescSize) + 26;
+    ASSERT_EQ(m_vol.seek(h, kFreeNodesOffset, fs::kSeekSet), kFreeNodesOffset);
+    const std::uint8_t bogusFreeNodes[4] = {0xFF, 0xFF, 0xFF, 0xFF};
+    ASSERT_EQ(m_vol.write(h, bogusFreeNodes, 4), 4);
+    ASSERT_EQ(m_vol.close(h), fs::kFsOk);
+
+    std::uint32_t errors = 0;
+    EXPECT_EQ(m_vol.check(errors), fs::kFsErrCorrupt);
+    EXPECT_GT(errors, 0u);
+}

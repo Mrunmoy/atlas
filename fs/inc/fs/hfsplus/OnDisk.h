@@ -437,7 +437,12 @@ namespace fs
             readForkData(raw + 272, vh.catalogFile);
             readForkData(raw + 352, vh.attributesFile);
             readForkData(raw + 432, vh.startupFile);
-            return vh.blockSize >= 512 && (vh.blockSize & (vh.blockSize - 1)) == 0;
+            // P2-7: validate the full contract (power-of-two, >= 512, AND
+            // <= kMaxAllocationBlockSize) here in the single foundational
+            // decode routine, rather than relying on every caller to
+            // separately re-check the upper bound afterward.
+            return vh.blockSize >= 512 && vh.blockSize <= kMaxAllocationBlockSize &&
+                   (vh.blockSize & (vh.blockSize - 1)) == 0;
         }
 
         inline void encodeVolumeHeader(std::uint8_t *raw, const VolumeHeader &vh)
