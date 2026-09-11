@@ -9,6 +9,42 @@
 
 namespace
 {
+    void storeLe32(std::uint8_t *p, std::uint32_t v)
+    {
+        p[0] = static_cast<std::uint8_t>(v);
+        p[1] = static_cast<std::uint8_t>(v >> 8);
+        p[2] = static_cast<std::uint8_t>(v >> 16);
+        p[3] = static_cast<std::uint8_t>(v >> 24);
+    }
+
+    void storeBe32(std::uint8_t *p, std::uint32_t v)
+    {
+        p[0] = static_cast<std::uint8_t>(v >> 24);
+        p[1] = static_cast<std::uint8_t>(v >> 16);
+        p[2] = static_cast<std::uint8_t>(v >> 8);
+        p[3] = static_cast<std::uint8_t>(v);
+    }
+
+    // A minimal, hand-built (not really zlib-compressed) type-4 resource
+    // buffer using the "stored" marker (0xFF + raw bytes) for its one block,
+    // so decodeZlibResource's bounds checks can be exercised precisely
+    // without needing a real zlib bitstream. Valid as constructed; each test
+    // below corrupts exactly one field.
+    std::array<std::uint8_t, 40> makeValidZlibResourceBuf()
+    {
+        std::array<std::uint8_t, 40> rsrc{};
+        storeBe32(rsrc.data() + 0, 12);              // headerSize (big-endian)
+        storeLe32(rsrc.data() + 16, 1);               // numBlocks (table = 16)
+        storeLe32(rsrc.data() + 20, 12);              // entry0.off (relative to table)
+        storeLe32(rsrc.data() + 24, 5);               // entry0.sz (1 marker + 4 payload)
+        rsrc[28] = fs::hfsplus::kDecmpfsStoredMarker;  // block at table(16)+off(12) = 28
+        rsrc[29] = 'A';
+        rsrc[30] = 'B';
+        rsrc[31] = 'C';
+        rsrc[32] = 'D';
+        return rsrc;
+    }
+
     class DecmpfsAclTest : public ::testing::Test
     {
     protected:
@@ -254,6 +290,161 @@ TEST(DecmpfsUnit, DecodeType12LzfseResource)
         static_cast<std::uint32_t>(out.size()));
     ASSERT_EQ(n, static_cast<std::int32_t>(sizeof(payload) - 1));
     EXPECT_EQ(std::memcmp(out.data(), payload, sizeof(payload) - 1), 0);
+}
+
+TEST(DecmpfsUnit, DecodeZlibResourceRoundTripsHandBuiltStoredBuffer)
+{
+    // Sanity check for makeValidZlibResourceBuf() itself before the
+    // corrupted variants below trust it as a known-good baseline.
+    auto rsrc = makeValidZlibResourceBuf();
+    std::array<std::uint8_t, 8> out{};
+    const std::int32_t n = fs::hfsplus::decompressDecmpfsResource(
+        fs::hfsplus::kDecmpfsTypeZlibResource, 4, rsrc.data(),
+        static_cast<std::uint32_t>(rsrc.size()), out.data(), static_cast<std::uint32_t>(out.size()));
+    ASSERT_EQ(n, 4);
+    EXPECT_EQ(std::memcmp(out.data(), "ABCD", 4), 0);
+}
+
+TEST(DecmpfsUnit, DecodeZlibResourceRejectsOversizedHeaderSize)
+{
+    // P3-2: headerSize declared larger than the buffer itself.
+    auto rsrc = makeValidZlibResourceBuf();
+    storeBe32(rsrc.data() + 0, 999);
+    std::array<std::uint8_t, 8> out{};
+    EXPECT_LT(fs::hfsplus::decompressDecmpfsResource(
+                  fs::hfsplus::kDecmpfsTypeZlibResource, 4, rsrc.data(),
+                  static_cast<std::uint32_t>(rsrc.size()), out.data(),
+                  static_cast<std::uint32_t>(out.size())),
+              0);
+}
+
+TEST(DecmpfsUnit, DecodeZlibResourceRejectsNumBlocksAboveMaximum)
+{
+    // P3-2: numBlocks > 256 (the codec's own cap).
+    auto rsrc = makeValidZlibResourceBuf();
+    storeLe32(rsrc.data() + 16, 300);
+    std::array<std::uint8_t, 8> out{};
+    EXPECT_LT(fs::hfsplus::decompressDecmpfsResource(
+                  fs::hfsplus::kDecmpfsTypeZlibResource, 4, rsrc.data(),
+                  static_cast<std::uint32_t>(rsrc.size()), out.data(),
+                  static_cast<std::uint32_t>(out.size())),
+              0);
+}
+
+TEST(DecmpfsUnit, DecodeZlibResourceRejectsBlockTableEntryOffsetPastEnd)
+{
+    // P3-2: a block table entry whose off walks past rsrcLen.
+    auto rsrc = makeValidZlibResourceBuf();
+    storeLe32(rsrc.data() + 20, 999);
+    std::array<std::uint8_t, 8> out{};
+    EXPECT_LT(fs::hfsplus::decompressDecmpfsResource(
+                  fs::hfsplus::kDecmpfsTypeZlibResource, 4, rsrc.data(),
+                  static_cast<std::uint32_t>(rsrc.size()), out.data(),
+                  static_cast<std::uint32_t>(out.size())),
+              0);
+}
+
+TEST(DecmpfsUnit, DecodeZlibResourceRejectsBlockTableEntrySizePastEnd)
+{
+    // P3-2: a block table entry whose sz walks past rsrcLen.
+    auto rsrc = makeValidZlibResourceBuf();
+    storeLe32(rsrc.data() + 24, 999);
+    std::array<std::uint8_t, 8> out{};
+    EXPECT_LT(fs::hfsplus::decompressDecmpfsResource(
+                  fs::hfsplus::kDecmpfsTypeZlibResource, 4, rsrc.data(),
+                  static_cast<std::uint32_t>(rsrc.size()), out.data(),
+                  static_cast<std::uint32_t>(out.size())),
+              0);
+}
+
+TEST(DecmpfsUnit, DecodeChunkedResourceRejectsHeaderSizeBelowMinimum)
+{
+    // P3-2 (type 8/12 slot table): headerSize < 8.
+    std::array<std::uint8_t, 16> rsrc{};
+    storeLe32(rsrc.data(), 4);
+    std::array<std::uint8_t, 8> out{};
+    EXPECT_LT(fs::hfsplus::decompressDecmpfsResource(
+                  fs::hfsplus::kDecmpfsTypeLzvnResource, 4, rsrc.data(),
+                  static_cast<std::uint32_t>(rsrc.size()), out.data(),
+                  static_cast<std::uint32_t>(out.size())),
+              0);
+}
+
+TEST(DecmpfsUnit, DecodeChunkedResourceRejectsHeaderSizeNotMultipleOfFour)
+{
+    std::array<std::uint8_t, 16> rsrc{};
+    storeLe32(rsrc.data(), 9);
+    std::array<std::uint8_t, 8> out{};
+    EXPECT_LT(fs::hfsplus::decompressDecmpfsResource(
+                  fs::hfsplus::kDecmpfsTypeLzvnResource, 4, rsrc.data(),
+                  static_cast<std::uint32_t>(rsrc.size()), out.data(),
+                  static_cast<std::uint32_t>(out.size())),
+              0);
+}
+
+TEST(DecmpfsUnit, DecodeChunkedResourceRejectsDecreasingSlotEndOffset)
+{
+    // P3-2: a slot table entry whose 'end' offset is less than the current
+    // read cursor (src) -- a decreasing offset -- must be rejected, not
+    // treated as a zero/negative-length chunk.
+    std::array<std::uint8_t, 16> rsrc{};
+    storeLe32(rsrc.data(), 8);      // headerSize = 8, 1 slot, src starts at 8
+    storeLe32(rsrc.data() + 4, 3);  // slot0.end = 3, less than src (8)
+    std::array<std::uint8_t, 8> out{};
+    EXPECT_LT(fs::hfsplus::decompressDecmpfsResource(
+                  fs::hfsplus::kDecmpfsTypeLzvnResource, 4, rsrc.data(),
+                  static_cast<std::uint32_t>(rsrc.size()), out.data(),
+                  static_cast<std::uint32_t>(out.size())),
+              0);
+}
+
+TEST(DecmpfsUnit, DecodeChunkedResourceRejectsSlotEndPastBufferEnd)
+{
+    std::array<std::uint8_t, 16> rsrc{};
+    storeLe32(rsrc.data(), 8);
+    storeLe32(rsrc.data() + 4, 999);  // slot0.end far past rsrcLen
+    std::array<std::uint8_t, 8> out{};
+    EXPECT_LT(fs::hfsplus::decompressDecmpfsResource(
+                  fs::hfsplus::kDecmpfsTypeLzfseResource, 4, rsrc.data(),
+                  static_cast<std::uint32_t>(rsrc.size()), out.data(),
+                  static_cast<std::uint32_t>(out.size())),
+              0);
+}
+
+TEST(DecmpfsUnit, ParseDecmpfsHeaderRejectsBadMagic)
+{
+    std::array<std::uint8_t, fs::hfsplus::kDecmpfsHeaderSize> attr{};
+    storeLe32(attr.data(), 0xDEADBEEFu);  // not kDecmpfsMagic
+    fs::hfsplus::DecmpfsHeader out{};
+    EXPECT_EQ(fs::hfsplus::parseDecmpfsHeader(attr.data(),
+                                              static_cast<std::uint32_t>(attr.size()), out),
+              fs::kFsErrCorrupt);
+}
+
+TEST(DecmpfsUnit, ParseDecmpfsHeaderRejectsAttrLenBelowMinimum)
+{
+    std::array<std::uint8_t, fs::hfsplus::kDecmpfsHeaderSize - 1> attr{};
+    fs::hfsplus::DecmpfsHeader out{};
+    EXPECT_EQ(fs::hfsplus::parseDecmpfsHeader(attr.data(),
+                                              static_cast<std::uint32_t>(attr.size()), out),
+              fs::kFsErrCorrupt);
+}
+
+TEST(DecmpfsUnit, ParseDecmpfsHeaderRejectsUncompressedSizeAboveMaximum)
+{
+    std::array<std::uint8_t, fs::hfsplus::kDecmpfsHeaderSize> attr{};
+    storeLe32(attr.data(), fs::hfsplus::kDecmpfsMagic);
+    storeLe32(attr.data() + 4, fs::hfsplus::kDecmpfsTypeUncompressedInline);
+    const std::uint64_t tooLarge =
+        static_cast<std::uint64_t>(fs::hfsplus::kDecmpfsMaxUncompressed) + 1u;
+    for (int i = 0; i < 8; ++i)
+    {
+        attr[8 + i] = static_cast<std::uint8_t>(tooLarge >> (8 * i));
+    }
+    fs::hfsplus::DecmpfsHeader out{};
+    EXPECT_EQ(fs::hfsplus::parseDecmpfsHeader(attr.data(),
+                                              static_cast<std::uint32_t>(attr.size()), out),
+              fs::kFsErrInvalid);
 }
 
 TEST_F(DecmpfsAclTest, ReadType1DecmpfsFile)
