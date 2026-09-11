@@ -32,6 +32,82 @@ namespace
     {
         return g_mockDisk.storage.data() + lba * fs::kSectorSize;
     }
+
+    void storeLe32(std::uint8_t *p, std::uint32_t v)
+    {
+        p[0] = static_cast<std::uint8_t>(v);
+        p[1] = static_cast<std::uint8_t>(v >> 8);
+        p[2] = static_cast<std::uint8_t>(v >> 16);
+        p[3] = static_cast<std::uint8_t>(v >> 24);
+    }
+
+    void storeLe64(std::uint8_t *p, std::uint64_t v)
+    {
+        for (int i = 0; i < 8; ++i)
+        {
+            p[i] = static_cast<std::uint8_t>(v >> (8 * i));
+        }
+    }
+
+    // Independent re-implementation of Gpt.cpp's private crc32() (standard
+    // CRC-32/ISO-HDLC), so this test doesn't just call the code under test to
+    // validate itself.
+    std::uint32_t crc32(const std::uint8_t *data, std::size_t len)
+    {
+        std::uint32_t crc = 0xFFFFFFFFu;
+        for (std::size_t i = 0; i < len; ++i)
+        {
+            crc ^= data[i];
+            for (int b = 0; b < 8; ++b)
+            {
+                const std::uint32_t mask = static_cast<std::uint32_t>(-(static_cast<std::int32_t>(crc & 1u)));
+                crc = (crc >> 1) ^ (0xEDB88320u & mask);
+            }
+        }
+        return ~crc;
+    }
+
+    void fillHfsPlusEntry(std::uint8_t *entry, std::uint64_t firstLba, std::uint64_t lastLba)
+    {
+        std::memset(entry, 0, 128);
+        std::memcpy(entry, fs::kGptTypeGuidAppleHfsPlus, 16);
+        storeLe64(entry + 32, firstLba);
+        storeLe64(entry + 40, lastLba);
+    }
+
+    // Recomputes and stores both the entry-array CRC32 (offset 88) and the
+    // header's own CRC32 (offset 16, computed with that field zeroed) in the
+    // primary GPT header sector, after a test has hand-edited entries.
+    void refreshGptCrcs(std::uint32_t entryLba, std::uint32_t entryCount, std::uint32_t entrySize)
+    {
+        std::uint32_t entriesCrc = 0xFFFFFFFFu;
+        {
+            const std::uint32_t entriesBytes = entryCount * entrySize;
+            const std::uint32_t entrySectors = (entriesBytes + fs::kSectorSize - 1) / fs::kSectorSize;
+            std::uint32_t crc = 0xFFFFFFFFu;
+            for (std::uint32_t s = 0; s < entrySectors; ++s)
+            {
+                const std::uint8_t *sec = sector(entryLba + s);
+                for (std::uint32_t b = 0; b < fs::kSectorSize; ++b)
+                {
+                    crc ^= sec[b];
+                    for (int bit = 0; bit < 8; ++bit)
+                    {
+                        const std::uint32_t mask =
+                            static_cast<std::uint32_t>(-(static_cast<std::int32_t>(crc & 1u)));
+                        crc = (crc >> 1) ^ (0xEDB88320u & mask);
+                    }
+                }
+            }
+            entriesCrc = ~crc;
+        }
+
+        std::uint8_t *hdr = g_mockDisk.storage.data() + 1 * fs::kSectorSize;
+        storeLe32(hdr + 88, entriesCrc);
+        storeLe32(hdr + 16, 0);
+        const std::uint32_t headerCrc = crc32(hdr, 92);
+        storeLe32(hdr + 16, headerCrc);
+    }
 }  // namespace
 
 TEST(GptTest, FormattedSectorCountUsesFullDevice)
@@ -163,6 +239,53 @@ TEST(GptTest, FindAppleHfsPartitionRejectsCorruptedHeader)
     std::uint32_t first = 0;
     std::uint32_t count = 0;
     EXPECT_EQ(fs::findAppleHfsPartition(&g_mockBlockDev, &first, &count), fs::kFsErrCorrupt);
+}
+
+TEST(GptTest, FindAppleHfsPartitionScansMultiplePartitionsAndPicksLargestValid)
+{
+    // Exercises findAppleHfsPartition's real-world scan logic: multiple
+    // partition entries present, an Apple_HFS entry with a missing H+/HX
+    // volume-header signature must be skipped even though it is the largest
+    // by sector count, and among the remaining valid Apple_HFS entries the
+    // largest one must win the tie-break.
+    constexpr std::uint32_t kDiskSectors = 700000;
+    initMockDisk(kDiskSectors);
+
+    // Entry 0 (slot 0): smallest valid Apple_HFS partition.
+    ASSERT_EQ(fs::writeProtectiveGptForHfsPlus(&g_mockBlockDev, 40, 100000), fs::kFsOk);
+    {
+        std::uint8_t *vh0 = g_mockDisk.storage.data() + (40 + 2) * fs::kSectorSize;
+        vh0[0] = 'H';
+        vh0[1] = '+';
+    }
+
+    std::uint8_t *entrySector = g_mockDisk.storage.data() + 2 * fs::kSectorSize;
+
+    // Entry 1 (slot 1): mid-sized valid Apple_HFS partition -- expected winner.
+    constexpr std::uint64_t kEntry1First = 200000;
+    constexpr std::uint64_t kEntry1Count = 150000;
+    fillHfsPlusEntry(entrySector + 128, kEntry1First, kEntry1First + kEntry1Count - 1);
+    {
+        std::uint8_t *vh1 = g_mockDisk.storage.data() + (kEntry1First + 2) * fs::kSectorSize;
+        vh1[0] = 'H';
+        vh1[1] = 'X';
+    }
+
+    // Entry 2 (slot 2): largest partition of all, but its volume header
+    // signature is missing/corrupt -- must be skipped despite its size.
+    constexpr std::uint64_t kEntry2First = 400000;
+    constexpr std::uint64_t kEntry2Count = 250000;
+    fillHfsPlusEntry(entrySector + 256, kEntry2First, kEntry2First + kEntry2Count - 1);
+    // Deliberately leave the volume-header sector at kEntry2First+2 zeroed
+    // (no "H+"/"HX" magic) to simulate a missing/corrupt signature.
+
+    refreshGptCrcs(/*entryLba=*/2, /*entryCount=*/128, /*entrySize=*/128);
+
+    std::uint32_t first = 0;
+    std::uint32_t count = 0;
+    ASSERT_EQ(fs::findAppleHfsPartition(&g_mockBlockDev, &first, &count), fs::kFsOk);
+    EXPECT_EQ(first, kEntry1First);
+    EXPECT_EQ(count, kEntry1Count);
 }
 
 TEST(GptTest, RejectsPartitionPastUsableRegion)
