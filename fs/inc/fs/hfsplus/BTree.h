@@ -61,15 +61,15 @@ namespace fs
                 m_extendCtx = ctx;
             }
 
-            std::int32_t readHeader(BtHeader &out);
-            std::int32_t writeHeader(const BtHeader &hdr);
+            [[nodiscard]] std::int32_t readHeader(BtHeader &out);
+            [[nodiscard]] std::int32_t writeHeader(const BtHeader &hdr);
 
-            std::int32_t search(const std::uint8_t *key, std::uint16_t keyLen, KeyCompare cmp,
+            [[nodiscard]] std::int32_t search(const std::uint8_t *key, std::uint16_t keyLen, KeyCompare cmp,
                                 void *ctx, std::uint32_t &nodeNum, std::uint16_t &recordIndex,
                                 bool &found);
 
-            std::int32_t readNode(std::uint32_t nodeNum);
-            std::int32_t writeNode(std::uint32_t nodeNum);
+            [[nodiscard]] std::int32_t readNode(std::uint32_t nodeNum);
+            [[nodiscard]] std::int32_t writeNode(std::uint32_t nodeNum);
 
             const std::uint8_t *recordKey(std::uint16_t index, std::uint16_t &keyLen) const;
             const std::uint8_t *recordData(std::uint16_t index, std::uint16_t &dataLen) const;
@@ -80,20 +80,20 @@ namespace fs
             // bLink of the node currently in the bind buffer (after readNode); 0 if none.
             std::uint32_t currentNodeBLink() const;
 
-            std::int32_t insert(const std::uint8_t *key, std::uint16_t keyLen,
+            [[nodiscard]] std::int32_t insert(const std::uint8_t *key, std::uint16_t keyLen,
                                 const std::uint8_t *data, std::uint16_t dataLen, KeyCompare cmp,
                                 void *ctx);
 
-            std::int32_t remove(const std::uint8_t *key, std::uint16_t keyLen, KeyCompare cmp,
+            [[nodiscard]] std::int32_t remove(const std::uint8_t *key, std::uint16_t keyLen, KeyCompare cmp,
                                 void *ctx);
 
-            std::int32_t replaceRecordData(const std::uint8_t *key, std::uint16_t keyLen,
+            [[nodiscard]] std::int32_t replaceRecordData(const std::uint8_t *key, std::uint16_t keyLen,
                                            const std::uint8_t *data, std::uint16_t dataLen,
                                            KeyCompare cmp, void *ctx);
 
             // Advance (nodeNum, recordIndex) to the next record in the leaf chain.
             // Returns kFsErrNotFound past the last leaf record.
-            std::int32_t nextRecord(std::uint32_t &nodeNum, std::uint16_t &recordIndex);
+            [[nodiscard]] std::int32_t nextRecord(std::uint32_t &nodeNum, std::uint16_t &recordIndex);
 
             std::uint32_t allocateNode();
 
@@ -127,16 +127,16 @@ namespace fs
             // freeNodes and failing immediately, without ever attempting to
             // grow first, silently caps the tree at whatever node budget it
             // happened to start with.
-            std::int32_t ensureFreeNodes(std::uint32_t need);
+            [[nodiscard]] std::int32_t ensureFreeNodes(std::uint32_t need);
 
-            std::int32_t readNodeInternal(std::uint32_t nodeNum, std::uint8_t *buf);
-            std::int32_t writeNodeInternal(std::uint32_t nodeNum, const std::uint8_t *buf);
+            [[nodiscard]] std::int32_t readNodeInternal(std::uint32_t nodeNum, std::uint8_t *buf);
+            [[nodiscard]] std::int32_t writeNodeInternal(std::uint32_t nodeNum, const std::uint8_t *buf);
 
             // Header map + fLink overflow map chain (TN1150). Clobbers m_nodeBuf.
             std::uint32_t mapCoverage();
-            std::int32_t initMapNode(std::uint32_t nodeNum, std::uint32_t fLink);
-            std::int32_t setNodeMapBit(std::uint32_t nodeNum, bool used);
-            bool getNodeMapBit(std::uint32_t nodeNum, bool &usedOut);
+            [[nodiscard]] std::int32_t initMapNode(std::uint32_t nodeNum, std::uint32_t fLink);
+            [[nodiscard]] std::int32_t setNodeMapBit(std::uint32_t nodeNum, bool used);
+            [[nodiscard]] bool getNodeMapBit(std::uint32_t nodeNum, bool &usedOut);
 
             void parseDesc(const std::uint8_t *buf, NodeDesc &d) const;
             void writeDesc(std::uint8_t *buf, const NodeDesc &d) const;
@@ -146,46 +146,46 @@ namespace fs
             // code indexes into it. On-disk nodes are untrusted: SD card corruption
             // or a crafted/foreign volume can set numRecords, an offset-table entry,
             // or a key length to anything.
-            bool validateNodeRecords(const std::uint8_t *buf, const NodeDesc &d) const;
+            [[nodiscard]] bool validateNodeRecords(const std::uint8_t *buf, const NodeDesc &d) const;
 
             std::uint16_t recordOffset(const std::uint8_t *buf, std::uint16_t index) const;
             void setRecordOffset(std::uint8_t *buf, std::uint16_t index, std::uint16_t off) const;
             std::uint16_t recordDataOffset(const std::uint8_t *buf, std::uint16_t index) const;
 
-            std::int32_t searchNode(const std::uint8_t *key, std::uint16_t keyLen, KeyCompare cmp,
+            [[nodiscard]] std::int32_t searchNode(const std::uint8_t *key, std::uint16_t keyLen, KeyCompare cmp,
                                     void *ctx, std::uint16_t &recordIndex, bool &found) const;
 
-            std::int32_t insertIntoLeaf(std::uint32_t nodeNum, const std::uint8_t *key,
+            [[nodiscard]] std::int32_t insertIntoLeaf(std::uint32_t nodeNum, const std::uint8_t *key,
                                         std::uint16_t keyLen, const std::uint8_t *data,
                                         std::uint16_t dataLen, KeyCompare cmp, void *ctx);
 
-            std::int32_t splitLeaf(std::uint32_t leafNum, const std::uint8_t *key,
+            [[nodiscard]] std::int32_t splitLeaf(std::uint32_t leafNum, const std::uint8_t *key,
                                    std::uint16_t keyLen, const std::uint8_t *data,
                                    std::uint16_t dataLen, KeyCompare cmp, void *ctx,
                                    std::uint8_t *promoteKey, std::uint16_t &promoteKeyLen,
                                    std::uint32_t &newRightNode);
 
-            std::int32_t insertIntoIndex(std::uint32_t nodeNum, const std::uint8_t *key,
+            [[nodiscard]] std::int32_t insertIntoIndex(std::uint32_t nodeNum, const std::uint8_t *key,
                                          std::uint16_t keyLen, std::uint32_t childNode,
                                          KeyCompare cmp, void *ctx);
 
-            std::int32_t splitIndex(std::uint32_t indexNum, const std::uint8_t *key,
+            [[nodiscard]] std::int32_t splitIndex(std::uint32_t indexNum, const std::uint8_t *key,
                                     std::uint16_t keyLen, std::uint32_t childNode, KeyCompare cmp,
                                     void *ctx, std::uint8_t *promoteKey,
                                     std::uint16_t &promoteKeyLen, std::uint32_t &newRightNode);
 
-            std::int32_t findParent(std::uint32_t child, std::uint32_t &parentOut,
+            [[nodiscard]] std::int32_t findParent(std::uint32_t child, std::uint32_t &parentOut,
                                     std::uint16_t &childRecIndex);
 
-            std::int32_t freeNode(std::uint32_t nodeNum);
-            std::int32_t unlinkAndFreeLeaf(std::uint32_t leafNum);
-            std::int32_t removeChildFromIndex(std::uint32_t parent, std::uint16_t childRecIndex);
+            [[nodiscard]] std::int32_t freeNode(std::uint32_t nodeNum);
+            [[nodiscard]] std::int32_t unlinkAndFreeLeaf(std::uint32_t leafNum);
+            [[nodiscard]] std::int32_t removeChildFromIndex(std::uint32_t parent, std::uint16_t childRecIndex);
 
-            std::int32_t insertRecord(std::uint8_t *buf, std::uint16_t index,
+            [[nodiscard]] std::int32_t insertRecord(std::uint8_t *buf, std::uint16_t index,
                                       const std::uint8_t *key, std::uint16_t keyLen,
                                       const std::uint8_t *data, std::uint16_t dataLen);
 
-            std::int32_t deleteRecord(std::uint8_t *buf, std::uint16_t index);
+            [[nodiscard]] std::int32_t deleteRecord(std::uint8_t *buf, std::uint16_t index);
 
             std::uint16_t freeSpace(const std::uint8_t *buf) const;
 

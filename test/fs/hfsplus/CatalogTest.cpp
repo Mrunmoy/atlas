@@ -17,7 +17,7 @@ namespace
         void SetUp() override
         {
             test::initMockDisk(2048);
-            m_vol.bind(&test::g_mockBlockDev);
+            ASSERT_EQ(m_vol.bind(&test::g_mockBlockDev), fs::kFsOk);
             ASSERT_EQ(m_vol.format(), fs::kFsOk);
             ASSERT_EQ(m_vol.mount(), fs::kFsOk);
         }

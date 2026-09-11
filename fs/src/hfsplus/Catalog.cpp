@@ -401,7 +401,11 @@ namespace fs
             if (lr.recordType == kCatalogFolderRecord)
             {
                 CatalogFolderRecord fr{};
-                decodeFolderRecord(lr.recordBuf, lr.recordLen, fr);
+                const std::int32_t dr = decodeFolderRecord(lr.recordBuf, lr.recordLen, fr);
+                if (dr != kFsOk)
+                {
+                    return dr;
+                }
                 out.size = 0;
                 out.attributes = kAttrDirectory;
                 out.mode = fr.permissions.fileMode;
@@ -411,7 +415,11 @@ namespace fs
             else if (lr.recordType == kCatalogFileRecord)
             {
                 CatalogFileRecord fr{};
-                decodeFileRecord(lr.recordBuf, lr.recordLen, fr);
+                const std::int32_t dr = decodeFileRecord(lr.recordBuf, lr.recordLen, fr);
+                if (dr != kFsOk)
+                {
+                    return dr;
+                }
                 out.size = static_cast<std::uint32_t>(fr.dataFork.logicalSize);
                 out.attributes = kAttrArchive;
                 out.mode = fr.permissions.fileMode;
@@ -686,9 +694,11 @@ namespace fs
             }
 
             // HFS+ thread key is (cnid, empty name) — never (cnid, entry name).
+            // A zero-length name can never fail encodeCatalogKey's only
+            // rejection (nameLen > kMaxUtf16Name).
             std::uint16_t threadKeyLen = 0;
-            encodeCatalogKey(cnid, nullptr, 0, m_keyScratch.data(),
-                             static_cast<std::uint16_t>(m_keyScratch.size()), threadKeyLen);
+            (void)encodeCatalogKey(cnid, nullptr, 0, m_keyScratch.data(),
+                                   static_cast<std::uint16_t>(m_keyScratch.size()), threadKeyLen);
 
             const std::int32_t it =
                 m_tree->insert(m_keyScratch.data(), threadKeyLen, m_recScratch.data(), tLen,
@@ -699,9 +709,14 @@ namespace fs
                 // matching thread record breaks lookupThread()/rename()/fsck
                 // for its CNID and leaves the parent's valence unadjusted for
                 // an entry that would otherwise remain enumerable.
+                // Best-effort: nameLen was already validated when the primary
+                // record was encoded moments ago, so this cannot newly fail;
+                // if it somehow did, the rollback below is simply skipped,
+                // same as the already-best-effort remove() call it feeds.
                 std::uint16_t primaryKeyLen = 0;
-                encodeCatalogKey(parentCnid, nameBe, nameLen, m_keyScratch.data(),
-                                 static_cast<std::uint16_t>(m_keyScratch.size()), primaryKeyLen);
+                (void)encodeCatalogKey(parentCnid, nameBe, nameLen, m_keyScratch.data(),
+                                       static_cast<std::uint16_t>(m_keyScratch.size()),
+                                       primaryKeyLen);
                 (void)m_tree->remove(m_keyScratch.data(), primaryKeyLen, catalogKeyCompare, &ctx);
                 return it;
             }
@@ -1069,8 +1084,10 @@ namespace fs
             // entry with the parent's valence never decremented.
             if (lr.recordType == kCatalogFolderRecord || lr.recordType == kCatalogFileRecord)
             {
-                encodeCatalogKey(cnid, nullptr, 0, m_keyScratch.data(),
-                                 static_cast<std::uint16_t>(m_keyScratch.size()), keyLen);
+                // A zero-length name can never fail encodeCatalogKey's only
+                // rejection (nameLen > kMaxUtf16Name).
+                (void)encodeCatalogKey(cnid, nullptr, 0, m_keyScratch.data(),
+                                       static_cast<std::uint16_t>(m_keyScratch.size()), keyLen);
                 const std::int32_t tr =
                     m_tree->remove(m_keyScratch.data(), keyLen, catalogKeyCompare, &ctx);
                 if (tr != kFsOk)
@@ -1079,8 +1096,11 @@ namespace fs
                 }
             }
 
-            encodeCatalogKey(parentCnid, m_nameScratch.data(), n, m_keyScratch.data(),
-                             static_cast<std::uint16_t>(m_keyScratch.size()), keyLen);
+            // n is bounded by m_nameScratch's capacity (kMaxUtf16Name) via
+            // utf8ToHfsPlusUtf16 above, and already succeeded through this
+            // same bound in lookupUtf16 -- cannot newly fail here.
+            (void)encodeCatalogKey(parentCnid, m_nameScratch.data(), n, m_keyScratch.data(),
+                                   static_cast<std::uint16_t>(m_keyScratch.size()), keyLen);
             const std::int32_t rr =
                 m_tree->remove(m_keyScratch.data(), keyLen, catalogKeyCompare, &ctx);
             if (rr != kFsOk)

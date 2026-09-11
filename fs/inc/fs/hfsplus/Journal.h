@@ -51,34 +51,34 @@ namespace fs
             void bindApple(BlockIo *io, std::uint32_t infoBlockAbn, std::uint8_t *staging,
                            std::uint64_t journalByteOffset, std::uint64_t journalByteSize);
 
-            std::int32_t replay();
-            std::int32_t createEmpty();
-            std::int32_t begin();
-            std::int32_t logBlock(std::uint32_t abn, const std::uint8_t *data, std::uint32_t len);
+            [[nodiscard]] std::int32_t replay();
+            [[nodiscard]] std::int32_t createEmpty();
+            [[nodiscard]] std::int32_t begin();
+            [[nodiscard]] std::int32_t logBlock(std::uint32_t abn, const std::uint8_t *data, std::uint32_t len);
             // Read the latest in-flight logged payload for `abn` (read-your-writes while
             // home blocks stay deferred until commit). found=false when not logged.
-            std::int32_t readLoggedBlock(std::uint32_t abn, std::uint8_t *out, bool &found);
-            std::int32_t commit();
-            std::int32_t abort();
+            [[nodiscard]] std::int32_t readLoggedBlock(std::uint32_t abn, std::uint8_t *out, bool &found);
+            [[nodiscard]] std::int32_t commit();
+            [[nodiscard]] std::int32_t abort();
 
             void setInjectFailAfterJournalWrite(bool v)
             {
                 m_injectFail = v;
             }
 
-            bool dirty() const
+            [[nodiscard]] bool dirty() const
             {
                 return m_dirty;
             }
 
-            bool inTransaction() const
+            [[nodiscard]] bool inTransaction() const
             {
                 return m_inTransaction;
             }
 
             // False when unbound / foreign unjournaled. Transactions then degrade
             // to no-ops (begin/commit succeed; logBlock fails).
-            bool enabled() const
+            [[nodiscard]] bool enabled() const
             {
                 return m_mode != JournalMode::Disabled;
             }
@@ -90,36 +90,36 @@ namespace fs
 
             // Reports whether a foreign (Apple) journal described by infoBlockAbn has
             // unreplayed transactions. Never modifies the volume.
-            static std::int32_t probeAppleJournal(BlockIo &io, std::uint32_t infoBlockAbn,
+            [[nodiscard]] static std::int32_t probeAppleJournal(BlockIo &io, std::uint32_t infoBlockAbn,
                                                   std::uint8_t *scratch, bool &clean);
 
             // Apple checksum used for journal_header / block_list_header.
             static std::uint32_t appleChecksum(const std::uint8_t *data, std::uint32_t len);
 
         private:
-            std::int32_t readInfoBlock();
-            std::int32_t writeInfoBlock(bool dirty);
-            std::int32_t writeJournalArea();
-            std::int32_t replayJnl2();
-            std::int32_t replayApple();
-            std::int32_t createEmptyApple();
-            std::int32_t commitApple();
+            [[nodiscard]] std::int32_t readInfoBlock();
+            [[nodiscard]] std::int32_t writeInfoBlock(bool dirty);
+            [[nodiscard]] std::int32_t writeJournalArea();
+            [[nodiscard]] std::int32_t replayJnl2();
+            [[nodiscard]] std::int32_t replayApple();
+            [[nodiscard]] std::int32_t createEmptyApple();
+            [[nodiscard]] std::int32_t commitApple();
             // blhdrSize/jhdrSize describe the journal region's declared
             // geometry, not the transaction currently being written -- pass
             // through whatever was actually read from this volume's header
             // (or, for a genuinely new ms-os-authored transaction /
             // freshly-created journal, ms-os's own kAppleBlhdrSize/
             // kAppleJnlHdrSize) rather than assuming one or the other.
-            std::int32_t writeAppleHeader(std::uint64_t start, std::uint64_t end,
+            [[nodiscard]] std::int32_t writeAppleHeader(std::uint64_t start, std::uint64_t end,
                                           std::uint32_t blhdrSize, std::uint32_t jhdrSize);
-            std::int32_t readAppleHeader(std::uint64_t &start, std::uint64_t &end,
+            [[nodiscard]] std::int32_t readAppleHeader(std::uint64_t &start, std::uint64_t &end,
                                          std::uint32_t &blhdrSize, std::uint32_t &jhdrSize,
                                          bool &littleEndian);
-            std::int32_t writeAppleTransaction();
-            std::int32_t applyAppleTransaction(std::uint64_t start, std::uint64_t end,
+            [[nodiscard]] std::int32_t writeAppleTransaction();
+            [[nodiscard]] std::int32_t applyAppleTransaction(std::uint64_t start, std::uint64_t end,
                                                std::uint32_t blhdrSize, std::uint32_t jhdrSize,
                                                bool littleEndian);
-            std::int32_t readJournalBytes(std::uint64_t off, std::uint8_t *buf, std::uint32_t len,
+            [[nodiscard]] std::int32_t readJournalBytes(std::uint64_t off, std::uint8_t *buf, std::uint32_t len,
                                           std::uint32_t jhdrSize);
             static std::uint64_t journalTxnLength(std::uint64_t start, std::uint64_t end,
                                                   std::uint64_t appleSize, std::uint32_t jhdrSize);

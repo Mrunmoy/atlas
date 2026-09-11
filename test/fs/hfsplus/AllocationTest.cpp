@@ -13,7 +13,7 @@ namespace
         void SetUp() override
         {
             test::initMockDisk(2048);
-            m_vol.bind(&test::g_mockBlockDev);
+            ASSERT_EQ(m_vol.bind(&test::g_mockBlockDev), fs::kFsOk);
             ASSERT_EQ(m_vol.format(), fs::kFsOk);
             ASSERT_EQ(m_vol.mount(), fs::kFsOk);
         }
@@ -43,7 +43,8 @@ TEST(HfsPlusAllocation, ManualBindFindSetClear)
     fork.logicalSize = 128;
 
     std::array<std::uint8_t, fs::hfsplus::kDefaultBlockSize> bitmapBlock{};
-    io.writeBlock(50, bitmapBlock.data(), static_cast<std::uint32_t>(bitmapBlock.size()));
+    ASSERT_EQ(io.writeBlock(50, bitmapBlock.data(), static_cast<std::uint32_t>(bitmapBlock.size())),
+              fs::kFsOk);
 
     fs::hfsplus::AllocationBitmap alloc;
     alloc.bind(&io, &fork, 64);

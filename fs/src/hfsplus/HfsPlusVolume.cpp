@@ -3975,7 +3975,8 @@ namespace fs
                     return aid;
                 }
                 CatalogFileRecord firstLink{};
-                makeHardLinkRecord(firstLink, firstLinkId, linkRef, oldFr.createDate);
+                (void)makeHardLinkRecord(firstLink, firstLinkId, linkRef,
+                                          oldFr.createDate);  // always returns kFsOk
                 firstLink.permissions.ownerId = oldFr.permissions.ownerId;
                 firstLink.permissions.groupId = oldFr.permissions.groupId;
                 const std::int32_t cf =
@@ -4009,7 +4010,7 @@ namespace fs
                 return aid2;
             }
             CatalogFileRecord newLink{};
-            makeHardLinkRecord(newLink, newId, linkRef, MacTime::now());
+            (void)makeHardLinkRecord(newLink, newId, linkRef, MacTime::now());  // always returns kFsOk
             const std::int32_t cn = m_catalog.createFileRecord(newParent, newName, newLink);
             if (cn != kFsOk)
             {

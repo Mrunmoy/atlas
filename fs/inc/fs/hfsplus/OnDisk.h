@@ -368,13 +368,13 @@ namespace fs
             outLen = kPrivateDataNameLen;
         }
 
-        inline bool isHardLinkFile(const FinderInfo &userInfo)
+        [[nodiscard]] inline bool isHardLinkFile(const FinderInfo &userInfo)
         {
             return finderFileType(userInfo) == kHardLinkFileType &&
                    finderFileCreator(userInfo) == kHfsPlusCreator;
         }
 
-        inline bool isSymLinkMode(std::uint16_t fileMode)
+        [[nodiscard]] inline bool isSymLinkMode(std::uint16_t fileMode)
         {
             return (fileMode & kSIfmt) == kSIfLnk;
         }
@@ -402,7 +402,7 @@ namespace fs
         }
 
         // Decode 512-byte volume header image into host VolumeHeader.
-        inline bool decodeVolumeHeader(const std::uint8_t *raw, VolumeHeader &vh)
+        [[nodiscard]] inline bool decodeVolumeHeader(const std::uint8_t *raw, VolumeHeader &vh)
         {
             vh.signature = loadBe16(raw + 0);
             vh.version = loadBe16(raw + 2);

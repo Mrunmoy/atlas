@@ -93,96 +93,96 @@ namespace fs
         public:
             void bind(BTree *tree, bool caseSensitive);
 
-            std::int32_t lookup(std::uint32_t parentCnid, const char *utf8Name,
+            [[nodiscard]] std::int32_t lookup(std::uint32_t parentCnid, const char *utf8Name,
                                 CatalogLookupResult &out);
 
-            std::int32_t lookupUtf16(std::uint32_t parentCnid, const std::uint16_t *nameBe,
+            [[nodiscard]] std::int32_t lookupUtf16(std::uint32_t parentCnid, const std::uint16_t *nameBe,
                                      std::uint16_t nameLen, CatalogLookupResult &out);
 
             // Looks up the (cnid, empty name) thread record that names a CNID.
-            std::int32_t lookupThread(std::uint32_t cnid, CatalogThreadRecord &out);
+            [[nodiscard]] std::int32_t lookupThread(std::uint32_t cnid, CatalogThreadRecord &out);
 
-            std::int32_t statPath(const char *utf8Path, FileStat &out, std::uint32_t &outCnid);
+            [[nodiscard]] std::int32_t statPath(const char *utf8Path, FileStat &out, std::uint32_t &outCnid);
 
-            std::int32_t resolvePath(const char *utf8Path, std::uint32_t &outCnid);
+            [[nodiscard]] std::int32_t resolvePath(const char *utf8Path, std::uint32_t &outCnid);
 
             // Like resolvePath, but the final component must be a folder.
-            std::int32_t resolveDirPath(const char *utf8Path, std::uint32_t &outCnid);
+            [[nodiscard]] std::int32_t resolveDirPath(const char *utf8Path, std::uint32_t &outCnid);
 
             // Position cursor on the parent thread (or first child). readdir advances.
-            std::int32_t openDir(std::uint32_t parentCnid, CatalogDirCursor &cur);
+            [[nodiscard]] std::int32_t openDir(std::uint32_t parentCnid, CatalogDirCursor &cur);
             // Fills out with the next non-thread child. Returns kFsErrNotFound at end.
-            std::int32_t readDir(CatalogDirCursor &cur, DirEnt &out);
+            [[nodiscard]] std::int32_t readDir(CatalogDirCursor &cur, DirEnt &out);
             void closeDir(CatalogDirCursor &cur);
 
             // Count non-thread children (includes Private Data / null-prefixed names).
-            std::int32_t countChildren(std::uint32_t parentCnid, std::uint32_t &outCount);
+            [[nodiscard]] std::int32_t countChildren(std::uint32_t parentCnid, std::uint32_t &outCount);
 
-            std::int32_t createFile(std::uint32_t parentCnid, const char *utf8Name,
+            [[nodiscard]] std::int32_t createFile(std::uint32_t parentCnid, const char *utf8Name,
                                     std::uint32_t fileId, const ForkData &dataFork);
 
             // Insert a fully-populated file/folder record (permissions, Finder info, forks).
-            std::int32_t createFileRecord(std::uint32_t parentCnid, const char *utf8Name,
+            [[nodiscard]] std::int32_t createFileRecord(std::uint32_t parentCnid, const char *utf8Name,
                                           const CatalogFileRecord &rec);
-            std::int32_t createFileRecordUtf16(std::uint32_t parentCnid, const std::uint16_t *nameBe,
+            [[nodiscard]] std::int32_t createFileRecordUtf16(std::uint32_t parentCnid, const std::uint16_t *nameBe,
                                                std::uint16_t nameLen, const CatalogFileRecord &rec);
-            std::int32_t createFolderRecordUtf16(std::uint32_t parentCnid,
+            [[nodiscard]] std::int32_t createFolderRecordUtf16(std::uint32_t parentCnid,
                                                  const std::uint16_t *nameBe, std::uint16_t nameLen,
                                                  const CatalogFolderRecord &rec);
 
-            std::int32_t updateFileRecord(std::uint32_t parentCnid, const char *utf8Name,
+            [[nodiscard]] std::int32_t updateFileRecord(std::uint32_t parentCnid, const char *utf8Name,
                                           const CatalogFileRecord &rec);
-            std::int32_t updateFileRecordUtf16(std::uint32_t parentCnid, const std::uint16_t *nameBe,
+            [[nodiscard]] std::int32_t updateFileRecordUtf16(std::uint32_t parentCnid, const std::uint16_t *nameBe,
                                                std::uint16_t nameLen, const CatalogFileRecord &rec);
-            std::int32_t updateFolderRecord(std::uint32_t parentCnid, const char *utf8Name,
+            [[nodiscard]] std::int32_t updateFolderRecord(std::uint32_t parentCnid, const char *utf8Name,
                                             const CatalogFolderRecord &rec);
 
             // True when the record type is a folder or file thread record.
-            static bool isThreadRecord(std::int16_t recordType)
+            [[nodiscard]] static bool isThreadRecord(std::int16_t recordType)
             {
                 return recordType == kCatalogFolderThreadRecord ||
                        recordType == kCatalogFileThreadRecord;
             }
 
-            std::int32_t updateFileFork(std::uint32_t parentCnid, const char *utf8Name,
+            [[nodiscard]] std::int32_t updateFileFork(std::uint32_t parentCnid, const char *utf8Name,
                                         const ForkData &dataFork);
 
             // Updates data fork and optionally resource fork (nullptr = leave rsrc unchanged).
-            std::int32_t updateFileForks(std::uint32_t parentCnid, const char *utf8Name,
+            [[nodiscard]] std::int32_t updateFileForks(std::uint32_t parentCnid, const char *utf8Name,
                                          const ForkData &dataFork, const ForkData *resourceFork);
 
-            std::int32_t mkdir(std::uint32_t parentCnid, const char *utf8Name,
+            [[nodiscard]] std::int32_t mkdir(std::uint32_t parentCnid, const char *utf8Name,
                                std::uint32_t folderId);
 
             // Looks up and returns the record before deleting. out may be nullptr.
-            std::int32_t remove(std::uint32_t parentCnid, const char *utf8Name,
+            [[nodiscard]] std::int32_t remove(std::uint32_t parentCnid, const char *utf8Name,
                                 CatalogLookupResult *out = nullptr);
 
-            std::int32_t rename(std::uint32_t parentCnid, const char *utf8Name,
+            [[nodiscard]] std::int32_t rename(std::uint32_t parentCnid, const char *utf8Name,
                                 std::uint32_t newParentCnid, const char *newUtf8Name);
 
-            static std::int32_t encodeCatalogKey(std::uint32_t parentCnid,
+            [[nodiscard]] static std::int32_t encodeCatalogKey(std::uint32_t parentCnid,
                                                  const std::uint16_t *nameBe, std::uint16_t nameLen,
                                                  std::uint8_t *out, std::uint16_t outMax,
                                                  std::uint16_t &outLen);
 
-            static std::int32_t decodeFolderRecord(const std::uint8_t *data, std::uint16_t dataLen,
+            [[nodiscard]] static std::int32_t decodeFolderRecord(const std::uint8_t *data, std::uint16_t dataLen,
                                                    CatalogFolderRecord &out);
 
-            static std::int32_t encodeFolderRecord(const CatalogFolderRecord &rec,
+            [[nodiscard]] static std::int32_t encodeFolderRecord(const CatalogFolderRecord &rec,
                                                    std::uint8_t *out, std::uint16_t outMax,
                                                    std::uint16_t &outLen);
 
-            static std::int32_t decodeFileRecord(const std::uint8_t *data, std::uint16_t dataLen,
+            [[nodiscard]] static std::int32_t decodeFileRecord(const std::uint8_t *data, std::uint16_t dataLen,
                                                  CatalogFileRecord &out);
 
-            static std::int32_t encodeFileRecord(const CatalogFileRecord &rec, std::uint8_t *out,
+            [[nodiscard]] static std::int32_t encodeFileRecord(const CatalogFileRecord &rec, std::uint8_t *out,
                                                  std::uint16_t outMax, std::uint16_t &outLen);
 
-            static std::int32_t decodeThreadRecord(const std::uint8_t *data, std::uint16_t dataLen,
+            [[nodiscard]] static std::int32_t decodeThreadRecord(const std::uint8_t *data, std::uint16_t dataLen,
                                                    CatalogThreadRecord &out);
 
-            static std::int32_t encodeThreadRecord(const CatalogThreadRecord &rec,
+            [[nodiscard]] static std::int32_t encodeThreadRecord(const CatalogThreadRecord &rec,
                                                    std::uint8_t *out, std::uint16_t outMax,
                                                    std::uint16_t &outLen);
 
@@ -192,16 +192,16 @@ namespace fs
         private:
             // Inserts a folder/file record under (parentCnid, name) plus its
             // (cnid, empty name) thread record. Both go in or neither does.
-            std::int32_t insertEntry(std::uint32_t parentCnid, const std::uint16_t *nameBe,
+            [[nodiscard]] std::int32_t insertEntry(std::uint32_t parentCnid, const std::uint16_t *nameBe,
                                      std::uint16_t nameLen, const std::uint8_t *rec,
                                      std::uint16_t recLen, std::uint32_t cnid,
                                      std::int16_t threadType);
 
             // Adds delta to a folder's valence (its immediate child count), which
             // fsck_hfs and Finder both validate.
-            std::int32_t adjustValence(std::uint32_t folderCnid, std::int32_t delta);
+            [[nodiscard]] std::int32_t adjustValence(std::uint32_t folderCnid, std::int32_t delta);
 
-            std::int32_t walkPath(const char *utf8Path, std::uint32_t &outCnid, bool wantDir);
+            [[nodiscard]] std::int32_t walkPath(const char *utf8Path, std::uint32_t &outCnid, bool wantDir);
 
             BTree *m_tree = nullptr;
             bool m_caseSensitive = false;

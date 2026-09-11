@@ -70,64 +70,64 @@ namespace fs
         class HfsPlusVolume
         {
         public:
-            std::int32_t bind(BlockDevice *dev);
+            [[nodiscard]] std::int32_t bind(BlockDevice *dev);
             // caseSensitive=true formats HFSX (HX / binary keyCompareType).
             // journaled=true (default) writes Apple JournalInfoBlock + empty JNLx.
             // embedByteOffset>0 places the HFS+ volume after a classic HFS wrapper MDB.
-            std::int32_t format(bool caseSensitive = false, bool journaled = true,
+            [[nodiscard]] std::int32_t format(bool caseSensitive = false, bool journaled = true,
                                 std::uint64_t embedByteOffset = 0);
             // Format with a classic HFS wrapper (MDB at byte 1024, HFS+ at 4096).
-            std::int32_t formatWrapped(bool caseSensitive = false, bool journaled = true);
-            std::int32_t mount();
-            std::int32_t unmount();
+            [[nodiscard]] std::int32_t formatWrapped(bool caseSensitive = false, bool journaled = true);
+            [[nodiscard]] std::int32_t mount();
+            [[nodiscard]] std::int32_t unmount();
 
-            std::int32_t open(const char *path, std::uint32_t flags);
-            std::int32_t close(std::int32_t handle);
-            std::int32_t read(std::int32_t handle, std::uint8_t *buf, std::uint32_t count);
-            std::int32_t write(std::int32_t handle, const std::uint8_t *buf, std::uint32_t count);
-            std::int32_t seek(std::int32_t handle, std::int32_t offset, std::uint32_t whence);
-            std::int32_t stat(const char *path, FileStat &out);
-            std::int32_t mkdir(const char *path);
-            std::int32_t remove(const char *path);
-            std::int32_t rename(const char *oldPath, const char *newPath);
-            std::int32_t freeSpace(std::uint32_t &freeBytes);
+            [[nodiscard]] std::int32_t open(const char *path, std::uint32_t flags);
+            [[nodiscard]] std::int32_t close(std::int32_t handle);
+            [[nodiscard]] std::int32_t read(std::int32_t handle, std::uint8_t *buf, std::uint32_t count);
+            [[nodiscard]] std::int32_t write(std::int32_t handle, const std::uint8_t *buf, std::uint32_t count);
+            [[nodiscard]] std::int32_t seek(std::int32_t handle, std::int32_t offset, std::uint32_t whence);
+            [[nodiscard]] std::int32_t stat(const char *path, FileStat &out);
+            [[nodiscard]] std::int32_t mkdir(const char *path);
+            [[nodiscard]] std::int32_t remove(const char *path);
+            [[nodiscard]] std::int32_t rename(const char *oldPath, const char *newPath);
+            [[nodiscard]] std::int32_t freeSpace(std::uint32_t &freeBytes);
 
-            std::int32_t opendir(const char *path);
-            std::int32_t readdir(std::int32_t dirHandle, DirEnt &out);
-            std::int32_t closedir(std::int32_t dirHandle);
+            [[nodiscard]] std::int32_t opendir(const char *path);
+            [[nodiscard]] std::int32_t readdir(std::int32_t dirHandle, DirEnt &out);
+            [[nodiscard]] std::int32_t closedir(std::int32_t dirHandle);
 
             // Extended attributes (Attributes File). Size-query: bufSize==0.
             // listxattr/getxattr return byte count (>=0) or negative error.
-            std::int32_t listxattr(const char *path, char *buf, std::uint32_t bufSize);
-            std::int32_t getxattr(const char *path, const char *name, std::uint8_t *buf,
+            [[nodiscard]] std::int32_t listxattr(const char *path, char *buf, std::uint32_t bufSize);
+            [[nodiscard]] std::int32_t getxattr(const char *path, const char *name, std::uint8_t *buf,
                                   std::uint32_t bufSize);
-            std::int32_t setxattr(const char *path, const char *name, const std::uint8_t *buf,
+            [[nodiscard]] std::int32_t setxattr(const char *path, const char *name, const std::uint8_t *buf,
                                   std::uint32_t bufSize);
-            std::int32_t removexattr(const char *path, const char *name);
+            [[nodiscard]] std::int32_t removexattr(const char *path, const char *name);
 
             // ACL blob stored as com.apple.system.Security (opaque round-trip).
-            std::int32_t setAclBlob(const char *path, const std::uint8_t *buf, std::uint32_t bufSize);
-            std::int32_t getAclBlob(const char *path, std::uint8_t *buf, std::uint32_t bufSize);
+            [[nodiscard]] std::int32_t setAclBlob(const char *path, const std::uint8_t *buf, std::uint32_t bufSize);
+            [[nodiscard]] std::int32_t getAclBlob(const char *path, std::uint8_t *buf, std::uint32_t bufSize);
 
             // Symlink: target UTF-8 in data fork; open follows one absolute same-volume hop.
-            std::int32_t symlink(const char *target, const char *linkPath);
+            [[nodiscard]] std::int32_t symlink(const char *target, const char *linkPath);
             // Returns bytes written (excl. NUL) or needed size when bufSize==0.
-            std::int32_t readlink(const char *path, char *buf, std::uint32_t bufSize);
-            std::int32_t link(const char *existingPath, const char *newPath);
-            std::int32_t chmod(const char *path, std::uint16_t mode);
-            std::int32_t chown(const char *path, std::uint32_t uid, std::uint32_t gid);
+            [[nodiscard]] std::int32_t readlink(const char *path, char *buf, std::uint32_t bufSize);
+            [[nodiscard]] std::int32_t link(const char *existingPath, const char *newPath);
+            [[nodiscard]] std::int32_t chmod(const char *path, std::uint16_t mode);
+            [[nodiscard]] std::int32_t chown(const char *path, std::uint32_t uid, std::uint32_t gid);
 
             // Mark an allocation block as bad (TN1150 bad-block file / CNID 5).
             // Sets kAttrSparedBlocks, allocates the ABN, and records an overflow extent.
-            std::int32_t spareBlock(std::uint32_t abn);
+            [[nodiscard]] std::int32_t spareBlock(std::uint32_t abn);
 
             // TN1150 consistency checks (see Fsck.cpp). Returns kFsOk when clean.
-            std::int32_t check(std::uint32_t &errorCount);
+            [[nodiscard]] std::int32_t check(std::uint32_t &errorCount);
 
             // Volume name as stored in the root catalog thread record.
-            std::int32_t volumeName(char *out, std::uint32_t outMax);
+            [[nodiscard]] std::int32_t volumeName(char *out, std::uint32_t outMax);
 
-            bool isReadOnly() const
+            [[nodiscard]] bool isReadOnly() const
             {
                 return m_readOnly;
             }
@@ -172,14 +172,14 @@ namespace fs
             }
 
             // TN1150 Hot Files: record a file access (thread + temperature keys).
-            std::int32_t recordHotFileAccess(std::uint32_t cnid, std::uint8_t forkType);
+            [[nodiscard]] std::int32_t recordHotFileAccess(std::uint32_t cnid, std::uint8_t forkType);
 
             BTree &attributesTree()
             {
                 return m_attributesTree;
             }
 
-            bool isMounted() const
+            [[nodiscard]] bool isMounted() const
             {
                 return m_mounted;
             }
@@ -195,60 +195,60 @@ namespace fs
             }
 
         private:
-            std::int32_t readVolumeHeader();
-            std::int32_t writeVolumeHeader();
-            std::int32_t writeAlternateVolumeHeader();
-            std::int32_t initModules();
-            std::int32_t bindJournal();
-            std::int32_t setCleanFlag(bool clean);
-            std::int32_t detectAndUnwrapHfsWrapper();
-            std::int32_t allocateCatalogId(std::uint32_t &outId);
-            std::int32_t allocateBlocks(std::uint32_t count, std::uint32_t hint,
+            [[nodiscard]] std::int32_t readVolumeHeader();
+            [[nodiscard]] std::int32_t writeVolumeHeader();
+            [[nodiscard]] std::int32_t writeAlternateVolumeHeader();
+            [[nodiscard]] std::int32_t initModules();
+            [[nodiscard]] std::int32_t bindJournal();
+            [[nodiscard]] std::int32_t setCleanFlag(bool clean);
+            [[nodiscard]] std::int32_t detectAndUnwrapHfsWrapper();
+            [[nodiscard]] std::int32_t allocateCatalogId(std::uint32_t &outId);
+            [[nodiscard]] std::int32_t allocateBlocks(std::uint32_t count, std::uint32_t hint,
                                         std::uint32_t &start);
             void refreshMetadataZoneEnd();
-            std::int32_t freeInlineForkExtents(const ForkData &fork);
-            std::int32_t freeForkExtents(std::uint32_t cnid, std::uint8_t forkType,
+            [[nodiscard]] std::int32_t freeInlineForkExtents(const ForkData &fork);
+            [[nodiscard]] std::int32_t freeForkExtents(std::uint32_t cnid, std::uint8_t forkType,
                                          const ForkData &fork);
-            std::int32_t growFork(ForkData &fork, std::uint32_t cnid, std::uint8_t forkType,
+            [[nodiscard]] std::int32_t growFork(ForkData &fork, std::uint32_t cnid, std::uint8_t forkType,
                                   std::uint64_t newLogicalSize);
-            std::int32_t extendBTreeFork(ForkData &fork, std::uint32_t cnid, std::uint32_t addNodes,
+            [[nodiscard]] std::int32_t extendBTreeFork(ForkData &fork, std::uint32_t cnid, std::uint32_t addNodes,
                                          std::uint16_t nodeSize);
-            static std::int32_t extendCatalogHandler(void *ctx, std::uint32_t addNodes);
-            static std::int32_t extendExtentsHandler(void *ctx, std::uint32_t addNodes);
-            static std::int32_t extendAttributesHandler(void *ctx, std::uint32_t addNodes);
-            std::int32_t persistVolumeHeaderAt(std::uint64_t byteOffset);
-            std::int32_t resolveXattrCnid(const char *path, std::uint32_t &outCnid);
-            std::int32_t allocateAttrFork(std::uint32_t byteSize, std::uint32_t fileId,
+            [[nodiscard]] static std::int32_t extendCatalogHandler(void *ctx, std::uint32_t addNodes);
+            [[nodiscard]] static std::int32_t extendExtentsHandler(void *ctx, std::uint32_t addNodes);
+            [[nodiscard]] static std::int32_t extendAttributesHandler(void *ctx, std::uint32_t addNodes);
+            [[nodiscard]] std::int32_t persistVolumeHeaderAt(std::uint64_t byteOffset);
+            [[nodiscard]] std::int32_t resolveXattrCnid(const char *path, std::uint32_t &outCnid);
+            [[nodiscard]] std::int32_t allocateAttrFork(std::uint32_t byteSize, std::uint32_t fileId,
                                           const char *utf8Name, ForkData &outFork);
-            std::int32_t resolveAttrAbn(const ForkData &fork, std::uint32_t fileId,
+            [[nodiscard]] std::int32_t resolveAttrAbn(const ForkData &fork, std::uint32_t fileId,
                                         const char *utf8Name, std::uint32_t logicalBlock,
                                         std::uint32_t &outAbn);
-            std::int32_t readAttrFork(const ForkData &fork, std::uint32_t fileId,
+            [[nodiscard]] std::int32_t readAttrFork(const ForkData &fork, std::uint32_t fileId,
                                       const char *utf8Name, std::uint8_t *buf,
                                       std::uint32_t len);
-            std::int32_t writeAttrFork(ForkData &fork, std::uint32_t fileId, const char *utf8Name,
+            [[nodiscard]] std::int32_t writeAttrFork(ForkData &fork, std::uint32_t fileId, const char *utf8Name,
                                        const std::uint8_t *buf, std::uint32_t len);
-            std::int32_t freeAttrFork(std::uint32_t fileId, const char *utf8Name,
+            [[nodiscard]] std::int32_t freeAttrFork(std::uint32_t fileId, const char *utf8Name,
                                       const ForkData &fork);
-            std::int32_t loadDecmpfsIntoSlot(OpenSlot &slot);
-            std::int32_t parentAndName(const char *path, std::uint32_t &parent, char *nameOut);
-            std::int32_t findOpenSlot();
+            [[nodiscard]] std::int32_t loadDecmpfsIntoSlot(OpenSlot &slot);
+            [[nodiscard]] std::int32_t parentAndName(const char *path, std::uint32_t &parent, char *nameOut);
+            [[nodiscard]] std::int32_t findOpenSlot();
             OpenSlot *slotForHandle(std::int32_t handle);
-            bool isFileOpen(std::uint32_t cnid, std::uint32_t parentCnid, const char *name) const;
-            std::int32_t renameWouldCycle(std::uint32_t movingCnid, std::uint32_t newParent);
-            std::int32_t ensurePrivateDataFolder(std::uint32_t &outCnid);
-            std::int32_t lookupIndirectNode(std::uint32_t linkRef, CatalogLookupResult &out,
+            [[nodiscard]] bool isFileOpen(std::uint32_t cnid, std::uint32_t parentCnid, const char *name) const;
+            [[nodiscard]] std::int32_t renameWouldCycle(std::uint32_t movingCnid, std::uint32_t newParent);
+            [[nodiscard]] std::int32_t ensurePrivateDataFolder(std::uint32_t &outCnid);
+            [[nodiscard]] std::int32_t lookupIndirectNode(std::uint32_t linkRef, CatalogLookupResult &out,
                                             std::uint32_t &privateCnid, char *inodeNameOut);
-            std::int32_t makeHardLinkRecord(CatalogFileRecord &out, std::uint32_t fileId,
+            [[nodiscard]] std::int32_t makeHardLinkRecord(CatalogFileRecord &out, std::uint32_t fileId,
                                             std::uint32_t linkRef, std::uint32_t createDate);
-            std::int32_t writeTargetFork(std::uint32_t parent, const char *name, std::uint32_t cnid,
+            [[nodiscard]] std::int32_t writeTargetFork(std::uint32_t parent, const char *name, std::uint32_t cnid,
                                          const char *target, std::uint32_t targetLen);
-            std::int32_t loadFileAtPath(const char *path, std::uint32_t &parent, char *nameOut,
+            [[nodiscard]] std::int32_t loadFileAtPath(const char *path, std::uint32_t &parent, char *nameOut,
                                         CatalogFileRecord &fr);
-            std::int32_t resolveHardLinkTarget(const CatalogFileRecord &linkFr,
+            [[nodiscard]] std::int32_t resolveHardLinkTarget(const CatalogFileRecord &linkFr,
                                                CatalogFileRecord &inodeFr, std::uint32_t &inodeParent,
                                                char *inodeNameOut);
-            std::int32_t updatePermissionsAtPath(const char *path, bool setMode, std::uint16_t mode,
+            [[nodiscard]] std::int32_t updatePermissionsAtPath(const char *path, bool setMode, std::uint16_t mode,
                                                  bool setOwner, std::uint32_t uid,
                                                  std::uint32_t gid);
 

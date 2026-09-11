@@ -29,7 +29,7 @@ namespace fs
                                               std::uint16_t *out, std::uint16_t maxOut);
 
             // Returns bytes written excluding NUL, or negative error.
-            static std::int32_t utf16BeToUtf8(const std::uint16_t *inBe, std::uint16_t units,
+            [[nodiscard]] static std::int32_t utf16BeToUtf8(const std::uint16_t *inBe, std::uint16_t units,
                                               char *out, std::uint32_t outMax);
 
             // Case-insensitive: FastUnicodeCompare (fold + skip ignorables).

@@ -22,7 +22,7 @@ namespace fs
         public:
             void bind(BTree *tree);
 
-            bool isBound() const
+            [[nodiscard]] bool isBound() const
             {
                 return m_tree != nullptr;
             }
@@ -31,64 +31,64 @@ namespace fs
             // bufSize==0 (or buf==nullptr): size query only.
             // Inline values are copied here; fork-data size queries return
             // logicalSize — callers must read fork bytes via BlockIo.
-            std::int32_t get(std::uint32_t fileId, const char *utf8Name, std::uint8_t *buf,
+            [[nodiscard]] std::int32_t get(std::uint32_t fileId, const char *utf8Name, std::uint8_t *buf,
                              std::uint32_t bufSize);
 
-            std::int32_t set(std::uint32_t fileId, const char *utf8Name, const std::uint8_t *data,
+            [[nodiscard]] std::int32_t set(std::uint32_t fileId, const char *utf8Name, const std::uint8_t *data,
                              std::uint32_t dataLen);
 
             // Insert/replace an AttrForkData record (caller owns ABN allocation).
-            std::int32_t setForkData(std::uint32_t fileId, const char *utf8Name,
+            [[nodiscard]] std::int32_t setForkData(std::uint32_t fileId, const char *utf8Name,
                                      const ForkData &fork);
 
             // AttrExtents overflow record (startBlock > 0).
-            std::int32_t setAttrExtents(std::uint32_t fileId, const char *utf8Name,
+            [[nodiscard]] std::int32_t setAttrExtents(std::uint32_t fileId, const char *utf8Name,
                                         std::uint32_t startBlock,
                                         const std::array<Extent, 8> &extents);
 
-            std::int32_t lookupAttrExtents(std::uint32_t fileId, const char *utf8Name,
+            [[nodiscard]] std::int32_t lookupAttrExtents(std::uint32_t fileId, const char *utf8Name,
                                            std::uint32_t startBlock,
                                            std::array<Extent, 8> &extents, bool &found);
 
             // Remove every AttrExtents record for this attribute name.
-            std::int32_t removeAttrExtents(std::uint32_t fileId, const char *utf8Name);
+            [[nodiscard]] std::int32_t removeAttrExtents(std::uint32_t fileId, const char *utf8Name);
 
             // Classify an existing attribute. On success sets recType to
             // kAttrRecInlineData / kAttrRecForkData / ...; forkOut is filled for
             // fork-data records only.
-            std::int32_t inspect(std::uint32_t fileId, const char *utf8Name,
+            [[nodiscard]] std::int32_t inspect(std::uint32_t fileId, const char *utf8Name,
                                  std::uint32_t &recType, ForkData &forkOut);
 
-            std::int32_t remove(std::uint32_t fileId, const char *utf8Name);
+            [[nodiscard]] std::int32_t remove(std::uint32_t fileId, const char *utf8Name);
 
             // NUL-separated UTF-8 names. bufSize==0: size query. Returns bytes
             // needed/written (including trailing NULs), or negative error.
-            std::int32_t list(std::uint32_t fileId, char *buf, std::uint32_t bufSize);
+            [[nodiscard]] std::int32_t list(std::uint32_t fileId, char *buf, std::uint32_t bufSize);
 
-            static std::int32_t encodeAttrKey(std::uint32_t fileId, std::uint32_t startBlock,
+            [[nodiscard]] static std::int32_t encodeAttrKey(std::uint32_t fileId, std::uint32_t startBlock,
                                               const std::uint16_t *nameBe, std::uint16_t nameLen,
                                               std::uint8_t *out, std::uint16_t outMax,
                                               std::uint16_t &outLen);
 
-            static std::int32_t encodeInlineRecord(const std::uint8_t *data, std::uint32_t dataLen,
+            [[nodiscard]] static std::int32_t encodeInlineRecord(const std::uint8_t *data, std::uint32_t dataLen,
                                                    std::uint8_t *out, std::uint16_t outMax,
                                                    std::uint16_t &outLen);
 
-            static std::int32_t decodeInlineRecord(const std::uint8_t *data, std::uint16_t dataLen,
+            [[nodiscard]] static std::int32_t decodeInlineRecord(const std::uint8_t *data, std::uint16_t dataLen,
                                                    const std::uint8_t *&outData,
                                                    std::uint32_t &outSize);
 
-            static std::int32_t encodeForkDataRecord(const ForkData &fork, std::uint8_t *out,
+            [[nodiscard]] static std::int32_t encodeForkDataRecord(const ForkData &fork, std::uint8_t *out,
                                                      std::uint16_t outMax, std::uint16_t &outLen);
 
-            static std::int32_t decodeForkDataRecord(const std::uint8_t *data, std::uint16_t dataLen,
+            [[nodiscard]] static std::int32_t decodeForkDataRecord(const std::uint8_t *data, std::uint16_t dataLen,
                                                      ForkData &out);
 
-            static std::int32_t encodeAttrExtentsRecord(const std::array<Extent, 8> &extents,
+            [[nodiscard]] static std::int32_t encodeAttrExtentsRecord(const std::array<Extent, 8> &extents,
                                                         std::uint8_t *out, std::uint16_t outMax,
                                                         std::uint16_t &outLen);
 
-            static std::int32_t decodeAttrExtentsRecord(const std::uint8_t *data,
+            [[nodiscard]] static std::int32_t decodeAttrExtentsRecord(const std::uint8_t *data,
                                                         std::uint16_t dataLen,
                                                         std::array<Extent, 8> &out);
 
@@ -96,11 +96,11 @@ namespace fs
                                       const std::uint8_t *b, std::uint16_t bLen, void *ctx);
 
         private:
-            std::int32_t nameToUtf16(const char *utf8Name, std::uint16_t &outLen);
-            std::int32_t lookup(std::uint32_t fileId, const std::uint16_t *nameBe,
+            [[nodiscard]] std::int32_t nameToUtf16(const char *utf8Name, std::uint16_t &outLen);
+            [[nodiscard]] std::int32_t lookup(std::uint32_t fileId, const std::uint16_t *nameBe,
                                 std::uint16_t nameLen, std::uint32_t &nodeNum,
                                 std::uint16_t &recIndex, bool &found);
-            std::int32_t replaceRecord(std::uint32_t fileId, const std::uint16_t *nameBe,
+            [[nodiscard]] std::int32_t replaceRecord(std::uint32_t fileId, const std::uint16_t *nameBe,
                                        std::uint16_t nameLen, const std::uint8_t *rec,
                                        std::uint16_t recLen);
 

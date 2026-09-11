@@ -1201,7 +1201,7 @@ namespace fs
 
             std::uint16_t idx = 0;
             bool found = false;
-            searchNode(key, keyLen, cmp, ctx, idx, found);
+            (void)searchNode(key, keyLen, cmp, ctx, idx, found);  // never fails; output params only
             if (found)
             {
                 return kFsErrExists;
@@ -1416,7 +1416,7 @@ namespace fs
 
             std::uint16_t idx = 0;
             bool found = false;
-            searchNode(key, keyLen, cmp, ctx, idx, found);
+            (void)searchNode(key, keyLen, cmp, ctx, idx, found);  // never fails; output params only
 
             NodeDesc src{};
             parseDesc(m_nodeBuf, src);
@@ -1566,7 +1566,7 @@ namespace fs
             {
                 std::uint16_t idx = 0;
                 bool found = false;
-                searchNode(key, keyLen, cmp, ctx, idx, found);
+                (void)searchNode(key, keyLen, cmp, ctx, idx, found);  // never fails; output params only
                 const std::int32_t ir = insertRecord(m_nodeBuf, idx, key, keyLen, childData, 4);
                 if (ir != kFsOk)
                 {
@@ -1699,7 +1699,7 @@ namespace fs
 
             std::uint16_t idx = 0;
             bool found = false;
-            searchNode(key, keyLen, cmp, ctx, idx, found);
+            (void)searchNode(key, keyLen, cmp, ctx, idx, found);  // never fails; output params only
             if (found)
             {
                 return kFsErrExists;
@@ -2162,7 +2162,11 @@ namespace fs
                 return kFsErrInvalid;
             }
 
-            deleteRecord(m_nodeBuf, recIdx);
+            const std::int32_t dr = deleteRecord(m_nodeBuf, recIdx);
+            if (dr != kFsOk)
+            {
+                return dr;
+            }
             if (m_header.leafRecords > 0)
             {
                 --m_header.leafRecords;

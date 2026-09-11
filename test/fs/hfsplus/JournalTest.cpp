@@ -255,7 +255,7 @@ TEST_F(JournalTest, ProbeAppleJournalAcceptsLittleEndianHeader)
 TEST_F(JournalTest, FormattedVolumeJournalReplaysOnMount)
 {
     fs::hfsplus::HfsPlusVolume vol;
-    vol.bind(&test::g_mockBlockDev);
+    ASSERT_EQ(vol.bind(&test::g_mockBlockDev), fs::kFsOk);
     ASSERT_EQ(vol.format(), fs::kFsOk);
     EXPECT_EQ(vol.mount(), fs::kFsOk);
     EXPECT_EQ(vol.journal().mode(), fs::hfsplus::JournalMode::Apple);
