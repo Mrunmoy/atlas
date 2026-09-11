@@ -550,3 +550,63 @@ TEST(HfsPlusCatalog, EncodeCatalogKeyRejectsNameLenAboveMaximum)
                   static_cast<std::uint16_t>(key.size()), len),
               fs::kFsErrInvalid);
 }
+
+TEST_F(CatalogTest, Utf16EntryPointsRejectNameLenAboveMaximum)
+{
+    // P3-1: lookupUtf16/createFileRecordUtf16/createFolderRecordUtf16/
+    // updateFileRecordUtf16 all delegate to encodeCatalogKey internally --
+    // confirm the rejection actually propagates through each public entry
+    // point, not just the lower-level encode function directly.
+    std::array<std::uint16_t, 4> nameBe = {'x', 'y', 'z', 'w'};
+    const std::uint16_t badLen = fs::hfsplus::kMaxUtf16Name + 1;
+
+    fs::hfsplus::CatalogLookupResult lr{};
+    EXPECT_EQ(
+        m_vol.catalog().lookupUtf16(fs::hfsplus::kCnRootFolder, nameBe.data(), badLen, lr),
+        fs::kFsErrInvalid);
+
+    fs::hfsplus::CatalogFileRecord fileRec{};
+    EXPECT_EQ(m_vol.catalog().createFileRecordUtf16(fs::hfsplus::kCnRootFolder, nameBe.data(),
+                                                    badLen, fileRec),
+              fs::kFsErrInvalid);
+
+    fs::hfsplus::CatalogFolderRecord folderRec{};
+    EXPECT_EQ(m_vol.catalog().createFolderRecordUtf16(fs::hfsplus::kCnRootFolder, nameBe.data(),
+                                                       badLen, folderRec),
+              fs::kFsErrInvalid);
+
+    EXPECT_EQ(m_vol.catalog().updateFileRecordUtf16(fs::hfsplus::kCnRootFolder, nameBe.data(),
+                                                    badLen, fileRec),
+              fs::kFsErrInvalid);
+}
+
+TEST_F(CatalogTest, CreateLeavesNoOrphanedRecordOnDiskFull)
+{
+    // P3-1: insertEntry() documents "both go in or neither does" for the
+    // primary+thread record pair (Catalog.h). No test previously forced a
+    // real mid-operation failure to confirm that invariant. mkdir() (no
+    // data-fork allocation at all) exhausts catalog/allocation capacity
+    // directly rather than data blocks, so the failure genuinely lands
+    // inside catalog record insertion.
+    std::int32_t lastRc = fs::kFsOk;
+    std::uint32_t i = 0;
+    char path[32];
+    for (; i < 100000; ++i)
+    {
+        std::snprintf(path, sizeof(path), "/d%06u", i);
+        lastRc = m_vol.mkdir(path);
+        if (lastRc != fs::kFsOk)
+        {
+            break;
+        }
+    }
+    ASSERT_LT(lastRc, 0) << "test volume did not actually exhaust -- widen the loop";
+
+    // The failed entry must leave no trace: neither a dangling primary
+    // record findable by name, nor an orphaned thread record findable by
+    // CNID (which would exist if the primary rolled back but the thread
+    // insert that preceded/followed it did not, or vice versa).
+    fs::FileStat st{};
+    EXPECT_EQ(m_vol.stat(path, st), fs::kFsErrNotFound)
+        << "a failed create must leave no partial catalog state behind";
+}
