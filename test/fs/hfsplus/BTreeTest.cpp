@@ -648,6 +648,58 @@ TEST_F(BTreeTest, HostileKeyLengthRejectedOnRead)
     EXPECT_EQ(m_vol.stat("/a", st), fs::kFsErrCorrupt);
 }
 
+TEST_F(BTreeTest, HostileZeroLengthRecordDataRejectedOnRead)
+{
+    // P2-3: Catalog::lookupUtf16 read the 2-byte record type via loadBe16(data)
+    // before verifying the matched record's dataLen was at least 2 bytes. A
+    // corrupted node whose last record's data length collapses to 0 or 1 (by
+    // corrupting the offset-table's free-space-boundary entry) must be
+    // rejected rather than reading past the record's own declared extent.
+    ASSERT_EQ(m_vol.mkdir("/a"), fs::kFsOk);
+
+    // "a"'s own CNID is higher than every other CNID present (root's fixed
+    // reserved CNIDs), and its thread record's key (aCnid, "") is the only
+    // member of the highest-parentID group in the leaf -- catalog keys sort
+    // by parentID first, so this is unambiguously the last record in the
+    // node regardless of exactly which other entries format() created.
+    fs::hfsplus::CatalogLookupResult aLr{};
+    ASSERT_EQ(m_vol.catalog().lookup(fs::hfsplus::kCnRootFolder, "a", aLr), fs::kFsOk);
+    const std::uint32_t aCnid = aLr.cnid;
+
+    fs::hfsplus::BlockIo &io = m_vol.blockIo();
+    fs::hfsplus::ForkData &fork = m_vol.volumeHeader().catalogFile;
+    NodeBuf scratch{};
+    fs::hfsplus::BTree tree;
+    tree.bind(&io, &fork, scratch.data());
+    fs::hfsplus::BtHeader hdr{};
+    ASSERT_EQ(tree.readHeader(hdr), fs::kFsOk);
+
+    NodeBuf node{};
+    readRawNode(hdr.root, node);
+    ASSERT_EQ(node[8], fs::hfsplus::kNodeLeaf) << "test expects the catalog root to still be a leaf";
+
+    const std::uint16_t numRecords = fs::hfsplus::loadBe16(node.data() + 10);
+    ASSERT_GT(numRecords, 0);
+    const std::uint16_t lastIdx = static_cast<std::uint16_t>(numRecords - 1);
+    const std::uint16_t lastRecOff = rawRecordOffset(node, lastIdx);
+    const std::uint16_t lastKeyLen = fs::hfsplus::loadBe16(node.data() + lastRecOff);
+    ASSERT_EQ(fs::hfsplus::loadBe32(node.data() + lastRecOff + 2), aCnid)
+        << "test expects folder \"a\"'s thread record to be the last record in the leaf";
+    const std::uint16_t lastDataOff =
+        static_cast<std::uint16_t>((lastRecOff + 2u + lastKeyLen + 1u) & ~1u);
+
+    // Shrink only the last record's data length to 1 byte by moving the
+    // free-space-boundary offset-table entry (index numRecords) -- this
+    // touches no other record's key or data.
+    fs::hfsplus::storeBe16(
+        node.data() + fs::hfsplus::kCatalogNodeSize - 2 * (static_cast<std::uint32_t>(numRecords) + 1),
+        static_cast<std::uint16_t>(lastDataOff + 1));
+    writeRawNode(hdr.root, node);
+
+    fs::hfsplus::CatalogThreadRecord thread{};
+    EXPECT_EQ(m_vol.catalog().lookupThread(aCnid, thread), fs::kFsErrCorrupt);
+}
+
 namespace
 {
     int compareU32BeKeys(const std::uint8_t *a, std::uint16_t, const std::uint8_t *b, std::uint16_t,

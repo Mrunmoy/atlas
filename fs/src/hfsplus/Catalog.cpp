@@ -191,7 +191,11 @@ namespace fs
 
             std::uint16_t dataLen = 0;
             const std::uint8_t *data = m_tree->recordData(recIdx, dataLen);
-            if (dataLen > sizeof(out.recordBuf))
+            // A corrupted node could give a matched record a dataLen of 0 or 1;
+            // loadBe16 unconditionally reads 2 bytes and must not do so past
+            // the record's own declared extent (which, at nodeSize-1, is also
+            // the end of the underlying node buffer itself).
+            if (data == nullptr || dataLen < 2 || dataLen > sizeof(out.recordBuf))
             {
                 return kFsErrCorrupt;
             }

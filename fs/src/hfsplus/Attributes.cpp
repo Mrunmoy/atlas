@@ -143,7 +143,13 @@ namespace fs
                 return kFsErrInvalid;
             }
             outSize = loadBe32(data + 12);
-            if (dataLen < kAttrInlineHeaderSize + outSize)
+            // Computed as (dataLen - header) vs outSize, not (header + outSize) vs
+            // dataLen -- outSize is an untrusted 32-bit on-disk field and
+            // `kAttrInlineHeaderSize + outSize` can wrap past UINT32_MAX for a
+            // corrupted value near it, letting a bogus outSize slip through as
+            // "valid" once dataLen (a uint16_t, always small) compares greater
+            // than the wrapped result.
+            if (outSize > static_cast<std::uint32_t>(dataLen) - kAttrInlineHeaderSize)
             {
                 return kFsErrCorrupt;
             }
@@ -890,21 +896,25 @@ namespace fs
                     const std::int32_t u8 =
                         UnicodeConverter::utf16BeToUtf8(nameBe.data(), nameUnits, nameUtf8,
                                                         sizeof(nameUtf8));
-                    if (u8 < 0)
+                    // A legitimate multi-byte name (e.g. long CJK) that doesn't fit
+                    // the fixed nameUtf8 scratch buffer must not fail the whole
+                    // listxattr() enumeration -- skip just this one entry so every
+                    // other attribute is still listed.
+                    if (u8 >= 0)
                     {
-                        return u8;
-                    }
-                    const std::uint32_t nameBytes = static_cast<std::uint32_t>(u8) + 1u;  // +NUL
-                    needed += nameBytes;
-                    if (buf != nullptr && bufSize > 0)
-                    {
-                        if (written + nameBytes > bufSize)
+                        const std::uint32_t nameBytes =
+                            static_cast<std::uint32_t>(u8) + 1u;  // +NUL
+                        needed += nameBytes;
+                        if (buf != nullptr && bufSize > 0)
                         {
-                            return kFsErrNoSpace;
+                            if (written + nameBytes > bufSize)
+                            {
+                                return kFsErrNoSpace;
+                            }
+                            std::memcpy(buf + written, nameUtf8, static_cast<std::size_t>(u8));
+                            buf[written + static_cast<std::uint32_t>(u8)] = '\0';
+                            written += nameBytes;
                         }
-                        std::memcpy(buf + written, nameUtf8, static_cast<std::size_t>(u8));
-                        buf[written + static_cast<std::uint32_t>(u8)] = '\0';
-                        written += nameBytes;
                     }
                 }
 
