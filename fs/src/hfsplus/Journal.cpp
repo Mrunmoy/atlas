@@ -83,10 +83,21 @@ namespace fs
             m_journalBlockCount = 0;
             m_appleOffset = journalByteOffset;
             m_appleSize = journalByteSize;
-            m_mode = (io != nullptr && staging != nullptr && infoBlockAbn != 0 &&
-                      journalByteSize >= (kAppleJnlHdrSize + kAppleBlhdrSize + kSectorSize))
-                         ? JournalMode::Apple
-                         : JournalMode::Disabled;
+            bool ok = (io != nullptr && staging != nullptr && infoBlockAbn != 0 &&
+                       journalByteSize >= (kAppleJnlHdrSize + kAppleBlhdrSize + kSectorSize));
+            // When the volume size is known, refuse a JIB that places the journal
+            // area outside the volume (or wraps uint64). Otherwise journal I/O
+            // can alias the volume header after an offset wrap.
+            if (ok && io->totalBlocks() != 0 && io->blockSize() != 0)
+            {
+                const std::uint64_t volBytes =
+                    static_cast<std::uint64_t>(io->totalBlocks()) * io->blockSize();
+                if (journalByteOffset > volBytes || journalByteSize > volBytes - journalByteOffset)
+                {
+                    ok = false;
+                }
+            }
+            m_mode = ok ? JournalMode::Apple : JournalMode::Disabled;
             m_dirty = false;
             m_inTransaction = false;
             m_entryCount = 0;
@@ -127,6 +138,15 @@ namespace fs
             if (size < kSectorSize)
             {
                 return kFsErrCorrupt;
+            }
+            if (io.totalBlocks() != 0 && io.blockSize() != 0)
+            {
+                const std::uint64_t volBytes =
+                    static_cast<std::uint64_t>(io.totalBlocks()) * io.blockSize();
+                if (offset > volBytes || size > volBytes - offset)
+                {
+                    return kFsErrCorrupt;
+                }
             }
 
             const std::int32_t rh = io.readBytes(offset, scratch, kSectorSize);
@@ -301,8 +321,7 @@ namespace fs
             storeBe32(jib.data() + kJibFlagsOffset, kJiJournalInFsMask);
             storeBe64(jib.data() + kJibOffsetOffset, m_appleOffset);
             storeBe64(jib.data() + kJibSizeOffset, m_appleSize);
-            const std::int32_t wj =
-                m_io->writeBlock(m_infoBlockAbn, jib.data(), m_io->blockSize());
+            const std::int32_t wj = m_io->writeBlock(m_infoBlockAbn, jib.data(), m_io->blockSize());
             if (wj != kFsOk)
             {
                 return wj;
@@ -428,8 +447,7 @@ namespace fs
             {
                 const std::uint32_t chunk = static_cast<std::uint32_t>(
                     std::min(static_cast<std::uint64_t>(len - done), m_appleSize - off));
-                const std::int32_t rd =
-                    m_io->readBytes(m_appleOffset + off, buf + done, chunk);
+                const std::int32_t rd = m_io->readBytes(m_appleOffset + off, buf + done, chunk);
                 if (rd != kFsOk)
                 {
                     return rd;
@@ -444,8 +462,7 @@ namespace fs
                                                     std::uint32_t blhdrSize, std::uint32_t jhdrSize,
                                                     bool littleEndian)
         {
-            const std::uint64_t txnLen =
-                journalTxnLength(start, end, m_appleSize, jhdrSize);
+            const std::uint64_t txnLen = journalTxnLength(start, end, m_appleSize, jhdrSize);
             if (txnLen == 0 || blhdrSize > kJournalStagingSize || blhdrSize > txnLen)
             {
                 return kFsErrCorrupt;
@@ -456,8 +473,7 @@ namespace fs
             // Walk the block_list_header chain (binfo[0].next); single-list has next==0.
             for (std::uint32_t listGuard = 0; listGuard < 16; ++listGuard)
             {
-                const std::int32_t rb =
-                    readJournalBytes(listOff, m_staging, blhdrSize, jhdrSize);
+                const std::int32_t rb = readJournalBytes(listOff, m_staging, blhdrSize, jhdrSize);
                 if (rb != kFsOk)
                 {
                     return rb;
@@ -517,15 +533,29 @@ namespace fs
                     {
                         return kFsErrCorrupt;
                     }
+                    // sector * 512 must not wrap: a hostile binfo can otherwise
+                    // write the replay payload onto the volume header.
+                    if (sector > (UINT64_MAX / kSectorSize))
+                    {
+                        return kFsErrCorrupt;
+                    }
+                    const std::uint64_t diskOff = sector * kSectorSize;
+                    if (m_io->totalBlocks() != 0)
+                    {
+                        const std::uint64_t volumeBytes =
+                            static_cast<std::uint64_t>(m_io->totalBlocks()) * m_io->blockSize();
+                        if (diskOff > volumeBytes || bsize > volumeBytes - diskOff)
+                        {
+                            return kFsErrCorrupt;
+                        }
+                    }
 
-                    const std::int32_t rd =
-                        readJournalBytes(dataOff, data.data(), bsize, jhdrSize);
+                    const std::int32_t rd = readJournalBytes(dataOff, data.data(), bsize, jhdrSize);
                     if (rd != kFsOk)
                     {
                         return rd;
                     }
 
-                    const std::uint64_t diskOff = sector * kSectorSize;
                     const std::int32_t wr = m_io->writeBytes(diskOff, data.data(), bsize);
                     if (wr != kFsOk)
                     {
@@ -709,9 +739,8 @@ namespace fs
                                        m_io->blockSize());
             }
 
-            const std::uint64_t dataOff =
-                kAppleJnlHdrSize + kAppleBlhdrSize +
-                static_cast<std::uint64_t>(idx) * m_io->blockSize();
+            const std::uint64_t dataOff = kAppleJnlHdrSize + kAppleBlhdrSize +
+                                          static_cast<std::uint64_t>(idx) * m_io->blockSize();
             return m_io->readBytes(m_appleOffset + dataOff, out, m_io->blockSize());
         }
 
@@ -749,8 +778,8 @@ namespace fs
             }
 
             std::memset(m_staging, 0, kAppleBlhdrSize);
-            const std::uint16_t maxBlocks = static_cast<std::uint16_t>(
-                (kAppleBlhdrSize - kBlhdrBinfoOffset) / kBlockInfoSize);
+            const std::uint16_t maxBlocks =
+                static_cast<std::uint16_t>((kAppleBlhdrSize - kBlhdrBinfoOffset) / kBlockInfoSize);
             storeBe16(m_staging + kBlhdrMaxBlocksOffset, maxBlocks);
             storeBe16(m_staging + kBlhdrNumBlocksOffset, static_cast<std::uint16_t>(numBlocks));
             storeBe32(m_staging + kBlhdrBytesUsedOffset, bytesUsed);
@@ -763,11 +792,9 @@ namespace fs
 
             for (std::uint32_t i = 0; i < m_entryCount; ++i)
             {
-                std::uint8_t *bi =
-                    m_staging + kBlhdrBinfoOffset + (i + 1) * kBlockInfoSize;
+                std::uint8_t *bi = m_staging + kBlhdrBinfoOffset + (i + 1) * kBlockInfoSize;
                 const std::uint64_t sector =
-                    static_cast<std::uint64_t>(m_entryAbns[i]) *
-                    (m_io->blockSize() / kSectorSize);
+                    static_cast<std::uint64_t>(m_entryAbns[i]) * (m_io->blockSize() / kSectorSize);
                 storeBe64(bi, sector);
                 storeBe32(bi + 8, m_io->blockSize());
             }

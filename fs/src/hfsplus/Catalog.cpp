@@ -1105,6 +1105,36 @@ namespace fs
                 m_tree->remove(m_keyScratch.data(), keyLen, catalogKeyCompare, &ctx);
             if (rr != kFsOk)
             {
+                // Thread is already gone. Re-insert it so the surviving primary
+                // remains reachable via lookupThread()/fsck; otherwise a failed
+                // primary delete leaves a nameless CNID with no recovery path
+                // short of remount+journal abort (which direct Catalog callers
+                // may not have).
+                if (lr.recordType == kCatalogFolderRecord || lr.recordType == kCatalogFileRecord)
+                {
+                    CatalogThreadRecord tr{};
+                    tr.recordType = (lr.recordType == kCatalogFolderRecord)
+                                        ? kCatalogFolderThreadRecord
+                                        : kCatalogFileThreadRecord;
+                    tr.parentId = parentCnid;
+                    tr.nameLen = n;
+                    for (std::uint16_t i = 0; i < n; ++i)
+                    {
+                        tr.nameBe[i] = m_nameScratch[i];
+                    }
+                    std::uint16_t tLen = 0;
+                    if (encodeThreadRecord(tr, m_recScratch.data(),
+                                           static_cast<std::uint16_t>(m_recScratch.size()),
+                                           tLen) == kFsOk)
+                    {
+                        std::uint16_t threadKeyLen = 0;
+                        (void)encodeCatalogKey(cnid, nullptr, 0, m_keyScratch.data(),
+                                               static_cast<std::uint16_t>(m_keyScratch.size()),
+                                               threadKeyLen);
+                        (void)m_tree->insert(m_keyScratch.data(), threadKeyLen, m_recScratch.data(),
+                                             tLen, catalogKeyCompare, &ctx);
+                    }
+                }
                 return rr;
             }
 
@@ -1140,9 +1170,9 @@ namespace fs
                                                 ? kCatalogFileThreadRecord
                                                 : kCatalogFolderThreadRecord;
 
-            const std::uint16_t n =
-                UnicodeConverter::utf8ToHfsPlusUtf16(newUtf8Name, m_nameScratch.data(),
-                                                static_cast<std::uint16_t>(m_nameScratch.size()));
+            const std::uint16_t n = UnicodeConverter::utf8ToHfsPlusUtf16(
+                newUtf8Name, m_nameScratch.data(),
+                static_cast<std::uint16_t>(m_nameScratch.size()));
             if (n == 0)
             {
                 return kFsErrInvalid;
@@ -1188,8 +1218,8 @@ namespace fs
                 return rm;
             }
 
-            const std::int32_t ins = insertEntry(newParentCnid, newName.data(), n, rec.data(),
-                                                 recLen, cnid, threadType);
+            const std::int32_t ins =
+                insertEntry(newParentCnid, newName.data(), n, rec.data(), recLen, cnid, threadType);
             if (ins != kFsOk)
             {
                 // Best-effort rollback: restore the source entry under its old key.
@@ -1232,9 +1262,8 @@ namespace fs
             std::uint32_t nodeNum = 0;
             std::uint16_t recIndex = 0;
             bool found = false;
-            const std::int32_t sr =
-                m_tree->search(m_keyScratch.data(), keyLen, catalogKeyCompare, &cmpCtx, nodeNum,
-                               recIndex, found);
+            const std::int32_t sr = m_tree->search(m_keyScratch.data(), keyLen, catalogKeyCompare,
+                                                   &cmpCtx, nodeNum, recIndex, found);
             if (sr != kFsOk)
             {
                 return sr;

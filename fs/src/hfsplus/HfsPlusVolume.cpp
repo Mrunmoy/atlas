@@ -367,9 +367,8 @@ namespace fs
                 return kFsErrCorrupt;
             }
 
-            const std::uint64_t embedByteOffset =
-                static_cast<std::uint64_t>(alBlSt) * kSectorSize +
-                static_cast<std::uint64_t>(embedStart) * alBlkSiz;
+            const std::uint64_t embedByteOffset = static_cast<std::uint64_t>(alBlSt) * kSectorSize +
+                                                  static_cast<std::uint64_t>(embedStart) * alBlkSiz;
             m_io.bind(m_dev, kDefaultBlockSize, embedByteOffset);
             return kFsOk;
         }
@@ -413,7 +412,8 @@ namespace fs
             } ctx{this, kFsOk};
 
             const auto visit = [](std::uint32_t startAbn, std::uint32_t blockCount,
-                                  void *vctx) -> bool {
+                                  void *vctx) -> bool
+            {
                 auto *c = static_cast<Ctx *>(vctx);
                 if (startAbn < c->vol->firstUserAbn())
                 {
@@ -430,8 +430,7 @@ namespace fs
                 return true;
             };
 
-            const std::int32_t fo =
-                m_extentMap.forEachOverflowExtent(cnid, forkType, visit, &ctx);
+            const std::int32_t fo = m_extentMap.forEachOverflowExtent(cnid, forkType, visit, &ctx);
             if (ctx.rc != kFsOk)
             {
                 return ctx.rc;
@@ -598,8 +597,8 @@ namespace fs
                     return kFsErrCorrupt;
                 }
 
-                const std::int32_t ri = m_io.readBlock(m_vh.journalInfoBlock, m_blockScratch.data(),
-                                                       m_io.blockSize());
+                const std::int32_t ri =
+                    m_io.readBlock(m_vh.journalInfoBlock, m_blockScratch.data(), m_io.blockSize());
                 if (ri != kFsOk)
                 {
                     return ri;
@@ -615,6 +614,16 @@ namespace fs
 
                 const std::uint64_t offset = loadBe64(m_blockScratch.data() + kJibOffsetOffset);
                 const std::uint64_t size = loadBe64(m_blockScratch.data() + kJibSizeOffset);
+                const std::uint64_t volBytes =
+                    static_cast<std::uint64_t>(m_vh.totalBlocks) * m_vh.blockSize;
+                // Hostile JIBs can claim an offset/size that wraps past the
+                // volume end (or wraps uint64 entirely). Binding that would let
+                // journal I/O land on the volume header / catalog via wrap.
+                if (size < (kAppleJnlHdrSize + kAppleBlhdrSize + kSectorSize) ||
+                    offset > volBytes || size > volBytes - offset)
+                {
+                    return kFsErrCorrupt;
+                }
                 m_journal.bindApple(&m_io, m_vh.journalInfoBlock, m_journalStaging.data(), offset,
                                     size);
                 return kFsOk;
@@ -820,8 +829,7 @@ namespace fs
                     hotLr.recordType == kCatalogFileRecord)
                 {
                     CatalogFileRecord hotFr{};
-                    if (Catalog::decodeFileRecord(hotLr.recordBuf, hotLr.recordLen, hotFr) ==
-                        kFsOk)
+                    if (Catalog::decodeFileRecord(hotLr.recordBuf, hotLr.recordLen, hotFr) == kFsOk)
                     {
                         m_hotFilesFork = hotFr.dataFork;
                         m_hotFilesCnid = hotFr.fileId;
@@ -833,8 +841,7 @@ namespace fs
                             BTree hotTree{};
                             hotTree.bind(&m_io, &m_hotFilesFork, g_hotFilesNodeBuf.data());
                             BtHeader hh{};
-                            if (hotTree.readHeader(hh) == kFsOk &&
-                                hotTree.readNode(0) == kFsOk)
+                            if (hotTree.readHeader(hh) == kFsOk && hotTree.readNode(0) == kFsOk)
                             {
                                 HotFilesInfo info{};
                                 decodeHotFilesInfo(g_hotFilesNodeBuf.data() + kBtHeaderDataOffset,
@@ -851,8 +858,8 @@ namespace fs
                                                             ? info.duration
                                                             : kHotFileDefaultDuration;
                                     }
-                                    encodeHotFilesInfo(
-                                        info, g_hotFilesNodeBuf.data() + kBtHeaderDataOffset);
+                                    encodeHotFilesInfo(info, g_hotFilesNodeBuf.data() +
+                                                                 kBtHeaderDataOffset);
                                     (void)hotTree.writeNode(0);
                                 }
                             }
@@ -1474,12 +1481,10 @@ namespace fs
             storeBe16(mdb.data() + kMdbSigOffset, kSigHfsMdb);
             storeBe32(mdb.data() + kMdbAlBlkSizOffset, kWrapperAlBlkSiz);
             storeBe16(mdb.data() + kMdbAlBlStOffset, 0);
-            storeBe16(mdb.data() + kMdbEmbedSigOffset,
-                      caseSensitive ? kSigHfsX : kSigHfsPlus);
+            storeBe16(mdb.data() + kMdbEmbedSigOffset, caseSensitive ? kSigHfsX : kSigHfsPlus);
             storeBe16(mdb.data() + kMdbEmbedExtentOffset, kEmbedStartAbn);
             storeBe16(mdb.data() + kMdbEmbedExtentOffset + 2, 100);
-            const std::int32_t wr =
-                absIo.writeBytes(kVolumeHeaderOffset, mdb.data(), kSectorSize);
+            const std::int32_t wr = absIo.writeBytes(kVolumeHeaderOffset, mdb.data(), kSectorSize);
             if (wr != kFsOk)
             {
                 return wr;
@@ -1585,8 +1590,7 @@ namespace fs
                 return kFsErrInvalid;
             }
 
-            const bool mutating =
-                (flags & (kFsWrite | kFsCreate | kFsTrunc | kFsAppend)) != 0;
+            const bool mutating = (flags & (kFsWrite | kFsCreate | kFsTrunc | kFsAppend)) != 0;
             if (m_readOnly && mutating)
             {
                 return kFsErrReadOnly;
@@ -1702,9 +1706,9 @@ namespace fs
                 }
                 char target[kMaxPathLen]{};
                 const std::uint32_t tlen = static_cast<std::uint32_t>(fr.dataFork.logicalSize);
-                const std::int32_t rr = m_extentMap.readForkData(
-                    m_io, fr.dataFork, fr.fileId, kForkTypeData, 0,
-                    reinterpret_cast<std::uint8_t *>(target), tlen);
+                const std::int32_t rr =
+                    m_extentMap.readForkData(m_io, fr.dataFork, fr.fileId, kForkTypeData, 0,
+                                             reinterpret_cast<std::uint8_t *>(target), tlen);
                 if (rr != kFsOk)
                 {
                     return rr;
@@ -1816,6 +1820,24 @@ namespace fs
                     s.inUse = false;
                     return ff;
                 }
+                // freeForkExtents() only dirties the allocation window; without
+                // flush()+VH the commit would apply extents-overflow deletes
+                // while leaving freed ABNs marked used (and nextCatalogId /
+                // freeBlocks stale) until a later close(). Match remove().
+                const std::int32_t af = m_alloc.flush();
+                if (af != kFsOk)
+                {
+                    (void)m_journal.abort();
+                    s.inUse = false;
+                    return af;
+                }
+                const std::int32_t wh = writeVolumeHeader();
+                if (wh != kFsOk)
+                {
+                    (void)m_journal.abort();
+                    s.inUse = false;
+                    return wh;
+                }
                 const std::int32_t jc = m_journal.commit();
                 if (jc != kFsOk)
                 {
@@ -1863,8 +1885,7 @@ namespace fs
                     return jb;
                 }
                 std::int32_t up = kFsOk;
-                const std::uint32_t updParent =
-                    s->hardLink ? s->dataParentCnid : s->parentCnid;
+                const std::uint32_t updParent = s->hardLink ? s->dataParentCnid : s->parentCnid;
                 const char *updName = s->hardLink ? s->dataName.data() : s->name.data();
                 if (s->resourceFork)
                 {
@@ -1905,8 +1926,7 @@ namespace fs
             else if (s->accessed && !m_readOnly)
             {
                 // Refresh accessDate without rewriting forks.
-                const std::uint32_t updParent =
-                    s->hardLink ? s->dataParentCnid : s->parentCnid;
+                const std::uint32_t updParent = s->hardLink ? s->dataParentCnid : s->parentCnid;
                 const char *updName = s->hardLink ? s->dataName.data() : s->name.data();
                 CatalogLookupResult lr{};
                 if (m_catalog.lookup(updParent, updName, lr) == kFsOk &&
@@ -1977,9 +1997,9 @@ namespace fs
             }
 
             std::uint32_t start = 0;
-            const bool metadataCnid =
-                cnid == kCnExtentsFile || cnid == kCnCatalogFile || cnid == kCnAllocationFile ||
-                cnid == kCnStartupFile || cnid == kCnAttributesFile || cnid == kCnBadBlockFile;
+            const bool metadataCnid = cnid == kCnExtentsFile || cnid == kCnCatalogFile ||
+                                      cnid == kCnAllocationFile || cnid == kCnStartupFile ||
+                                      cnid == kCnAttributesFile || cnid == kCnBadBlockFile;
             const std::uint32_t hint = metadataCnid ? firstUserAbn() : m_vh.nextAllocation;
             std::int32_t al = allocateBlocks(extra, hint, start);
             if (al != kFsOk && extra != extraNeeded)
@@ -2090,7 +2110,8 @@ namespace fs
             std::uint32_t overflowStart = 0;
             std::uint32_t assigned = 0;
 
-            auto flushOverflow = [&]() -> std::int32_t {
+            auto flushOverflow = [&]() -> std::int32_t
+            {
                 if (overflowCount == 0)
                 {
                     return kFsOk;
@@ -2106,7 +2127,8 @@ namespace fs
                 return se;
             };
 
-            auto pushExtent = [&](std::uint32_t start, std::uint32_t count) -> std::int32_t {
+            auto pushExtent = [&](std::uint32_t start, std::uint32_t count) -> std::int32_t
+            {
                 const std::int32_t ae = ExtentMap::appendExtent(outFork, start, count);
                 if (ae == kFsOk)
                 {
@@ -2224,6 +2246,10 @@ namespace fs
             std::uint32_t covered = 0;
             for (std::uint32_t i = 0; i < 8; ++i)
             {
+                if (fork.extents[i].blockCount > UINT32_MAX - covered)
+                {
+                    return kFsErrCorrupt;
+                }
                 covered += fork.extents[i].blockCount;
             }
             if (logicalBlock < covered)
@@ -2252,10 +2278,18 @@ namespace fs
                     {
                         break;
                     }
-                    if (logicalBlock >= cursor &&
-                        logicalBlock < cursor + extents[i].blockCount)
+                    if (extents[i].blockCount > UINT32_MAX - cursor)
                     {
-                        outAbn = extents[i].startBlock + (logicalBlock - cursor);
+                        return kFsErrCorrupt;
+                    }
+                    if (logicalBlock >= cursor && logicalBlock < cursor + extents[i].blockCount)
+                    {
+                        const std::uint32_t delta = logicalBlock - cursor;
+                        if (extents[i].startBlock > UINT32_MAX - delta)
+                        {
+                            return kFsErrCorrupt;
+                        }
+                        outAbn = extents[i].startBlock + delta;
                         return kFsOk;
                     }
                     cursor += extents[i].blockCount;
@@ -2423,8 +2457,7 @@ namespace fs
         std::int32_t HfsPlusVolume::loadDecmpfsIntoSlot(OpenSlot &slot)
         {
             std::array<std::uint8_t, kAttrInlineMaxSize> attr{};
-            const std::int32_t need =
-                m_attributes.get(slot.cnid, kDecmpfsXattrName, nullptr, 0);
+            const std::int32_t need = m_attributes.get(slot.cnid, kDecmpfsXattrName, nullptr, 0);
             if (need == kFsErrNotFound)
             {
                 return kFsErrNotFound;
@@ -2441,8 +2474,8 @@ namespace fs
             {
                 return kFsErrInvalid;
             }
-            const std::int32_t got = m_attributes.get(
-                slot.cnid, kDecmpfsXattrName, attr.data(), static_cast<std::uint32_t>(need));
+            const std::int32_t got = m_attributes.get(slot.cnid, kDecmpfsXattrName, attr.data(),
+                                                      static_cast<std::uint32_t>(need));
             if (got < 0)
             {
                 return got;
@@ -2473,9 +2506,9 @@ namespace fs
                     return kFsErrInvalid;
                 }
                 const std::uint32_t rsrcLen = static_cast<std::uint32_t>(rsrcSize);
-                const std::int32_t rr = m_extentMap.readForkData(
-                    m_io, slot.companionFork, slot.cnid, kForkTypeResource, 0,
-                    m_catalogNodeBuf.data(), rsrcLen);
+                const std::int32_t rr =
+                    m_extentMap.readForkData(m_io, slot.companionFork, slot.cnid, kForkTypeResource,
+                                             0, m_catalogNodeBuf.data(), rsrcLen);
                 if (rr != kFsOk)
                 {
                     return rr;
@@ -2576,8 +2609,8 @@ namespace fs
 
             std::uint8_t tempBe[4]{};
             storeBe32(tempBe, kHotFileMinTemperature);
-            const std::int32_t it = hotTree.insert(threadKey, kHotFileKeyLength, tempBe, 4,
-                                                   hotFileKeyCompare, nullptr);
+            const std::int32_t it =
+                hotTree.insert(threadKey, kHotFileKeyLength, tempBe, 4, hotFileKeyCompare, nullptr);
             if (it != kFsOk)
             {
                 (void)m_journal.abort();
@@ -2585,8 +2618,8 @@ namespace fs
             }
             std::uint8_t hotKey[kHotFileKeyLength]{};
             encodeHotFileKey(forkType, kHotFileMinTemperature, cnid, hotKey);
-            const std::int32_t ih = hotTree.insert(hotKey, kHotFileKeyLength, tempBe, 4,
-                                                   hotFileKeyCompare, nullptr);
+            const std::int32_t ih =
+                hotTree.insert(hotKey, kHotFileKeyLength, tempBe, 4, hotFileKeyCompare, nullptr);
             if (ih != kFsOk && ih != kFsErrExists)
             {
                 (void)m_journal.abort();
@@ -2638,8 +2671,8 @@ namespace fs
                 {
                     return 0;
                 }
-                const std::int32_t rr = readAttrFork(
-                    fork, cnid, name, buf, static_cast<std::uint32_t>(fork.logicalSize));
+                const std::int32_t rr = readAttrFork(fork, cnid, name, buf,
+                                                     static_cast<std::uint32_t>(fork.logicalSize));
                 if (rr != kFsOk)
                 {
                     return rr;
@@ -2754,8 +2787,7 @@ namespace fs
                         target->flags |= kCatalogHasSecurityMask;
                     }
                     target->attributeModDate = MacTime::now();
-                    const std::int32_t uf =
-                        m_catalog.updateFileRecord(updParent, updName, *target);
+                    const std::int32_t uf = m_catalog.updateFileRecord(updParent, updName, *target);
                     if (uf != kFsOk)
                     {
                         (void)m_journal.abort();
@@ -2887,11 +2919,9 @@ namespace fs
                 return static_cast<std::int32_t>(toRead);
             }
 
-            const std::uint8_t forkType =
-                s->resourceFork ? kForkTypeResource : kForkTypeData;
-            const std::int32_t rr =
-                m_extentMap.readForkData(m_io, s->fork, s->cnid, forkType, s->position, buf,
-                                         toRead);
+            const std::uint8_t forkType = s->resourceFork ? kForkTypeResource : kForkTypeData;
+            const std::int32_t rr = m_extentMap.readForkData(m_io, s->fork, s->cnid, forkType,
+                                                             s->position, buf, toRead);
             if (rr != kFsOk)
             {
                 return rr;
@@ -2930,17 +2960,19 @@ namespace fs
                 return kFsErrInvalid;
             }
 
-            const std::uint8_t forkType =
-                s->resourceFork ? kForkTypeResource : kForkTypeData;
+            const std::uint8_t forkType = s->resourceFork ? kForkTypeResource : kForkTypeData;
             const std::uint64_t end = s->position + count;
 
             // growFork() can allocate blocks and insert into the extents-overflow
-            // B-tree once the fork exceeds its 8 inline extents -- unlike every
-            // other path that can mutate the catalog/extents B-trees or the
-            // allocation bitmap, this was previously done with no active
-            // transaction, so a power loss could leave the overflow tree
-            // advanced ahead of the catalog fork record (updated separately, at
-            // close()).
+            // B-tree once the fork exceeds its 8 inline extents. Keep grow + data
+            // write + bitmap flush + VH in one transaction so a crash cannot
+            // apply overflow inserts without the matching allocation bits, and
+            // so a failed write after grow does not leave committed metadata
+            // without a dirty catalog fork.
+            const ForkData forkSnap = s->fork;
+            const std::uint32_t freeSnap = m_vh.freeBlocks;
+            const std::uint32_t nextAllocSnap = m_vh.nextAllocation;
+
             const std::int32_t jb = m_journal.begin();
             if (jb != kFsOk)
             {
@@ -2954,18 +2986,48 @@ namespace fs
                 return gr;
             }
 
+            const std::int32_t wr = m_extentMap.writeForkData(m_io, s->fork, s->cnid, forkType,
+                                                              s->position, buf, count);
+            if (wr != kFsOk)
+            {
+                (void)m_journal.abort();
+                s->fork = forkSnap;
+                m_vh.freeBlocks = freeSnap;
+                m_vh.nextAllocation = nextAllocSnap;
+                m_alloc.discardWindow();
+                BtHeader eh{};
+                (void)m_extentsTree.readHeader(eh);
+                return wr;
+            }
+
+            const std::int32_t af = m_alloc.flush();
+            if (af != kFsOk)
+            {
+                (void)m_journal.abort();
+                s->fork = forkSnap;
+                m_vh.freeBlocks = freeSnap;
+                m_vh.nextAllocation = nextAllocSnap;
+                m_alloc.discardWindow();
+                BtHeader eh{};
+                (void)m_extentsTree.readHeader(eh);
+                return af;
+            }
+            const std::int32_t wh = writeVolumeHeader();
+            if (wh != kFsOk)
+            {
+                (void)m_journal.abort();
+                s->fork = forkSnap;
+                m_vh.freeBlocks = freeSnap;
+                m_vh.nextAllocation = nextAllocSnap;
+                m_alloc.discardWindow();
+                BtHeader eh{};
+                (void)m_extentsTree.readHeader(eh);
+                return wh;
+            }
             const std::int32_t jc = m_journal.commit();
             if (jc != kFsOk)
             {
                 return jc;
-            }
-
-            const std::int32_t wr =
-                m_extentMap.writeForkData(m_io, s->fork, s->cnid, forkType, s->position, buf,
-                                          count);
-            if (wr != kFsOk)
-            {
-                return wr;
             }
             s->position += count;
             s->dirty = true;
@@ -3047,8 +3109,7 @@ namespace fs
                 CatalogFileRecord inodeFr{};
                 std::uint32_t inodeParent = 0;
                 char inodeName[kMaxPathLen]{};
-                const std::int32_t rh =
-                    resolveHardLinkTarget(fr, inodeFr, inodeParent, inodeName);
+                const std::int32_t rh = resolveHardLinkTarget(fr, inodeFr, inodeParent, inodeName);
                 if (rh != kFsOk)
                 {
                     return rh;
@@ -3061,14 +3122,13 @@ namespace fs
             }
 
             // Prefer decmpfs uncompressed size when the attribute is present.
-            const std::int32_t need =
-                m_attributes.get(sizeCnid, kDecmpfsXattrName, nullptr, 0);
+            const std::int32_t need = m_attributes.get(sizeCnid, kDecmpfsXattrName, nullptr, 0);
             if (need >= static_cast<std::int32_t>(kDecmpfsHeaderSize) &&
                 static_cast<std::uint32_t>(need) <= kAttrInlineMaxSize)
             {
                 std::array<std::uint8_t, kAttrInlineMaxSize> attr{};
-                const std::int32_t gx = m_attributes.get(
-                    sizeCnid, kDecmpfsXattrName, attr.data(), static_cast<std::uint32_t>(need));
+                const std::int32_t gx = m_attributes.get(sizeCnid, kDecmpfsXattrName, attr.data(),
+                                                         static_cast<std::uint32_t>(need));
                 if (gx >= static_cast<std::int32_t>(kDecmpfsHeaderSize))
                 {
                     DecmpfsHeader hdr{};
@@ -3214,16 +3274,15 @@ namespace fs
                             (void)m_journal.abort();
                             return fd;
                         }
-                        const std::int32_t frc = freeForkExtents(
-                            inodeFr.fileId, kForkTypeResource, inodeFr.resourceFork);
+                        const std::int32_t frc = freeForkExtents(inodeFr.fileId, kForkTypeResource,
+                                                                 inodeFr.resourceFork);
                         if (frc != kFsOk)
                         {
                             (void)m_journal.abort();
                             return frc;
                         }
                         (void)m_attributes.remove(inodeFr.fileId, kFirstLinkXattrName);
-                        const std::int32_t ri =
-                            m_catalog.remove(inodeParent, inodeName, nullptr);
+                        const std::int32_t ri = m_catalog.remove(inodeParent, inodeName, nullptr);
                         if (ri != kFsOk)
                         {
                             (void)m_journal.abort();
@@ -3524,7 +3583,8 @@ namespace fs
         {
             std::array<std::uint16_t, kPrivateDataNameLen> name{};
             std::uint16_t nameLen = 0;
-            fillPrivateDataFolderName(name.data(), static_cast<std::uint16_t>(name.size()), nameLen);
+            fillPrivateDataFolderName(name.data(), static_cast<std::uint16_t>(name.size()),
+                                      nameLen);
             if (nameLen == 0)
             {
                 return kFsErrInvalid;
@@ -3579,8 +3639,8 @@ namespace fs
             fr.accessDate = fr.createDate;
             fr.textEncoding = kTextEncodingMacUnicode;
             fr.permissions = defaultDirBsdInfo();
-            setFinderFlags(fr.userInfo, static_cast<std::uint16_t>(kFinderIsInvisible |
-                                                                  kFinderNameLocked));
+            setFinderFlags(fr.userInfo,
+                           static_cast<std::uint16_t>(kFinderIsInvisible | kFinderNameLocked));
             storeBe16(fr.userInfo.data() + 10, 22460);
             storeBe16(fr.userInfo.data() + 12, 22460);
 
@@ -3599,6 +3659,21 @@ namespace fs
 
             if (ownTransaction)
             {
+                // allocateCatalogId() advanced nextCatalogId and folderCount in
+                // RAM; persist VH with the catalog create or a remount can reuse
+                // the same CNID for a later create.
+                const std::int32_t af = m_alloc.flush();
+                if (af != kFsOk)
+                {
+                    (void)m_journal.abort();
+                    return af;
+                }
+                const std::int32_t wh = writeVolumeHeader();
+                if (wh != kFsOk)
+                {
+                    (void)m_journal.abort();
+                    return wh;
+                }
                 const std::int32_t jc = m_journal.commit();
                 if (jc != kFsOk)
                 {
@@ -3807,9 +3882,9 @@ namespace fs
             {
                 return kFsErrInvalid;
             }
-            const std::int32_t rr = m_extentMap.readForkData(
-                m_io, fr.dataFork, fr.fileId, kForkTypeData, 0,
-                reinterpret_cast<std::uint8_t *>(buf), need);
+            const std::int32_t rr =
+                m_extentMap.readForkData(m_io, fr.dataFork, fr.fileId, kForkTypeData, 0,
+                                         reinterpret_cast<std::uint8_t *>(buf), need);
             if (rr != kFsOk)
             {
                 return rr;
@@ -3827,8 +3902,7 @@ namespace fs
             {
                 return m_readOnly ? kFsErrReadOnly : kFsErrNotMounted;
             }
-            if (requireAbsolutePath(existingPath) != kFsOk ||
-                requireAbsolutePath(newPath) != kFsOk)
+            if (requireAbsolutePath(existingPath) != kFsOk || requireAbsolutePath(newPath) != kFsOk)
             {
                 return kFsErrInvalid;
             }
@@ -3901,8 +3975,7 @@ namespace fs
                 privateCnid = inodeParent;
                 inodeFr.permissions.special += 1;
                 inodeFr.attributeModDate = MacTime::now();
-                const std::int32_t ui =
-                    m_catalog.updateFileRecord(inodeParent, inodeName, inodeFr);
+                const std::int32_t ui = m_catalog.updateFileRecord(inodeParent, inodeName, inodeFr);
                 if (ui != kFsOk)
                 {
                     (void)m_journal.abort();
@@ -3959,8 +4032,7 @@ namespace fs
                 inodeFr.permissions.special = 2;
                 inodeFr.flags |= kCatalogHasLinkChainMask | kCatalogHasAttributesMask;
                 inodeFr.attributeModDate = MacTime::now();
-                const std::int32_t ui =
-                    m_catalog.updateFileRecord(privateCnid, inodeName, inodeFr);
+                const std::int32_t ui = m_catalog.updateFileRecord(privateCnid, inodeName, inodeFr);
                 if (ui != kFsOk)
                 {
                     (void)m_journal.abort();
@@ -3979,8 +4051,7 @@ namespace fs
                                          oldFr.createDate);  // always returns kFsOk
                 firstLink.permissions.ownerId = oldFr.permissions.ownerId;
                 firstLink.permissions.groupId = oldFr.permissions.groupId;
-                const std::int32_t cf =
-                    m_catalog.createFileRecord(oldParent, oldName, firstLink);
+                const std::int32_t cf = m_catalog.createFileRecord(oldParent, oldName, firstLink);
                 if (cf != kFsOk)
                 {
                     (void)m_journal.abort();
@@ -3992,9 +4063,9 @@ namespace fs
                 char firstAscii[16]{};
                 std::uint32_t flen = 0;
                 appendU32Dec(firstAscii, sizeof(firstAscii), firstLinkCnid, flen);
-                const std::int32_t sx = m_attributes.set(
-                    inodeFr.fileId, kFirstLinkXattrName,
-                    reinterpret_cast<const std::uint8_t *>(firstAscii), flen);
+                const std::int32_t sx =
+                    m_attributes.set(inodeFr.fileId, kFirstLinkXattrName,
+                                     reinterpret_cast<const std::uint8_t *>(firstAscii), flen);
                 if (sx != kFsOk)
                 {
                     (void)m_journal.abort();
@@ -4122,8 +4193,7 @@ namespace fs
             if (isHardLinkFile(fr.userInfo))
             {
                 std::uint32_t inodeParent = 0;
-                const std::int32_t rh =
-                    resolveHardLinkTarget(fr, inodeFr, inodeParent, updName);
+                const std::int32_t rh = resolveHardLinkTarget(fr, inodeFr, inodeParent, updName);
                 if (rh != kFsOk)
                 {
                     (void)m_journal.abort();

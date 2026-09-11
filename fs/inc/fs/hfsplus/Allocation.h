@@ -37,6 +37,10 @@ namespace fs
             [[nodiscard]] std::int32_t load();
             // Flush a dirty window to the allocation fork.
             [[nodiscard]] std::int32_t flush();
+            // Drop a dirty cached window without writing it. Used after
+            // Journal::abort() so RAM-side setBit/setRange work that never
+            // reached the journal is not later flushed as a silent home write.
+            void discardWindow();
 
             // Write zeros for every bitmap byte covering totalBlocks (format path).
             [[nodiscard]] std::int32_t zeroAll();

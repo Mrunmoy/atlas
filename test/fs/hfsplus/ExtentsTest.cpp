@@ -180,8 +180,7 @@ TEST_F(ExtentsTest, OverflowAppendResolveReadWriteAndRemove)
     pat.fill(0xA5);
     ASSERT_EQ(m_io.writeBlock(81, pat.data(), static_cast<std::uint32_t>(pat.size())), fs::kFsOk);
 
-    const std::uint64_t off =
-        static_cast<std::uint64_t>(8) * fs::hfsplus::kDefaultBlockSize;
+    const std::uint64_t off = static_cast<std::uint64_t>(8) * fs::hfsplus::kDefaultBlockSize;
     std::array<std::uint8_t, 16> out{};
     ASSERT_EQ(emap.readForkData(m_io, fork, kFileId, fs::hfsplus::kForkTypeData, off, out.data(),
                                 static_cast<std::uint32_t>(out.size())),
@@ -355,4 +354,19 @@ TEST_F(ExtentsTest, OverflowTreeGrowsBeyondSingleLeafNode)
     }
 
     ASSERT_EQ(vol.unmount(), fs::kFsOk);
+}
+
+TEST(HfsPlusExtents, ResolveRejectsWrappingStartBlock)
+{
+    // Hostile extent: startBlock near UINT32_MAX so start+remaining wraps to a
+    // low ABN (e.g. the volume header). Must return corrupt, not a wrapped ABN.
+    fs::hfsplus::ForkData fork{};
+    fork.extents[0].startBlock = 0xFFFFFFF0u;
+    fork.extents[0].blockCount = 32u;
+    fork.totalBlocks = 32u;
+
+    std::uint32_t abn = 0;
+    EXPECT_EQ(fs::hfsplus::ExtentMap::resolve(fork, 0, abn), fs::kFsOk);
+    EXPECT_EQ(abn, 0xFFFFFFF0u);
+    EXPECT_EQ(fs::hfsplus::ExtentMap::resolve(fork, 16, abn), fs::kFsErrCorrupt);
 }
