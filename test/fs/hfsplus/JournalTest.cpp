@@ -460,6 +460,92 @@ TEST_F(JournalTest, AppleJournalWrappedTransactionReplays)
     EXPECT_EQ(std::memcmp(restored.data(), updated.data(), updated.size()), 0);
 }
 
+TEST_F(JournalTest, ReplayPreservesForeignVolumeBlhdrSizeInsteadOfOverwriting)
+{
+    // P2-6: writeAppleHeader() used to unconditionally stamp ms-os's own
+    // kAppleBlhdrSize/kAppleJnlHdrSize into the journal_header regardless of
+    // what was actually on disk. Mount a "foreign" journal whose declared
+    // blhdr_size (2048) differs from ms-os's own (1024), with one real
+    // pending transaction shaped to that declared size, and confirm that
+    // replaying and marking it clean preserves the volume's own declared
+    // blhdr_size rather than silently rewriting it to ms-os's constant.
+    static constexpr std::uint32_t kJibAbn = 100;
+    static constexpr std::uint32_t kJournalAbn = 101;
+    static constexpr std::uint32_t kJournalBlocks = 8;
+    static constexpr std::uint32_t kTargetAbn = 50;
+    static constexpr std::uint32_t kForeignBlhdrSize = 2048;
+
+    const std::uint64_t jOff =
+        static_cast<std::uint64_t>(kJournalAbn) * fs::hfsplus::kDefaultBlockSize;
+    const std::uint64_t jSize =
+        static_cast<std::uint64_t>(kJournalBlocks) * fs::hfsplus::kDefaultBlockSize;
+    const std::uint32_t jhdr = fs::hfsplus::kAppleJnlHdrSize;
+    const std::uint32_t bsize = fs::hfsplus::kDefaultBlockSize;
+
+    fs::hfsplus::Journal apple;
+    apple.bindApple(&m_io, kJibAbn, m_staging.data(), jOff, jSize);
+    ASSERT_EQ(apple.createEmpty(), fs::kFsOk);
+
+    std::array<std::uint8_t, fs::hfsplus::kDefaultBlockSize> updated{};
+    updated.fill(0x5A);
+
+    // Simple non-wrapping layout: transaction starts right after the jhdr.
+    const std::uint64_t start = jhdr;
+    const std::uint64_t txnLen = kForeignBlhdrSize + bsize;
+    const std::uint64_t end = start + txnLen;
+    ASSERT_LE(end, jSize) << "test layout must not wrap for this simplified case";
+
+    std::array<std::uint8_t, kForeignBlhdrSize> hdr{};
+    fs::hfsplus::storeBe16(hdr.data() + 2, 2);  // numBlocks: binfo[0] sentinel + 1 data block
+    fs::hfsplus::storeBe32(hdr.data() + 4, static_cast<std::uint32_t>(txnLen));
+    fs::hfsplus::storeBe64(hdr.data() + 16 + 16,
+                           static_cast<std::uint64_t>(kTargetAbn) *
+                               (fs::hfsplus::kDefaultBlockSize / fs::kSectorSize));
+    fs::hfsplus::storeBe32(hdr.data() + 16 + 16 + 8, bsize);
+    const std::uint32_t blhdrCk = fs::hfsplus::Journal::appleChecksum(hdr.data(), kForeignBlhdrSize);
+    fs::hfsplus::storeBe32(hdr.data() + 8, blhdrCk);
+    ASSERT_EQ(m_io.writeBytes(jOff + start, hdr.data(), static_cast<std::uint32_t>(hdr.size())),
+              fs::kFsOk);
+    ASSERT_EQ(m_io.writeBytes(jOff + start + kForeignBlhdrSize, updated.data(),
+                              static_cast<std::uint32_t>(updated.size())),
+              fs::kFsOk);
+
+    std::array<std::uint8_t, fs::hfsplus::kAppleJnlHdrSize> jh{};
+    fs::hfsplus::storeBe32(jh.data(), fs::hfsplus::kAppleJournalMagic);
+    fs::hfsplus::storeBe32(jh.data() + 4, fs::hfsplus::kAppleJournalEndian);
+    fs::hfsplus::storeBe64(jh.data() + fs::hfsplus::kAppleJnlStartOffset, start);
+    fs::hfsplus::storeBe64(jh.data() + fs::hfsplus::kAppleJnlEndOffset, end);
+    fs::hfsplus::storeBe64(jh.data() + fs::hfsplus::kAppleJnlSizeOffset, jSize);
+    fs::hfsplus::storeBe32(jh.data() + fs::hfsplus::kAppleJnlBlhdrSizeOffset, kForeignBlhdrSize);
+    fs::hfsplus::storeBe32(jh.data() + fs::hfsplus::kAppleJnlJhdrSizeOffset, jhdr);
+    const std::uint32_t ck =
+        fs::hfsplus::Journal::appleChecksum(jh.data(), fs::hfsplus::kAppleJnlJhdrSizeOffset + 4);
+    fs::hfsplus::storeBe32(jh.data() + fs::hfsplus::kAppleJnlChecksumOffset, ck);
+    ASSERT_EQ(m_io.writeBytes(jOff, jh.data(), static_cast<std::uint32_t>(jh.size())), fs::kFsOk);
+
+    std::array<std::uint8_t, fs::hfsplus::kDefaultBlockSize> cleared{};
+    ASSERT_EQ(
+        m_io.writeBlock(kTargetAbn, cleared.data(), static_cast<std::uint32_t>(cleared.size())),
+        fs::kFsOk);
+
+    ASSERT_EQ(apple.replay(), fs::kFsOk);
+    EXPECT_FALSE(apple.dirty());
+
+    std::array<std::uint8_t, fs::hfsplus::kDefaultBlockSize> restored{};
+    ASSERT_EQ(
+        m_io.readBlock(kTargetAbn, restored.data(), static_cast<std::uint32_t>(restored.size())),
+        fs::kFsOk);
+    EXPECT_EQ(std::memcmp(restored.data(), updated.data(), updated.size()), 0);
+
+    // The volume's own declared blhdr_size must survive the "mark clean"
+    // write that follows a successful replay.
+    std::array<std::uint8_t, fs::hfsplus::kAppleJnlHdrSize> jhAfter{};
+    ASSERT_EQ(m_io.readBytes(jOff, jhAfter.data(), static_cast<std::uint32_t>(jhAfter.size())),
+              fs::kFsOk);
+    EXPECT_EQ(fs::hfsplus::loadBe32(jhAfter.data() + fs::hfsplus::kAppleJnlBlhdrSizeOffset),
+              kForeignBlhdrSize);
+}
+
 TEST_F(JournalTest, SecondCrashDuringReplayLeavesPartialApplyRecoverable)
 {
     // Finding #24 test-gap: every existing crash-injection test interrupts

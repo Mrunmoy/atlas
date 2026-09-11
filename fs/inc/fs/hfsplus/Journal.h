@@ -104,7 +104,14 @@ namespace fs
             std::int32_t replayApple();
             std::int32_t createEmptyApple();
             std::int32_t commitApple();
-            std::int32_t writeAppleHeader(std::uint64_t start, std::uint64_t end);
+            // blhdrSize/jhdrSize describe the journal region's declared
+            // geometry, not the transaction currently being written -- pass
+            // through whatever was actually read from this volume's header
+            // (or, for a genuinely new ms-os-authored transaction /
+            // freshly-created journal, ms-os's own kAppleBlhdrSize/
+            // kAppleJnlHdrSize) rather than assuming one or the other.
+            std::int32_t writeAppleHeader(std::uint64_t start, std::uint64_t end,
+                                          std::uint32_t blhdrSize, std::uint32_t jhdrSize);
             std::int32_t readAppleHeader(std::uint64_t &start, std::uint64_t &end,
                                          std::uint32_t &blhdrSize, std::uint32_t &jhdrSize,
                                          bool &littleEndian);

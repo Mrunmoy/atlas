@@ -204,7 +204,8 @@ namespace fs
             return m_io->writeBlock(m_infoBlockAbn, block.data(), m_io->blockSize());
         }
 
-        std::int32_t Journal::writeAppleHeader(std::uint64_t start, std::uint64_t end)
+        std::int32_t Journal::writeAppleHeader(std::uint64_t start, std::uint64_t end,
+                                               std::uint32_t blhdrSize, std::uint32_t jhdrSize)
         {
             if (m_io == nullptr || m_staging == nullptr || m_mode != JournalMode::Apple)
             {
@@ -217,9 +218,9 @@ namespace fs
             storeBe64(m_staging + kAppleJnlStartOffset, start);
             storeBe64(m_staging + kAppleJnlEndOffset, end);
             storeBe64(m_staging + kAppleJnlSizeOffset, m_appleSize);
-            storeBe32(m_staging + kAppleJnlBlhdrSizeOffset, kAppleBlhdrSize);
+            storeBe32(m_staging + kAppleJnlBlhdrSizeOffset, blhdrSize);
             storeBe32(m_staging + kAppleJnlChecksumOffset, 0);
-            storeBe32(m_staging + kAppleJnlJhdrSizeOffset, kAppleJnlHdrSize);
+            storeBe32(m_staging + kAppleJnlJhdrSizeOffset, jhdrSize);
             const std::uint32_t ck = appleChecksum(m_staging, kAppleJnlJhdrSizeOffset + 4);
             storeBe32(m_staging + kAppleJnlChecksumOffset, ck);
 
@@ -308,7 +309,9 @@ namespace fs
             }
 
             // Clean JNLx: start == end == jhdr_size (empty circular buffer).
-            return writeAppleHeader(kAppleJnlHdrSize, kAppleJnlHdrSize);
+            // A freshly-created journal has no prior geometry to preserve.
+            return writeAppleHeader(kAppleJnlHdrSize, kAppleJnlHdrSize, kAppleBlhdrSize,
+                                    kAppleJnlHdrSize);
         }
 
         std::int32_t Journal::createEmpty()
@@ -581,7 +584,12 @@ namespace fs
                 return ar;
             }
 
-            return writeAppleHeader(jhdrSize, jhdrSize);
+            // Marking clean after replaying an already-pending transaction
+            // changes nothing about the journal's declared geometry -- preserve
+            // whatever blhdrSize/jhdrSize this volume actually had (which may
+            // be a foreign/macOS-authored volume's own values) instead of
+            // silently overwriting them with ms-os's own constants.
+            return writeAppleHeader(jhdrSize, jhdrSize, blhdrSize, jhdrSize);
         }
 
         std::int32_t Journal::replay()
@@ -775,8 +783,12 @@ namespace fs
                 return wb;
             }
 
-            // Publish dirty range: start != end.
-            return writeAppleHeader(start, end);
+            // Publish dirty range: start != end. This transaction was just
+            // written in ms-os's own shape (the blhdr above is always
+            // kAppleBlhdrSize), so the header's declared geometry legitimately
+            // becomes ms-os's own constants here, regardless of what a prior
+            // foreign transaction's geometry might have been.
+            return writeAppleHeader(start, end, kAppleBlhdrSize, kAppleJnlHdrSize);
         }
 
         std::int32_t Journal::commitApple()
@@ -813,7 +825,11 @@ namespace fs
 
             m_inTransaction = false;
             m_entryCount = 0;
-            return writeAppleHeader(jhdrSize, jhdrSize);
+            // Marking clean after applying the transaction writeAppleTransaction()
+            // just published -- preserve the geometry readAppleHeader() read
+            // back above (which, for this call path, is ms-os's own constants
+            // since writeAppleTransaction() just wrote them).
+            return writeAppleHeader(jhdrSize, jhdrSize, blhdrSize, jhdrSize);
         }
 
         std::int32_t Journal::commit()
