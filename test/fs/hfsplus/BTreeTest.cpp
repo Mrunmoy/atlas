@@ -402,6 +402,110 @@ TEST_F(BTreeTest, DeleteAllRecordsInLeafCollapsesAndReclaimsNode)
     EXPECT_EQ(setBits, after.totalNodes - after.freeNodes);
 }
 
+TEST_F(BTreeTest, SustainedChurnAtDeepIndexReusesReclaimedNodes)
+{
+    // P2-11: prior tests exercise split (insert-only, reaching depth>=3) and
+    // full-teardown reclaim (delete everything in one pass) in isolation,
+    // but never interleave partial deletes with a deep tree, then more
+    // inserts, to confirm reclaimed-node reuse and search correctness
+    // survive that combination -- precisely the access pattern where
+    // free-node-map/bitmap drift or stale-key bugs tend to hide.
+    auto pathFor = [](char *buf, std::size_t bufSize, int i) {
+        std::snprintf(buf, bufSize,
+                      "/L%03d_XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX", i);
+    };
+
+    char path[fs::kMaxPathLen];
+    constexpr int kTotal = 350;
+    for (int i = 0; i < kTotal; ++i)
+    {
+        pathFor(path, sizeof(path), i);
+        ASSERT_LT(std::strlen(path), fs::kMaxPathLen);
+        ASSERT_EQ(m_vol.mkdir(path), fs::kFsOk) << path << " i=" << i;
+    }
+
+    fs::hfsplus::BlockIo &io = m_vol.blockIo();
+    fs::hfsplus::ForkData &fork = m_vol.volumeHeader().catalogFile;
+    NodeBuf nodeBuf{};
+    fs::hfsplus::BTree tree;
+    tree.bind(&io, &fork, nodeBuf.data());
+
+    fs::hfsplus::BtHeader afterInsert{};
+    ASSERT_EQ(tree.readHeader(afterInsert), fs::kFsOk);
+    ASSERT_GE(afterInsert.depth, 3u) << "test setup expects a deep index, matching "
+                                        "InsertOverHundredRecordsCausesIndexSplitAndGrowsDepth";
+
+    // Partial teardown: remove a contiguous middle range (not a full-pass).
+    // Names sort lexicographically ("L100_..." < "L101_..." < ...), so a
+    // contiguous range empties whichever leaves held exactly that range --
+    // forcing real partial merges/node reclaim in the middle of the tree,
+    // while leaves holding the untouched ranges on either side stay standing.
+    std::array<bool, kTotal> stillPresent{};
+    stillPresent.fill(true);
+    constexpr int kDeleteBegin = 100;
+    constexpr int kDeleteEnd = 250;  // exclusive
+    for (int i = kDeleteBegin; i < kDeleteEnd; ++i)
+    {
+        pathFor(path, sizeof(path), i);
+        ASSERT_EQ(m_vol.remove(path), fs::kFsOk) << path << " i=" << i;
+        stillPresent[static_cast<std::size_t>(i)] = false;
+    }
+
+    fs::hfsplus::BtHeader afterDelete{};
+    ASSERT_EQ(tree.readHeader(afterDelete), fs::kFsOk);
+    EXPECT_GT(afterDelete.freeNodes, afterInsert.freeNodes)
+        << "partial teardown should reclaim at least some nodes";
+
+    // Create more entries so previously-reclaimed nodes are handed back out.
+    constexpr int kMoreStart = kTotal;
+    constexpr int kMoreCount = 150;
+    for (int i = kMoreStart; i < kMoreStart + kMoreCount; ++i)
+    {
+        pathFor(path, sizeof(path), i);
+        ASSERT_EQ(m_vol.mkdir(path), fs::kFsOk) << path << " i=" << i;
+    }
+
+    // Every surviving original entry, and every newly-created one, must
+    // still resolve correctly; every deleted one must be genuinely gone.
+    for (int i = 0; i < kTotal; ++i)
+    {
+        pathFor(path, sizeof(path), i);
+        fs::FileStat st{};
+        if (stillPresent[static_cast<std::size_t>(i)])
+        {
+            EXPECT_EQ(m_vol.stat(path, st), fs::kFsOk) << path << " i=" << i;
+            EXPECT_TRUE((st.attributes & fs::kAttrDirectory) != 0);
+        }
+        else
+        {
+            EXPECT_EQ(m_vol.stat(path, st), fs::kFsErrNotFound) << path << " i=" << i;
+        }
+    }
+    for (int i = kMoreStart; i < kMoreStart + kMoreCount; ++i)
+    {
+        pathFor(path, sizeof(path), i);
+        fs::FileStat st{};
+        EXPECT_EQ(m_vol.stat(path, st), fs::kFsOk) << path << " i=" << i;
+    }
+
+    // Free-node bitmap must exactly match the header's own accounting
+    // (same consistency check as DeleteAllRecordsInLeafCollapsesAndReclaimsNode).
+    fs::hfsplus::BtHeader final_{};
+    ASSERT_EQ(tree.readHeader(final_), fs::kFsOk);
+    NodeBuf hdrNode{};
+    readRawNode(0, hdrNode);
+    const std::uint8_t *map = hdrNode.data() + fs::hfsplus::kBtMapRecOffset;
+    std::uint32_t setBits = 0;
+    for (std::uint32_t n = 0; n < final_.totalNodes; ++n)
+    {
+        if ((map[n >> 3] & static_cast<std::uint8_t>(0x80u >> (n & 7u))) != 0)
+        {
+            ++setBits;
+        }
+    }
+    EXPECT_EQ(setBits, final_.totalNodes - final_.freeNodes);
+}
+
 namespace
 {
     struct ExtendTestCtx
