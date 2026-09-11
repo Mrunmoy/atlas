@@ -18,7 +18,10 @@ namespace fs
     {
         static constexpr std::uint32_t kJournalMagic = 0x4A4E4C32u;  // 'JNL2'
         static constexpr std::uint32_t kJournalInfoDirty = 1u << 0;
-        static constexpr std::uint32_t kMaxJournalEntries = 31;
+        // Must stay <= floor((kFormatJournalBlocks*4096 - kAppleJnlHdrSize -
+        // kAppleBlhdrSize) / 4096) (see HfsPlusVolume.h) -- the on-disk Apple
+        // journal region is the real ceiling; this is just the RAM-side list.
+        static constexpr std::uint32_t kMaxJournalEntries = 39;
 
         // ms-os journal info block: magic, flags, then the journal area geometry.
         // The magic distinguishes an ms-os journal from an unrelated startup file

@@ -77,6 +77,9 @@ namespace fs
             // numRecords of the node currently in the bind buffer (after readNode).
             std::uint16_t currentNodeRecordCount() const;
 
+            // bLink of the node currently in the bind buffer (after readNode); 0 if none.
+            std::uint32_t currentNodeBLink() const;
+
             std::int32_t insert(const std::uint8_t *key, std::uint16_t keyLen,
                                 const std::uint8_t *data, std::uint16_t dataLen, KeyCompare cmp,
                                 void *ctx);

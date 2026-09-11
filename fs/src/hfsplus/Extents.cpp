@@ -142,17 +142,42 @@ namespace fs
                 return kFsOk;
             }
 
-            // Insertion point: predecessor must cover this logical block.
-            if (recIndex == 0)
-            {
-                return kFsErrNotFound;
-            }
-
-            const std::uint16_t pred = static_cast<std::uint16_t>(recIndex - 1);
-            const std::int32_t rn = m_overflowTree->readNode(nodeNum);
+            // Insertion point: predecessor must cover this logical block. If the
+            // search landed at record 0 of this leaf, the predecessor (if any) is
+            // the last record of the PREVIOUS leaf in the fLink/bLink chain, not
+            // "no predecessor" -- a tree with more than one leaf node makes this
+            // reachable for any file whose overflow record isn't the very first
+            // key in the whole tree.
+            std::int32_t rn = m_overflowTree->readNode(nodeNum);
             if (rn != kFsOk)
             {
                 return rn;
+            }
+
+            std::uint16_t pred = 0;
+            if (recIndex == 0)
+            {
+                const std::uint32_t prevNode = m_overflowTree->currentNodeBLink();
+                if (prevNode == 0)
+                {
+                    return kFsErrNotFound;
+                }
+                rn = m_overflowTree->readNode(prevNode);
+                if (rn != kFsOk)
+                {
+                    return rn;
+                }
+                const std::uint16_t prevCount = m_overflowTree->currentNodeRecordCount();
+                if (prevCount == 0)
+                {
+                    return kFsErrNotFound;
+                }
+                nodeNum = prevNode;
+                pred = static_cast<std::uint16_t>(prevCount - 1);
+            }
+            else
+            {
+                pred = static_cast<std::uint16_t>(recIndex - 1);
             }
 
             std::uint16_t keyLen = 0;

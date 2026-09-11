@@ -25,7 +25,12 @@ namespace fs
         static constexpr std::uint32_t kFormatCatalogNodes = 128;
         static constexpr std::uint32_t kFormatExtentsNodes = 16;
         static constexpr std::uint32_t kFormatAttributesNodes = 16;
-        static constexpr std::uint32_t kFormatJournalBlocks = 32;
+        // Sized so kMaxJournalEntries (Journal.h) data blocks plus the Apple
+        // jhdr+blhdr overhead fit inside this many reserved 4 KiB blocks. A
+        // transaction bootstrapping the attributes B-tree for the very first
+        // xattr on a volume (e.g. the first hard link ever created) can log
+        // up to 32 blocks; keep headroom above that.
+        static constexpr std::uint32_t kFormatJournalBlocks = 40;
         static constexpr std::uint32_t kFormatHotFilesNodes = 2;
 
         // macOS shows this in Finder and it is the nodeName of the root catalog

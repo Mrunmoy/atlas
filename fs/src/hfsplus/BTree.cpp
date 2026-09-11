@@ -420,6 +420,17 @@ namespace fs
             return d.numRecords;
         }
 
+        std::uint32_t BTree::currentNodeBLink() const
+        {
+            if (m_nodeBuf == nullptr)
+            {
+                return 0;
+            }
+            NodeDesc d{};
+            parseDesc(m_nodeBuf, d);
+            return d.bLink;
+        }
+
         std::int32_t BTree::searchNode(const std::uint8_t *key, std::uint16_t keyLen,
                                        KeyCompare cmp, void *ctx, std::uint16_t &recordIndex,
                                        bool &found) const
@@ -1801,6 +1812,15 @@ namespace fs
                 if (wl != kFsOk)
                 {
                     return wl;
+                }
+
+                // The free-node bitmap has no bit for node 1 yet -- without this,
+                // allocateNode() sees it as still free and hands it right back out
+                // to the very first split, clobbering the live root leaf.
+                const std::int32_t sb = setNodeMapBit(1, true);
+                if (sb != kFsOk)
+                {
+                    return sb;
                 }
 
                 const std::int32_t wh = writeHeader(m_header);
