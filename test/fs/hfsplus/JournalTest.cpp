@@ -460,3 +460,113 @@ TEST_F(JournalTest, AppleJournalWrappedTransactionReplays)
     EXPECT_EQ(std::memcmp(restored.data(), updated.data(), updated.size()), 0);
 }
 
+TEST_F(JournalTest, SecondCrashDuringReplayLeavesPartialApplyRecoverable)
+{
+    // Finding #24 test-gap: every existing crash-injection test interrupts
+    // the ORIGINAL commit (before any home-location write happens) and then
+    // lets a single, uninterrupted replay() restore everything. None cover a
+    // second power loss occurring DURING replay itself -- e.g. after block 1
+    // of 3 has been written back to its home location but before blocks 2-3.
+    // Recovery must still make progress on a subsequent replay attempt.
+    static constexpr std::uint32_t kJibAbn = 100;
+    static constexpr std::uint32_t kJournalAbn = 101;
+    static constexpr std::uint32_t kJournalBlocks = 32;
+    static constexpr std::uint32_t kTarget1 = 50;
+    static constexpr std::uint32_t kTarget2 = 51;
+    static constexpr std::uint32_t kTarget3 = 52;
+
+    const std::uint64_t jOff =
+        static_cast<std::uint64_t>(kJournalAbn) * fs::hfsplus::kDefaultBlockSize;
+    const std::uint64_t jSize =
+        static_cast<std::uint64_t>(kJournalBlocks) * fs::hfsplus::kDefaultBlockSize;
+
+    fs::hfsplus::Journal apple;
+    apple.bindApple(&m_io, kJibAbn, m_staging.data(), jOff, jSize);
+    ASSERT_EQ(apple.createEmpty(), fs::kFsOk);
+
+    std::array<std::uint8_t, fs::hfsplus::kDefaultBlockSize> original{};
+    original.fill(0xAA);
+    for (std::uint32_t abn : {kTarget1, kTarget2, kTarget3})
+    {
+        ASSERT_EQ(m_io.writeBlock(abn, original.data(),
+                                  static_cast<std::uint32_t>(original.size())),
+                  fs::kFsOk);
+    }
+
+    std::array<std::uint8_t, fs::hfsplus::kDefaultBlockSize> updated1{};
+    std::array<std::uint8_t, fs::hfsplus::kDefaultBlockSize> updated2{};
+    std::array<std::uint8_t, fs::hfsplus::kDefaultBlockSize> updated3{};
+    updated1.fill(0xB1);
+    updated2.fill(0xB2);
+    updated3.fill(0xB3);
+
+    // Log a real 3-block transaction and let it write to the journal area,
+    // but stop it before ANY home-location write happens (crash #1, at the
+    // original commit -- already covered elsewhere, needed here only to get
+    // a genuine multi-block pending transaction on disk).
+    ASSERT_EQ(apple.begin(), fs::kFsOk);
+    ASSERT_EQ(apple.logBlock(kTarget1, updated1.data(),
+                             static_cast<std::uint32_t>(updated1.size())),
+              fs::kFsOk);
+    ASSERT_EQ(apple.logBlock(kTarget2, updated2.data(),
+                             static_cast<std::uint32_t>(updated2.size())),
+              fs::kFsOk);
+    ASSERT_EQ(apple.logBlock(kTarget3, updated3.data(),
+                             static_cast<std::uint32_t>(updated3.size())),
+              fs::kFsOk);
+    apple.setInjectFailAfterJournalWrite(true);
+    EXPECT_EQ(apple.commit(), fs::kFsErrIo);
+    ASSERT_TRUE(apple.dirty());
+    apple.setInjectFailAfterJournalWrite(false);
+
+    // Crash #2: a first replay attempt gets interrupted partway through
+    // applying the block list -- block 1 lands on its home location, then
+    // the device fails writing block 2, so block 3 is never even attempted.
+    const std::uint32_t sectorsPerBlock = fs::hfsplus::kDefaultBlockSize / fs::kSectorSize;
+    test::g_mockDisk.writeErrorAt = static_cast<std::int32_t>(kTarget2 * sectorsPerBlock);
+
+    EXPECT_NE(apple.replay(), fs::kFsOk);
+    EXPECT_TRUE(apple.dirty()) << "an interrupted replay must not advance the journal header, "
+                                  "or the un-applied remainder of the transaction is lost";
+
+    std::array<std::uint8_t, fs::hfsplus::kDefaultBlockSize> readBack{};
+    ASSERT_EQ(m_io.readBlock(kTarget1, readBack.data(),
+                             static_cast<std::uint32_t>(readBack.size())),
+              fs::kFsOk);
+    EXPECT_EQ(std::memcmp(readBack.data(), updated1.data(), readBack.size()), 0)
+        << "block 1 was applied before the injected failure and must stay applied";
+
+    ASSERT_EQ(m_io.readBlock(kTarget2, readBack.data(),
+                             static_cast<std::uint32_t>(readBack.size())),
+              fs::kFsOk);
+    EXPECT_EQ(std::memcmp(readBack.data(), original.data(), readBack.size()), 0)
+        << "block 2's write was itself interrupted and must not be torn/partial";
+
+    ASSERT_EQ(m_io.readBlock(kTarget3, readBack.data(),
+                             static_cast<std::uint32_t>(readBack.size())),
+              fs::kFsOk);
+    EXPECT_EQ(std::memcmp(readBack.data(), original.data(), readBack.size()), 0)
+        << "block 3 was never reached and must be untouched";
+
+    // Third boot: the device is healthy again. A subsequent replay must
+    // still make progress -- reapplying the whole transaction from the
+    // start (including the already-correct block 1) is expected and must
+    // be safe -- and fully recover every block.
+    test::g_mockDisk.writeErrorAt = -1;
+    ASSERT_EQ(apple.replay(), fs::kFsOk);
+    EXPECT_FALSE(apple.dirty());
+
+    ASSERT_EQ(m_io.readBlock(kTarget1, readBack.data(),
+                             static_cast<std::uint32_t>(readBack.size())),
+              fs::kFsOk);
+    EXPECT_EQ(std::memcmp(readBack.data(), updated1.data(), readBack.size()), 0);
+    ASSERT_EQ(m_io.readBlock(kTarget2, readBack.data(),
+                             static_cast<std::uint32_t>(readBack.size())),
+              fs::kFsOk);
+    EXPECT_EQ(std::memcmp(readBack.data(), updated2.data(), readBack.size()), 0);
+    ASSERT_EQ(m_io.readBlock(kTarget3, readBack.data(),
+                             static_cast<std::uint32_t>(readBack.size())),
+              fs::kFsOk);
+    EXPECT_EQ(std::memcmp(readBack.data(), updated3.data(), readBack.size()), 0);
+}
+
