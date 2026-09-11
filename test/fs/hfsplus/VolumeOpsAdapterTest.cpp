@@ -168,13 +168,13 @@ TEST_F(VolumeOpsAdapterTest, XattrSetGetListRemoveRoundTrip)
               fs::kFsOk);
 
     std::array<std::uint8_t, 32> buf{};
-    EXPECT_EQ(hfsOps()->getxattr("/xattr.txt", name, buf.data(),
-                                 static_cast<std::uint32_t>(buf.size())),
-              static_cast<std::int32_t>(sizeof(payload) - 1));
+    EXPECT_EQ(
+        hfsOps()->getxattr("/xattr.txt", name, buf.data(), static_cast<std::uint32_t>(buf.size())),
+        static_cast<std::int32_t>(sizeof(payload) - 1));
 
     std::array<char, 64> listBuf{};
-    const std::int32_t listLen =
-        hfsOps()->listxattr("/xattr.txt", listBuf.data(), static_cast<std::uint32_t>(listBuf.size()));
+    const std::int32_t listLen = hfsOps()->listxattr("/xattr.txt", listBuf.data(),
+                                                     static_cast<std::uint32_t>(listBuf.size()));
     ASSERT_GT(listLen, 0);
     EXPECT_STREQ(listBuf.data(), name);
 
@@ -191,8 +191,8 @@ TEST_F(VolumeOpsAdapterTest, SymlinkReadlinkAndLinkWorkThroughDispatchTable)
 
     ASSERT_EQ(hfsOps()->symlink("target.txt", "/sym"), fs::kFsOk);
     std::array<char, 32> linkBuf{};
-    EXPECT_GT(hfsOps()->readlink("/sym", linkBuf.data(), static_cast<std::uint32_t>(linkBuf.size())),
-              0);
+    EXPECT_GT(
+        hfsOps()->readlink("/sym", linkBuf.data(), static_cast<std::uint32_t>(linkBuf.size())), 0);
     EXPECT_STREQ(linkBuf.data(), "target.txt");
 
     ASSERT_EQ(hfsOps()->link("/target.txt", "/hardlink.txt"), fs::kFsOk);

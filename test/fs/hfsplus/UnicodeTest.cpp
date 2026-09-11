@@ -361,9 +361,9 @@ TEST(HfsPlusUnicode, ReorderCanonicalSortsMarksByCombiningClass)
     // condition (c0 != 0 && c1 != 0 && c0 > c1) never fired for it.
     const std::array<std::uint16_t, 3> in = {0x0061, 0x0301, 0x0316};
     std::array<std::uint16_t, 4> out{};
-    const std::uint16_t n = UnicodeConverter::toHfsPlusNfd(
-        in.data(), static_cast<std::uint16_t>(in.size()), out.data(),
-        static_cast<std::uint16_t>(out.size()));
+    const std::uint16_t n =
+        UnicodeConverter::toHfsPlusNfd(in.data(), static_cast<std::uint16_t>(in.size()), out.data(),
+                                       static_cast<std::uint16_t>(out.size()));
     ASSERT_EQ(n, 3u);
     EXPECT_EQ(out[0], 0x0061u);
     EXPECT_EQ(out[1], 0x0316u);
@@ -372,9 +372,9 @@ TEST(HfsPlusUnicode, ReorderCanonicalSortsMarksByCombiningClass)
     // The already-canonical order must round-trip unchanged.
     const std::array<std::uint16_t, 3> already = {0x0061, 0x0316, 0x0301};
     std::array<std::uint16_t, 4> out2{};
-    const std::uint16_t n2 = UnicodeConverter::toHfsPlusNfd(
-        already.data(), static_cast<std::uint16_t>(already.size()), out2.data(),
-        static_cast<std::uint16_t>(out2.size()));
+    const std::uint16_t n2 =
+        UnicodeConverter::toHfsPlusNfd(already.data(), static_cast<std::uint16_t>(already.size()),
+                                       out2.data(), static_cast<std::uint16_t>(out2.size()));
     ASSERT_EQ(n2, 3u);
     EXPECT_EQ(out2[0], 0x0061u);
     EXPECT_EQ(out2[1], 0x0316u);

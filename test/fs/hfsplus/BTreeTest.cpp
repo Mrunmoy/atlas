@@ -410,9 +410,9 @@ TEST_F(BTreeTest, SustainedChurnAtDeepIndexReusesReclaimedNodes)
     // inserts, to confirm reclaimed-node reuse and search correctness
     // survive that combination -- precisely the access pattern where
     // free-node-map/bitmap drift or stale-key bugs tend to hide.
-    auto pathFor = [](char *buf, std::size_t bufSize, int i) {
-        std::snprintf(buf, bufSize,
-                      "/L%03d_XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX", i);
+    auto pathFor = [](char *buf, std::size_t bufSize, int i)
+    {
+        std::snprintf(buf, bufSize, "/L%03d_XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX", i);
     };
 
     char path[fs::kMaxPathLen];
@@ -710,7 +710,8 @@ TEST_F(BTreeTest, HostileNumRecordsRejectedOnRead)
 
     NodeBuf node{};
     readRawNode(hdr.root, node);
-    ASSERT_EQ(node[8], fs::hfsplus::kNodeLeaf) << "test expects the catalog root to still be a leaf";
+    ASSERT_EQ(node[8], fs::hfsplus::kNodeLeaf)
+        << "test expects the catalog root to still be a leaf";
 
     // Corrupt numRecords (big-endian u16 at descriptor offset 10) to an
     // absurd value that, pre-fix, drove recordOffset()'s offset-table
@@ -737,7 +738,8 @@ TEST_F(BTreeTest, HostileKeyLengthRejectedOnRead)
 
     NodeBuf node{};
     readRawNode(hdr.root, node);
-    ASSERT_EQ(node[8], fs::hfsplus::kNodeLeaf) << "test expects the catalog root to still be a leaf";
+    ASSERT_EQ(node[8], fs::hfsplus::kNodeLeaf)
+        << "test expects the catalog root to still be a leaf";
     const std::uint16_t recOff = rawRecordOffset(node, 0);
     ASSERT_LT(static_cast<std::uint32_t>(recOff) + 1u, node.size());
 
@@ -780,7 +782,8 @@ TEST_F(BTreeTest, HostileZeroLengthRecordDataRejectedOnRead)
 
     NodeBuf node{};
     readRawNode(hdr.root, node);
-    ASSERT_EQ(node[8], fs::hfsplus::kNodeLeaf) << "test expects the catalog root to still be a leaf";
+    ASSERT_EQ(node[8], fs::hfsplus::kNodeLeaf)
+        << "test expects the catalog root to still be a leaf";
 
     const std::uint16_t numRecords = fs::hfsplus::loadBe16(node.data() + 10);
     ASSERT_GT(numRecords, 0);
@@ -795,9 +798,9 @@ TEST_F(BTreeTest, HostileZeroLengthRecordDataRejectedOnRead)
     // Shrink only the last record's data length to 1 byte by moving the
     // free-space-boundary offset-table entry (index numRecords) -- this
     // touches no other record's key or data.
-    fs::hfsplus::storeBe16(
-        node.data() + fs::hfsplus::kCatalogNodeSize - 2 * (static_cast<std::uint32_t>(numRecords) + 1),
-        static_cast<std::uint16_t>(lastDataOff + 1));
+    fs::hfsplus::storeBe16(node.data() + fs::hfsplus::kCatalogNodeSize -
+                               2 * (static_cast<std::uint32_t>(numRecords) + 1),
+                           static_cast<std::uint16_t>(lastDataOff + 1));
     writeRawNode(hdr.root, node);
 
     fs::hfsplus::CatalogThreadRecord thread{};
@@ -836,9 +839,8 @@ TEST(BTree, DeleteEmptyingIntermediateIndexNodeStaysSearchable)
     fs::hfsplus::BlockIo io;
     io.bind(&test::g_mockBlockDev, fs::hfsplus::kDefaultBlockSize);
 
-    const std::uint32_t physBlocks =
-        (kPhysNodes * kNodeSize + fs::hfsplus::kDefaultBlockSize - 1) /
-        fs::hfsplus::kDefaultBlockSize;
+    const std::uint32_t physBlocks = (kPhysNodes * kNodeSize + fs::hfsplus::kDefaultBlockSize - 1) /
+                                     fs::hfsplus::kDefaultBlockSize;
     fs::hfsplus::ForkData fork{};
     fork.extents[0].startBlock = 8;
     fork.extents[0].blockCount = physBlocks;
@@ -956,4 +958,3 @@ TEST(BTree, DeleteEmptyingIntermediateIndexNodeStaysSearchable)
               fs::kFsOk);
     EXPECT_TRUE(found);
 }
-

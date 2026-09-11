@@ -64,9 +64,9 @@ namespace fs
             [[nodiscard]] std::int32_t readHeader(BtHeader &out);
             [[nodiscard]] std::int32_t writeHeader(const BtHeader &hdr);
 
-            [[nodiscard]] std::int32_t search(const std::uint8_t *key, std::uint16_t keyLen, KeyCompare cmp,
-                                void *ctx, std::uint32_t &nodeNum, std::uint16_t &recordIndex,
-                                bool &found);
+            [[nodiscard]] std::int32_t search(const std::uint8_t *key, std::uint16_t keyLen,
+                                              KeyCompare cmp, void *ctx, std::uint32_t &nodeNum,
+                                              std::uint16_t &recordIndex, bool &found);
 
             [[nodiscard]] std::int32_t readNode(std::uint32_t nodeNum);
             [[nodiscard]] std::int32_t writeNode(std::uint32_t nodeNum);
@@ -81,19 +81,22 @@ namespace fs
             std::uint32_t currentNodeBLink() const;
 
             [[nodiscard]] std::int32_t insert(const std::uint8_t *key, std::uint16_t keyLen,
-                                const std::uint8_t *data, std::uint16_t dataLen, KeyCompare cmp,
-                                void *ctx);
+                                              const std::uint8_t *data, std::uint16_t dataLen,
+                                              KeyCompare cmp, void *ctx);
 
-            [[nodiscard]] std::int32_t remove(const std::uint8_t *key, std::uint16_t keyLen, KeyCompare cmp,
-                                void *ctx);
+            [[nodiscard]] std::int32_t remove(const std::uint8_t *key, std::uint16_t keyLen,
+                                              KeyCompare cmp, void *ctx);
 
-            [[nodiscard]] std::int32_t replaceRecordData(const std::uint8_t *key, std::uint16_t keyLen,
-                                           const std::uint8_t *data, std::uint16_t dataLen,
-                                           KeyCompare cmp, void *ctx);
+            [[nodiscard]] std::int32_t replaceRecordData(const std::uint8_t *key,
+                                                         std::uint16_t keyLen,
+                                                         const std::uint8_t *data,
+                                                         std::uint16_t dataLen, KeyCompare cmp,
+                                                         void *ctx);
 
             // Advance (nodeNum, recordIndex) to the next record in the leaf chain.
             // Returns kFsErrNotFound past the last leaf record.
-            [[nodiscard]] std::int32_t nextRecord(std::uint32_t &nodeNum, std::uint16_t &recordIndex);
+            [[nodiscard]] std::int32_t nextRecord(std::uint32_t &nodeNum,
+                                                  std::uint16_t &recordIndex);
 
             std::uint32_t allocateNode();
 
@@ -130,7 +133,8 @@ namespace fs
             [[nodiscard]] std::int32_t ensureFreeNodes(std::uint32_t need);
 
             [[nodiscard]] std::int32_t readNodeInternal(std::uint32_t nodeNum, std::uint8_t *buf);
-            [[nodiscard]] std::int32_t writeNodeInternal(std::uint32_t nodeNum, const std::uint8_t *buf);
+            [[nodiscard]] std::int32_t writeNodeInternal(std::uint32_t nodeNum,
+                                                         const std::uint8_t *buf);
 
             // Header map + fLink overflow map chain (TN1150). Clobbers m_nodeBuf.
             std::uint32_t mapCoverage();
@@ -146,44 +150,51 @@ namespace fs
             // code indexes into it. On-disk nodes are untrusted: SD card corruption
             // or a crafted/foreign volume can set numRecords, an offset-table entry,
             // or a key length to anything.
-            [[nodiscard]] bool validateNodeRecords(const std::uint8_t *buf, const NodeDesc &d) const;
+            [[nodiscard]] bool validateNodeRecords(const std::uint8_t *buf,
+                                                   const NodeDesc &d) const;
 
             std::uint16_t recordOffset(const std::uint8_t *buf, std::uint16_t index) const;
             void setRecordOffset(std::uint8_t *buf, std::uint16_t index, std::uint16_t off) const;
             std::uint16_t recordDataOffset(const std::uint8_t *buf, std::uint16_t index) const;
 
-            [[nodiscard]] std::int32_t searchNode(const std::uint8_t *key, std::uint16_t keyLen, KeyCompare cmp,
-                                    void *ctx, std::uint16_t &recordIndex, bool &found) const;
+            [[nodiscard]] std::int32_t searchNode(const std::uint8_t *key, std::uint16_t keyLen,
+                                                  KeyCompare cmp, void *ctx,
+                                                  std::uint16_t &recordIndex, bool &found) const;
 
-            [[nodiscard]] std::int32_t insertIntoLeaf(std::uint32_t nodeNum, const std::uint8_t *key,
-                                        std::uint16_t keyLen, const std::uint8_t *data,
-                                        std::uint16_t dataLen, KeyCompare cmp, void *ctx);
+            [[nodiscard]] std::int32_t insertIntoLeaf(std::uint32_t nodeNum,
+                                                      const std::uint8_t *key, std::uint16_t keyLen,
+                                                      const std::uint8_t *data,
+                                                      std::uint16_t dataLen, KeyCompare cmp,
+                                                      void *ctx);
 
             [[nodiscard]] std::int32_t splitLeaf(std::uint32_t leafNum, const std::uint8_t *key,
-                                   std::uint16_t keyLen, const std::uint8_t *data,
-                                   std::uint16_t dataLen, KeyCompare cmp, void *ctx,
-                                   std::uint8_t *promoteKey, std::uint16_t &promoteKeyLen,
-                                   std::uint32_t &newRightNode);
+                                                 std::uint16_t keyLen, const std::uint8_t *data,
+                                                 std::uint16_t dataLen, KeyCompare cmp, void *ctx,
+                                                 std::uint8_t *promoteKey,
+                                                 std::uint16_t &promoteKeyLen,
+                                                 std::uint32_t &newRightNode);
 
-            [[nodiscard]] std::int32_t insertIntoIndex(std::uint32_t nodeNum, const std::uint8_t *key,
-                                         std::uint16_t keyLen, std::uint32_t childNode,
-                                         KeyCompare cmp, void *ctx);
+            [[nodiscard]] std::int32_t
+            insertIntoIndex(std::uint32_t nodeNum, const std::uint8_t *key, std::uint16_t keyLen,
+                            std::uint32_t childNode, KeyCompare cmp, void *ctx);
 
-            [[nodiscard]] std::int32_t splitIndex(std::uint32_t indexNum, const std::uint8_t *key,
-                                    std::uint16_t keyLen, std::uint32_t childNode, KeyCompare cmp,
-                                    void *ctx, std::uint8_t *promoteKey,
-                                    std::uint16_t &promoteKeyLen, std::uint32_t &newRightNode);
+            [[nodiscard]] std::int32_t
+            splitIndex(std::uint32_t indexNum, const std::uint8_t *key, std::uint16_t keyLen,
+                       std::uint32_t childNode, KeyCompare cmp, void *ctx, std::uint8_t *promoteKey,
+                       std::uint16_t &promoteKeyLen, std::uint32_t &newRightNode);
 
             [[nodiscard]] std::int32_t findParent(std::uint32_t child, std::uint32_t &parentOut,
-                                    std::uint16_t &childRecIndex);
+                                                  std::uint16_t &childRecIndex);
 
             [[nodiscard]] std::int32_t freeNode(std::uint32_t nodeNum);
             [[nodiscard]] std::int32_t unlinkAndFreeLeaf(std::uint32_t leafNum);
-            [[nodiscard]] std::int32_t removeChildFromIndex(std::uint32_t parent, std::uint16_t childRecIndex);
+            [[nodiscard]] std::int32_t removeChildFromIndex(std::uint32_t parent,
+                                                            std::uint16_t childRecIndex);
 
             [[nodiscard]] std::int32_t insertRecord(std::uint8_t *buf, std::uint16_t index,
-                                      const std::uint8_t *key, std::uint16_t keyLen,
-                                      const std::uint8_t *data, std::uint16_t dataLen);
+                                                    const std::uint8_t *key, std::uint16_t keyLen,
+                                                    const std::uint8_t *data,
+                                                    std::uint16_t dataLen);
 
             [[nodiscard]] std::int32_t deleteRecord(std::uint8_t *buf, std::uint16_t index);
 

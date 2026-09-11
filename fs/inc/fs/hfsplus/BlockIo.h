@@ -54,12 +54,14 @@ namespace fs
                 return m_volumeByteOffset;
             }
 
-            [[nodiscard]] std::int32_t readBlock(std::uint32_t abn, std::uint8_t *buf, std::uint32_t bytes);
+            [[nodiscard]] std::int32_t readBlock(std::uint32_t abn, std::uint8_t *buf,
+                                                 std::uint32_t bytes);
             [[nodiscard]] std::int32_t writeBlock(std::uint32_t abn, const std::uint8_t *buf,
-                                    std::uint32_t bytes);
-            [[nodiscard]] std::int32_t readBytes(std::uint64_t byteOffset, std::uint8_t *buf, std::uint32_t len);
+                                                  std::uint32_t bytes);
+            [[nodiscard]] std::int32_t readBytes(std::uint64_t byteOffset, std::uint8_t *buf,
+                                                 std::uint32_t len);
             [[nodiscard]] std::int32_t writeBytes(std::uint64_t byteOffset, const std::uint8_t *buf,
-                                    std::uint32_t len);
+                                                  std::uint32_t len);
 
             std::uint8_t *sectorScratch()
             {

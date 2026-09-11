@@ -290,7 +290,7 @@ namespace fs
                     p += 3;
                 }
                 else if ((*p & 0xF8) == 0xF0 && (p[1] & 0xC0) == 0x80 && (p[2] & 0xC0) == 0x80 &&
-                        (p[3] & 0xC0) == 0x80)
+                         (p[3] & 0xC0) == 0x80)
                 {
                     cp = (static_cast<std::uint32_t>(p[0] & 0x07) << 18) |
                          (static_cast<std::uint32_t>(p[1] & 0x3F) << 12) |

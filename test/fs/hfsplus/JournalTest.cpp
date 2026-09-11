@@ -333,8 +333,9 @@ TEST_F(JournalTest, AppleJournalRejectsZeroChecksumHeader)
     std::array<std::uint8_t, fs::hfsplus::kDefaultBlockSize> updated{};
     updated.fill(0xBB);
     ASSERT_EQ(apple.begin(), fs::kFsOk);
-    ASSERT_EQ(apple.logBlock(kTargetAbn, updated.data(), static_cast<std::uint32_t>(updated.size())),
-              fs::kFsOk);
+    ASSERT_EQ(
+        apple.logBlock(kTargetAbn, updated.data(), static_cast<std::uint32_t>(updated.size())),
+        fs::kFsOk);
     apple.setInjectFailAfterJournalWrite(true);
     EXPECT_EQ(apple.commit(), fs::kFsErrIo);
     EXPECT_TRUE(apple.dirty());
@@ -502,7 +503,8 @@ TEST_F(JournalTest, ReplayPreservesForeignVolumeBlhdrSizeInsteadOfOverwriting)
                            static_cast<std::uint64_t>(kTargetAbn) *
                                (fs::hfsplus::kDefaultBlockSize / fs::kSectorSize));
     fs::hfsplus::storeBe32(hdr.data() + 16 + 16 + 8, bsize);
-    const std::uint32_t blhdrCk = fs::hfsplus::Journal::appleChecksum(hdr.data(), kForeignBlhdrSize);
+    const std::uint32_t blhdrCk =
+        fs::hfsplus::Journal::appleChecksum(hdr.data(), kForeignBlhdrSize);
     fs::hfsplus::storeBe32(hdr.data() + 8, blhdrCk);
     ASSERT_EQ(m_io.writeBytes(jOff + start, hdr.data(), static_cast<std::uint32_t>(hdr.size())),
               fs::kFsOk);
@@ -574,9 +576,9 @@ TEST_F(JournalTest, SecondCrashDuringReplayLeavesPartialApplyRecoverable)
     original.fill(0xAA);
     for (std::uint32_t abn : {kTarget1, kTarget2, kTarget3})
     {
-        ASSERT_EQ(m_io.writeBlock(abn, original.data(),
-                                  static_cast<std::uint32_t>(original.size())),
-                  fs::kFsOk);
+        ASSERT_EQ(
+            m_io.writeBlock(abn, original.data(), static_cast<std::uint32_t>(original.size())),
+            fs::kFsOk);
     }
 
     std::array<std::uint8_t, fs::hfsplus::kDefaultBlockSize> updated1{};
@@ -591,15 +593,15 @@ TEST_F(JournalTest, SecondCrashDuringReplayLeavesPartialApplyRecoverable)
     // original commit -- already covered elsewhere, needed here only to get
     // a genuine multi-block pending transaction on disk).
     ASSERT_EQ(apple.begin(), fs::kFsOk);
-    ASSERT_EQ(apple.logBlock(kTarget1, updated1.data(),
-                             static_cast<std::uint32_t>(updated1.size())),
-              fs::kFsOk);
-    ASSERT_EQ(apple.logBlock(kTarget2, updated2.data(),
-                             static_cast<std::uint32_t>(updated2.size())),
-              fs::kFsOk);
-    ASSERT_EQ(apple.logBlock(kTarget3, updated3.data(),
-                             static_cast<std::uint32_t>(updated3.size())),
-              fs::kFsOk);
+    ASSERT_EQ(
+        apple.logBlock(kTarget1, updated1.data(), static_cast<std::uint32_t>(updated1.size())),
+        fs::kFsOk);
+    ASSERT_EQ(
+        apple.logBlock(kTarget2, updated2.data(), static_cast<std::uint32_t>(updated2.size())),
+        fs::kFsOk);
+    ASSERT_EQ(
+        apple.logBlock(kTarget3, updated3.data(), static_cast<std::uint32_t>(updated3.size())),
+        fs::kFsOk);
     apple.setInjectFailAfterJournalWrite(true);
     EXPECT_EQ(apple.commit(), fs::kFsErrIo);
     ASSERT_TRUE(apple.dirty());
@@ -616,21 +618,21 @@ TEST_F(JournalTest, SecondCrashDuringReplayLeavesPartialApplyRecoverable)
                                   "or the un-applied remainder of the transaction is lost";
 
     std::array<std::uint8_t, fs::hfsplus::kDefaultBlockSize> readBack{};
-    ASSERT_EQ(m_io.readBlock(kTarget1, readBack.data(),
-                             static_cast<std::uint32_t>(readBack.size())),
-              fs::kFsOk);
+    ASSERT_EQ(
+        m_io.readBlock(kTarget1, readBack.data(), static_cast<std::uint32_t>(readBack.size())),
+        fs::kFsOk);
     EXPECT_EQ(std::memcmp(readBack.data(), updated1.data(), readBack.size()), 0)
         << "block 1 was applied before the injected failure and must stay applied";
 
-    ASSERT_EQ(m_io.readBlock(kTarget2, readBack.data(),
-                             static_cast<std::uint32_t>(readBack.size())),
-              fs::kFsOk);
+    ASSERT_EQ(
+        m_io.readBlock(kTarget2, readBack.data(), static_cast<std::uint32_t>(readBack.size())),
+        fs::kFsOk);
     EXPECT_EQ(std::memcmp(readBack.data(), original.data(), readBack.size()), 0)
         << "block 2's write was itself interrupted and must not be torn/partial";
 
-    ASSERT_EQ(m_io.readBlock(kTarget3, readBack.data(),
-                             static_cast<std::uint32_t>(readBack.size())),
-              fs::kFsOk);
+    ASSERT_EQ(
+        m_io.readBlock(kTarget3, readBack.data(), static_cast<std::uint32_t>(readBack.size())),
+        fs::kFsOk);
     EXPECT_EQ(std::memcmp(readBack.data(), original.data(), readBack.size()), 0)
         << "block 3 was never reached and must be untouched";
 
@@ -642,17 +644,16 @@ TEST_F(JournalTest, SecondCrashDuringReplayLeavesPartialApplyRecoverable)
     ASSERT_EQ(apple.replay(), fs::kFsOk);
     EXPECT_FALSE(apple.dirty());
 
-    ASSERT_EQ(m_io.readBlock(kTarget1, readBack.data(),
-                             static_cast<std::uint32_t>(readBack.size())),
-              fs::kFsOk);
+    ASSERT_EQ(
+        m_io.readBlock(kTarget1, readBack.data(), static_cast<std::uint32_t>(readBack.size())),
+        fs::kFsOk);
     EXPECT_EQ(std::memcmp(readBack.data(), updated1.data(), readBack.size()), 0);
-    ASSERT_EQ(m_io.readBlock(kTarget2, readBack.data(),
-                             static_cast<std::uint32_t>(readBack.size())),
-              fs::kFsOk);
+    ASSERT_EQ(
+        m_io.readBlock(kTarget2, readBack.data(), static_cast<std::uint32_t>(readBack.size())),
+        fs::kFsOk);
     EXPECT_EQ(std::memcmp(readBack.data(), updated2.data(), readBack.size()), 0);
-    ASSERT_EQ(m_io.readBlock(kTarget3, readBack.data(),
-                             static_cast<std::uint32_t>(readBack.size())),
-              fs::kFsOk);
+    ASSERT_EQ(
+        m_io.readBlock(kTarget3, readBack.data(), static_cast<std::uint32_t>(readBack.size())),
+        fs::kFsOk);
     EXPECT_EQ(std::memcmp(readBack.data(), updated3.data(), readBack.size()), 0);
 }
-

@@ -109,9 +109,9 @@ namespace
         {
             fs::hfsplus::VolumeHeader vh{};
             readRawVolumeHeader(vh);
-            std::uint8_t *cat = test::g_mockDisk.storage.data() +
-                                static_cast<std::size_t>(vh.catalogFile.extents[0].startBlock) *
-                                    vh.blockSize;
+            std::uint8_t *cat =
+                test::g_mockDisk.storage.data() +
+                static_cast<std::size_t>(vh.catalogFile.extents[0].startBlock) * vh.blockSize;
             const std::uint16_t nodeSize = fs::hfsplus::loadBe16(cat + 14 + 18);
             std::uint32_t node = fs::hfsplus::loadBe32(cat + 14 + 10);
 
@@ -1765,7 +1765,6 @@ TEST_F(HfsPlusVolumeTest, CheckReportsIncompleteWhenCatalogWalkIsCapped)
     EXPECT_EQ(m_vol.check(errors), fs::kFsErrCorrupt);
     EXPECT_GT(errors, 0u);
 }
-
 
 TEST_F(HfsPlusVolumeTest, CheckDetectsCorruptHotFilesHeader)
 {

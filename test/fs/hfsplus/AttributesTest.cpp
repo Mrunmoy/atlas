@@ -167,7 +167,7 @@ TEST_F(AttributesTest, ListSkipsOneOverlongNameInsteadOfFailingWholeEnumeration)
         p += std::strlen(p) + 1;
     }
     EXPECT_TRUE(sawShort) << "the short-named attribute must still be listed even though the "
-                            "long-named one was skipped";
+                             "long-named one was skipped";
 
     // The short attribute is still independently gettable regardless of the
     // long one's listing status.

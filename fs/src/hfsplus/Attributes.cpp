@@ -598,9 +598,8 @@ namespace fs
                 std::uint32_t nodeNum = 0;
                 std::uint16_t recIndex = 0;
                 bool found = false;
-                const std::int32_t sr =
-                    m_tree->search(m_keyScratch.data(), keyLen, attrKeyCompare, nullptr, nodeNum,
-                                   recIndex, found);
+                const std::int32_t sr = m_tree->search(m_keyScratch.data(), keyLen, attrKeyCompare,
+                                                       nullptr, nodeNum, recIndex, found);
                 if (sr != kFsOk)
                 {
                     return sr;
@@ -678,10 +677,9 @@ namespace fs
                 }
 
                 std::uint16_t delKeyLen = 0;
-                const std::int32_t dek =
-                    encodeAttrKey(fileId, matchStartBlock, m_nameScratch.data(), nameLen,
-                                  m_keyScratch.data(),
-                                  static_cast<std::uint16_t>(m_keyScratch.size()), delKeyLen);
+                const std::int32_t dek = encodeAttrKey(
+                    fileId, matchStartBlock, m_nameScratch.data(), nameLen, m_keyScratch.data(),
+                    static_cast<std::uint16_t>(m_keyScratch.size()), delKeyLen);
                 if (dek != kFsOk)
                 {
                     return dek;
@@ -882,7 +880,8 @@ namespace fs
                     // m_nameScratch/nameBe buffer size below. A larger value is
                     // corruption, not a legitimately longer name -- reject it before
                     // it can be passed unclamped past a fixed-size buffer.
-                    if (nameUnits > kMaxAttrNameLen || recKeyLen < kAttrKeyMinLength + nameUnits * 2u)
+                    if (nameUnits > kMaxAttrNameLen ||
+                        recKeyLen < kAttrKeyMinLength + nameUnits * 2u)
                     {
                         return kFsErrCorrupt;
                     }

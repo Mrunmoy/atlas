@@ -1566,7 +1566,8 @@ namespace fs
             {
                 std::uint16_t idx = 0;
                 bool found = false;
-                (void)searchNode(key, keyLen, cmp, ctx, idx, found);  // never fails; output params only
+                (void)searchNode(key, keyLen, cmp, ctx, idx,
+                                 found);  // never fails; output params only
                 const std::int32_t ir = insertRecord(m_nodeBuf, idx, key, keyLen, childData, 4);
                 if (ir != kFsOk)
                 {

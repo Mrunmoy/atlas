@@ -229,9 +229,9 @@ TEST_F(ExtentsTest, OverflowSpillsIntoSecondRecordForSameFile)
     // each a distinct non-contiguous single-block extent so none coalesce.
     for (std::uint32_t j = 0; j < 8; ++j)
     {
-        ASSERT_EQ(emap.appendExtentForFile(fork, kFileId, fs::hfsplus::kForkTypeData,
-                                           200 + j * 3, 1),
-                  fs::kFsOk)
+        ASSERT_EQ(
+            emap.appendExtentForFile(fork, kFileId, fs::hfsplus::kForkTypeData, 200 + j * 3, 1),
+            fs::kFsOk)
             << "j=" << j;
     }
     EXPECT_EQ(fork.totalBlocks, 16u);
@@ -266,7 +266,8 @@ TEST_F(ExtentsTest, OverflowSpillsIntoSecondRecordForSameFile)
     } visitCtx;
     ASSERT_EQ(emap.forEachOverflowExtent(
                   kFileId, fs::hfsplus::kForkTypeData,
-                  [](std::uint32_t, std::uint32_t blockCount, void *ctx) {
+                  [](std::uint32_t, std::uint32_t blockCount, void *ctx)
+                  {
                       auto *v = static_cast<VisitCtx *>(ctx);
                       ++v->count;
                       v->totalBlocks += blockCount;

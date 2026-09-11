@@ -41,7 +41,8 @@ namespace fs
             // Write zeros for every bitmap byte covering totalBlocks (format path).
             [[nodiscard]] std::int32_t zeroAll();
 
-            [[nodiscard]] std::int32_t findFree(std::uint32_t count, std::uint32_t hint, std::uint32_t &outStart);
+            [[nodiscard]] std::int32_t findFree(std::uint32_t count, std::uint32_t hint,
+                                                std::uint32_t &outStart);
             [[nodiscard]] std::int32_t setRange(std::uint32_t start, std::uint32_t count);
             [[nodiscard]] std::int32_t clearRange(std::uint32_t start, std::uint32_t count);
 

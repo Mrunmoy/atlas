@@ -61,7 +61,8 @@ namespace
             crc ^= data[i];
             for (int b = 0; b < 8; ++b)
             {
-                const std::uint32_t mask = static_cast<std::uint32_t>(-(static_cast<std::int32_t>(crc & 1u)));
+                const std::uint32_t mask =
+                    static_cast<std::uint32_t>(-(static_cast<std::int32_t>(crc & 1u)));
                 crc = (crc >> 1) ^ (0xEDB88320u & mask);
             }
         }
@@ -84,7 +85,8 @@ namespace
         std::uint32_t entriesCrc = 0xFFFFFFFFu;
         {
             const std::uint32_t entriesBytes = entryCount * entrySize;
-            const std::uint32_t entrySectors = (entriesBytes + fs::kSectorSize - 1) / fs::kSectorSize;
+            const std::uint32_t entrySectors =
+                (entriesBytes + fs::kSectorSize - 1) / fs::kSectorSize;
             std::uint32_t crc = 0xFFFFFFFFu;
             for (std::uint32_t s = 0; s < entrySectors; ++s)
             {

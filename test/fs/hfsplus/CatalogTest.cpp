@@ -539,15 +539,14 @@ TEST(HfsPlusCatalog, EncodeCatalogKeyRejectsNameLenAboveMaximum)
     std::array<std::uint16_t, 4> nameBe = {1, 2, 3, 4};
     std::array<std::uint8_t, 512> key{};
     std::uint16_t len = 0xFFFF;
-    EXPECT_EQ(fs::hfsplus::Catalog::encodeCatalogKey(
-                  2, nameBe.data(), 32768, key.data(),
-                  static_cast<std::uint16_t>(key.size()), len),
+    EXPECT_EQ(fs::hfsplus::Catalog::encodeCatalogKey(2, nameBe.data(), 32768, key.data(),
+                                                     static_cast<std::uint16_t>(key.size()), len),
               fs::kFsErrInvalid);
     EXPECT_EQ(len, 0xFFFF) << "outLen must be left untouched on rejection";
 
-    EXPECT_EQ(fs::hfsplus::Catalog::encodeCatalogKey(
-                  2, nameBe.data(), fs::hfsplus::kMaxUtf16Name + 1, key.data(),
-                  static_cast<std::uint16_t>(key.size()), len),
+    EXPECT_EQ(fs::hfsplus::Catalog::encodeCatalogKey(2, nameBe.data(),
+                                                     fs::hfsplus::kMaxUtf16Name + 1, key.data(),
+                                                     static_cast<std::uint16_t>(key.size()), len),
               fs::kFsErrInvalid);
 }
 
@@ -561,9 +560,8 @@ TEST_F(CatalogTest, Utf16EntryPointsRejectNameLenAboveMaximum)
     const std::uint16_t badLen = fs::hfsplus::kMaxUtf16Name + 1;
 
     fs::hfsplus::CatalogLookupResult lr{};
-    EXPECT_EQ(
-        m_vol.catalog().lookupUtf16(fs::hfsplus::kCnRootFolder, nameBe.data(), badLen, lr),
-        fs::kFsErrInvalid);
+    EXPECT_EQ(m_vol.catalog().lookupUtf16(fs::hfsplus::kCnRootFolder, nameBe.data(), badLen, lr),
+              fs::kFsErrInvalid);
 
     fs::hfsplus::CatalogFileRecord fileRec{};
     EXPECT_EQ(m_vol.catalog().createFileRecordUtf16(fs::hfsplus::kCnRootFolder, nameBe.data(),
@@ -572,7 +570,7 @@ TEST_F(CatalogTest, Utf16EntryPointsRejectNameLenAboveMaximum)
 
     fs::hfsplus::CatalogFolderRecord folderRec{};
     EXPECT_EQ(m_vol.catalog().createFolderRecordUtf16(fs::hfsplus::kCnRootFolder, nameBe.data(),
-                                                       badLen, folderRec),
+                                                      badLen, folderRec),
               fs::kFsErrInvalid);
 
     EXPECT_EQ(m_vol.catalog().updateFileRecordUtf16(fs::hfsplus::kCnRootFolder, nameBe.data(),
