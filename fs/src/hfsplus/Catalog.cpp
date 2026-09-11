@@ -1131,13 +1131,17 @@ namespace fs
             }
 
             // Preflight destination so a conflict never deletes the source first.
+            // On a case-insensitive volume, renaming an entry to a different case
+            // of its own name (e.g. "a.txt" -> "A.txt") makes this lookup find the
+            // source itself (same cnid) rather than a genuine collision -- that
+            // must not be rejected as kFsErrExists.
             CatalogLookupResult dest{};
             const std::int32_t destLk = lookup(newParentCnid, newUtf8Name, dest);
-            if (destLk == kFsOk)
+            if (destLk == kFsOk && dest.cnid != cnid)
             {
                 return kFsErrExists;
             }
-            if (destLk != kFsErrNotFound)
+            if (destLk != kFsOk && destLk != kFsErrNotFound)
             {
                 return destLk;
             }

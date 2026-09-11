@@ -1631,3 +1631,113 @@ TEST_F(HfsPlusVolumeTest, WriteFailsCleanlyOnDiskFullAndVolumeStaysConsistent)
     EXPECT_EQ(errors, 0u);
 }
 
+TEST_F(HfsPlusVolumeTest, BindJournalRejectsOverflowingStartupForkWithoutCrashing)
+{
+    // P2-15: bindJournal()'s legacy JNL2 bounds check used to be
+    // `infoAbn + blocks > m_vh.totalBlocks`, which underflows/wraps in
+    // uint32_t arithmetic for a corrupted startBlock near UINT32_MAX,
+    // letting the journal bind to a wildly out-of-range block. A corrupted
+    // volume with this shape must mount with the journal safely disabled
+    // (matching the existing "unrecognized startup fork" fallback) rather
+    // than crash or attempt I/O at the wrapped-around address.
+    formatAndMount();
+    ASSERT_EQ(m_vol.unmount(), fs::kFsOk);
+
+    fs::hfsplus::VolumeHeader vh{};
+    readRawVolumeHeader(vh);
+    vh.attributes &= ~fs::hfsplus::kAttrJournaled;
+    vh.journalInfoBlock = 0;
+    vh.startupFile = {};
+    vh.startupFile.extents[0].startBlock = 0xFFFFFFF0u;
+    vh.startupFile.extents[0].blockCount = 32u;
+    writeRawVolumeHeader(vh);
+
+    ASSERT_EQ(m_vol.mount(), fs::kFsOk);
+    EXPECT_EQ(m_vol.journal().mode(), fs::hfsplus::JournalMode::Disabled);
+
+    // The volume must still be fully usable with the journal disabled.
+    EXPECT_EQ(m_vol.mkdir("/after-corrupt-startup"), fs::kFsOk);
+}
+
+TEST_F(HfsPlusVolumeTest, MountRejectsCoreForkExtentBeyondTotalBlocks)
+{
+    // P2-16: initModules() bound the journalInfoBlock against totalBlocks but
+    // never validated catalogFile/extentsFile/attributesFile/allocationFile's
+    // own on-disk extents before reading through them. A crafted/corrupted
+    // volume header with e.g. catalogFile pointed far past the volume must be
+    // rejected at mount() rather than reaching the block-device layer with a
+    // plausible-looking but out-of-range sector index.
+    formatAndMount();
+    ASSERT_EQ(m_vol.unmount(), fs::kFsOk);
+
+    fs::hfsplus::VolumeHeader vh{};
+    readRawVolumeHeader(vh);
+    vh.catalogFile.extents[0].startBlock = vh.totalBlocks + 1000u;
+    writeRawVolumeHeader(vh);
+
+    EXPECT_EQ(m_vol.mount(), fs::kFsErrCorrupt);
+}
+
+TEST_F(HfsPlusVolumeTest, MountRejectsCoreForkExtentThatOverflows)
+{
+    // Same as above, but the extent's startBlock+blockCount itself wraps
+    // past UINT32_MAX -- forkEndAbn() must treat that as maximally
+    // out-of-range rather than a small, in-range wrapped value.
+    formatAndMount();
+    ASSERT_EQ(m_vol.unmount(), fs::kFsOk);
+
+    fs::hfsplus::VolumeHeader vh{};
+    readRawVolumeHeader(vh);
+    vh.extentsFile.extents[0].startBlock = 0xFFFFFFF0u;
+    vh.extentsFile.extents[0].blockCount = 32u;
+    writeRawVolumeHeader(vh);
+
+    EXPECT_EQ(m_vol.mount(), fs::kFsErrCorrupt);
+}
+
+TEST_F(HfsPlusVolumeTest, RenameToIdenticalPathIsANoOp)
+{
+    // P3-15: POSIX rename() treats renaming a path to itself as a harmless
+    // no-op, not a collision with itself.
+    formatAndMount();
+    std::int32_t h = m_vol.open("/a.txt", fs::kFsCreate | fs::kFsWrite);
+    ASSERT_GE(h, 0);
+    ASSERT_EQ(m_vol.write(h, reinterpret_cast<const std::uint8_t *>("hello"), 5), 5);
+    ASSERT_EQ(m_vol.close(h), fs::kFsOk);
+
+    EXPECT_EQ(m_vol.rename("/a.txt", "/a.txt"), fs::kFsOk);
+
+    fs::FileStat st{};
+    ASSERT_EQ(m_vol.stat("/a.txt", st), fs::kFsOk);
+    EXPECT_EQ(st.size, 5u);
+
+    const std::int32_t rh = m_vol.open("/a.txt", fs::kFsRead);
+    ASSERT_GE(rh, 0);
+    char data[8]{};
+    ASSERT_EQ(m_vol.read(rh, reinterpret_cast<std::uint8_t *>(data), sizeof(data)), 5);
+    EXPECT_STREQ(data, "hello");
+    ASSERT_EQ(m_vol.close(rh), fs::kFsOk);
+}
+
+TEST_F(HfsPlusVolumeTest, RenameToDifferentCaseOfSamePathStillRenames)
+{
+    // The identical-path short-circuit compares raw byte strings, not
+    // case-folded names, so it must not swallow a legitimate same-parent
+    // rename that only changes stored case on a (default) case-insensitive,
+    // case-preserving volume.
+    formatAndMount();
+    std::int32_t h = m_vol.open("/a.txt", fs::kFsCreate | fs::kFsWrite);
+    ASSERT_GE(h, 0);
+    ASSERT_EQ(m_vol.write(h, reinterpret_cast<const std::uint8_t *>("hi"), 2), 2);
+    ASSERT_EQ(m_vol.close(h), fs::kFsOk);
+
+    EXPECT_EQ(m_vol.rename("/a.txt", "/A.txt"), fs::kFsOk);
+
+    fs::FileStat st{};
+    ASSERT_EQ(m_vol.stat("/A.txt", st), fs::kFsOk);
+    EXPECT_EQ(st.size, 2u);
+
+    fs::hfsplus::CatalogLookupResult lr{};
+    ASSERT_EQ(m_vol.catalog().lookup(fs::hfsplus::kCnRootFolder, "A.txt", lr), fs::kFsOk);
+}
+

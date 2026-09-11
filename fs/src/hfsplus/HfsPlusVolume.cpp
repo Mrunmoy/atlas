@@ -44,8 +44,17 @@ namespace fs
                     {
                         break;
                     }
-                    const std::uint32_t e =
-                        fork.extents[i].startBlock + fork.extents[i].blockCount;
+                    const std::uint32_t start = fork.extents[i].startBlock;
+                    const std::uint32_t count = fork.extents[i].blockCount;
+                    const std::uint32_t e = start + count;
+                    if (e < start)
+                    {
+                        // A corrupted/crafted extent whose startBlock+blockCount
+                        // wraps past UINT32_MAX must not be reported as a small,
+                        // in-range end -- that would let a totalBlocks bound
+                        // check downstream pass on wildly out-of-range input.
+                        return 0xFFFFFFFFu;
+                    }
                     if (e > end)
                     {
                         end = e;
@@ -615,7 +624,12 @@ namespace fs
             // Apple journal is present or the startup fork has no JNL2 magic.
             const std::uint32_t infoAbn = m_vh.startupFile.extents[0].startBlock;
             const std::uint32_t blocks = m_vh.startupFile.extents[0].blockCount;
-            if (infoAbn == 0 || blocks < 2 || infoAbn + blocks > m_vh.totalBlocks)
+            // `infoAbn + blocks` would overflow in uint32_t arithmetic for a
+            // corrupted/crafted infoAbn near UINT32_MAX, wrapping past the
+            // totalBlocks check and binding the journal to a wildly
+            // out-of-range block. Compare via subtraction instead.
+            if (infoAbn == 0 || blocks < 2 || blocks > m_vh.totalBlocks ||
+                infoAbn > m_vh.totalBlocks - blocks)
             {
                 m_journal.bind(&m_io, 0, m_journalStaging.data(), 0, 0);
                 return kFsOk;
@@ -763,6 +777,20 @@ namespace fs
             // fork data) now trusts this bound instead of letting a corrupted
             // extent/journal entry resolve to an arbitrary out-of-range block.
             m_io.setTotalBlocks(m_vh.totalBlocks);
+
+            // Validate the four core forks' own (untrusted, on-disk) extents
+            // against totalBlocks before initModules() ever reads through them --
+            // matches the range check bindJournal() already applies to
+            // journalInfoBlock. A crafted/corrupted header with e.g.
+            // catalogFile.extents[0].startBlock set far out of range otherwise
+            // reaches the block-device layer with no defense from this layer.
+            if (forkEndAbn(m_vh.catalogFile) > m_vh.totalBlocks ||
+                forkEndAbn(m_vh.extentsFile) > m_vh.totalBlocks ||
+                forkEndAbn(m_vh.attributesFile) > m_vh.totalBlocks ||
+                forkEndAbn(m_vh.allocationFile) > m_vh.totalBlocks)
+            {
+                return kFsErrCorrupt;
+            }
 
             m_readOnly = (m_vh.attributes & kAttrSoftwareLock) != 0;
 
@@ -3290,6 +3318,16 @@ namespace fs
             if (lk != kFsOk)
             {
                 return lk;
+            }
+
+            // Renaming a path to itself is a harmless no-op per POSIX rename()
+            // semantics, not a collision with itself. Only short-circuits on an
+            // exact byte-identical (parent, name) pair -- a same-parent rename
+            // that only changes case (legitimate on a case-insensitive volume,
+            // to fix stored casing) still goes through the real rename below.
+            if (oldParent == newParent && std::strcmp(oldName, newName) == 0)
+            {
+                return kFsOk;
             }
 
             if (src.recordType == kCatalogFolderRecord)
