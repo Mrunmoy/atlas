@@ -567,92 +567,113 @@ namespace fs
                 return nk;
             }
 
-            // Snapshot matching overflow startBlocks, then delete (tree mutates on remove).
-            std::array<std::uint32_t, 32> starts{};
-            std::uint32_t startCount = 0;
-
-            std::uint16_t keyLen = 0;
-            const std::int32_t ek =
-                encodeAttrKey(fileId, 0, nullptr, 0, m_keyScratch.data(),
-                              static_cast<std::uint16_t>(m_keyScratch.size()), keyLen);
-            if (ek != kFsOk)
-            {
-                return ek;
-            }
-
-            std::uint32_t nodeNum = 0;
-            std::uint16_t recIndex = 0;
-            bool found = false;
-            const std::int32_t sr =
-                m_tree->search(m_keyScratch.data(), keyLen, attrKeyCompare, nullptr, nodeNum,
-                               recIndex, found);
-            if (sr != kFsOk)
-            {
-                return sr;
-            }
-
-            if (m_tree->readNode(nodeNum) != kFsOk)
-            {
-                return kFsErrCorrupt;
-            }
-
-            // Bounds the leaf-chain walk against a corrupted/crafted fLink cycle
-            // (BTree::nextRecord has no cycle detection of its own).
+            // Find and delete one matching AttrExtents overflow record per
+            // round, via a fresh search from the start of this fileId's
+            // records each time, instead of snapshotting all matches into a
+            // fixed-size array before deleting any of them: a foreign xattr
+            // (not bound by ms-os's own write-time cap) can have arbitrarily
+            // many overflow records, and a bounded snapshot silently left
+            // records beyond its capacity undeleted. Deleting only after
+            // each round's scan is fully done (never interleaving mutation
+            // with the walk) keeps node/recordIndex positions valid.
+            constexpr std::uint32_t kMaxAttrExtentsRecords = 65536;
             constexpr std::uint32_t kMaxAttrExtentsWalk = 65536;
-            std::uint32_t walked = 0;
-            for (;;)
+            for (std::uint32_t round = 0; round < kMaxAttrExtentsRecords; ++round)
             {
-                if (++walked > kMaxAttrExtentsWalk)
+                std::uint16_t keyLen = 0;
+                const std::int32_t ek =
+                    encodeAttrKey(fileId, 0, nullptr, 0, m_keyScratch.data(),
+                                  static_cast<std::uint16_t>(m_keyScratch.size()), keyLen);
+                if (ek != kFsOk)
+                {
+                    return ek;
+                }
+
+                std::uint32_t nodeNum = 0;
+                std::uint16_t recIndex = 0;
+                bool found = false;
+                const std::int32_t sr =
+                    m_tree->search(m_keyScratch.data(), keyLen, attrKeyCompare, nullptr, nodeNum,
+                                   recIndex, found);
+                if (sr != kFsOk)
+                {
+                    return sr;
+                }
+                if (m_tree->readNode(nodeNum) != kFsOk)
                 {
                     return kFsErrCorrupt;
                 }
-                std::uint16_t kLen = 0;
-                const std::uint8_t *key = m_tree->recordKey(recIndex, kLen);
-                if (key == nullptr || kLen < 12)
+
+                std::uint32_t matchStartBlock = 0;
+                bool matchFound = false;
+                std::uint32_t walked = 0;
+                for (;;)
                 {
-                    break;
-                }
-                const std::uint32_t kid = loadBe32(key + 2);
-                if (kid != fileId)
-                {
-                    break;
-                }
-                const std::uint32_t startBlock = loadBe32(key + 6);
-                const std::uint16_t kn = loadBe16(key + 10);
-                if (startBlock != 0 && kn == nameLen &&
-                    kLen >= static_cast<std::uint16_t>(12 + kn * 2))
-                {
-                    bool nameMatch = true;
-                    for (std::uint16_t i = 0; i < nameLen; ++i)
+                    if (++walked > kMaxAttrExtentsWalk)
                     {
-                        if (loadBe16(key + 12 + i * 2) != m_nameScratch[i])
+                        return kFsErrCorrupt;
+                    }
+                    // A prior round's delete can leave this leaf with fewer
+                    // (or zero) records; recordKey() does not bounds-check
+                    // recIndex itself, and freed record slots are not
+                    // zeroed, so an out-of-range index here would read a
+                    // stale leftover "phantom" record instead of stopping.
+                    if (recIndex >= m_tree->currentNodeRecordCount())
+                    {
+                        break;
+                    }
+                    std::uint16_t kLen = 0;
+                    const std::uint8_t *key = m_tree->recordKey(recIndex, kLen);
+                    if (key == nullptr || kLen < 12)
+                    {
+                        break;
+                    }
+                    const std::uint32_t kid = loadBe32(key + 2);
+                    if (kid != fileId)
+                    {
+                        break;
+                    }
+                    const std::uint32_t startBlock = loadBe32(key + 6);
+                    const std::uint16_t kn = loadBe16(key + 10);
+                    if (startBlock != 0 && kn == nameLen &&
+                        kLen >= static_cast<std::uint16_t>(12 + kn * 2))
+                    {
+                        bool nameMatch = true;
+                        for (std::uint16_t i = 0; i < nameLen; ++i)
                         {
-                            nameMatch = false;
+                            if (loadBe16(key + 12 + i * 2) != m_nameScratch[i])
+                            {
+                                nameMatch = false;
+                                break;
+                            }
+                        }
+                        if (nameMatch)
+                        {
+                            matchStartBlock = startBlock;
+                            matchFound = true;
                             break;
                         }
                     }
-                    if (nameMatch && startCount < starts.size())
+
+                    const std::int32_t nx = m_tree->nextRecord(nodeNum, recIndex);
+                    if (nx == kFsErrNotFound)
                     {
-                        starts[startCount++] = startBlock;
+                        break;
+                    }
+                    if (nx != kFsOk)
+                    {
+                        return nx;
                     }
                 }
 
-                const std::int32_t nx = m_tree->nextRecord(nodeNum, recIndex);
-                if (nx == kFsErrNotFound)
+                if (!matchFound)
                 {
-                    break;
+                    return kFsOk;
                 }
-                if (nx != kFsOk)
-                {
-                    return nx;
-                }
-            }
 
-            for (std::uint32_t i = 0; i < startCount; ++i)
-            {
                 std::uint16_t delKeyLen = 0;
                 const std::int32_t dek =
-                    encodeAttrKey(fileId, starts[i], m_nameScratch.data(), nameLen,
+                    encodeAttrKey(fileId, matchStartBlock, m_nameScratch.data(), nameLen,
                                   m_keyScratch.data(),
                                   static_cast<std::uint16_t>(m_keyScratch.size()), delKeyLen);
                 if (dek != kFsOk)
@@ -666,7 +687,9 @@ namespace fs
                     return rm;
                 }
             }
-            return kFsOk;
+            // Absurdly many overflow records for one attribute: treat as
+            // corrupt rather than loop forever.
+            return kFsErrCorrupt;
         }
 
         std::int32_t Attributes::inspect(std::uint32_t fileId, const char *utf8Name,
