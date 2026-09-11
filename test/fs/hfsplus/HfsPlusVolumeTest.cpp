@@ -9,6 +9,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdio>
@@ -1526,5 +1527,107 @@ TEST_F(HfsPlusVolumeTest, RenameCycleCheckBoundedByFolderCountNotCatalogIdHighWa
            "folder) must report corruption once the bound is exhausted";
     EXPECT_LT(elapsed, std::chrono::seconds(2))
         << "cycle check should bound its walk to the volume's own folder count";
+}
+
+TEST_F(HfsPlusVolumeTest, WriteFailsCleanlyOnDiskFullAndVolumeStaysConsistent)
+{
+    // Finding #23 test-gap: drive a real formatted volume to genuine
+    // exhaustion via write() and confirm the failure is clean (no partial/
+    // corrupt growth, no crash) and the volume is still fully usable and
+    // consistent afterward -- including a *second* operation (mkdir) that
+    // must also see the same disk-full condition rather than corrupting
+    // something while trying to claim space that isn't there.
+    formatAndMount();
+
+    std::uint32_t freeBefore = 0;
+    ASSERT_EQ(m_vol.freeSpace(freeBefore), fs::kFsOk);
+    ASSERT_GT(freeBefore, 0u);
+
+    const std::int32_t h = m_vol.open("/hog.bin", fs::kFsCreate | fs::kFsWrite | fs::kFsRead);
+    ASSERT_GE(h, 0);
+
+    std::array<std::uint8_t, 64 * 1024> chunk{};
+    chunk.fill(0x7E);
+
+    std::uint64_t written = 0;
+    std::int32_t lastRc = fs::kFsOk;
+    // Generous cap: even at the smallest allocation block size this test's
+    // volume cannot possibly need anywhere near this many 64 KiB writes to
+    // fill up -- a real bug (e.g. an infinite retry) must not hang the suite.
+    for (std::uint32_t i = 0; i < 4096; ++i)
+    {
+        lastRc = m_vol.write(h, chunk.data(), static_cast<std::uint32_t>(chunk.size()));
+        if (lastRc < 0)
+        {
+            break;
+        }
+        written += static_cast<std::uint64_t>(lastRc);
+    }
+
+    ASSERT_LT(lastRc, 0) << "test volume did not actually fill up -- widen the loop or shrink "
+                            "the volume";
+    EXPECT_TRUE(lastRc == fs::kFsErrNoSpace || lastRc == fs::kFsErrDiskFull)
+        << "unexpected error code on disk-full: " << lastRc;
+
+    // The failed write must not have grown the file at all (all-or-nothing).
+    ASSERT_EQ(m_vol.close(h), fs::kFsOk);
+    fs::FileStat st{};
+    ASSERT_EQ(m_vol.stat("/hog.bin", st), fs::kFsOk);
+    EXPECT_EQ(st.size, written);
+
+    // A second, unrelated catalog operation must behave sanely once user
+    // data blocks are exhausted: mkdir needs no fork data blocks (just a
+    // catalog record pair), so it may legitimately still succeed off the
+    // catalog tree's own pre-reserved node capacity -- but it must not
+    // silently corrupt anything while doing so, and a subsequent stat must
+    // agree with whatever mkdir actually reported.
+    const std::int32_t mkrc = m_vol.mkdir("/one-more-dir");
+    fs::FileStat dirSt{};
+    if (mkrc == fs::kFsOk)
+    {
+        EXPECT_EQ(m_vol.stat("/one-more-dir", dirSt), fs::kFsOk);
+    }
+    else
+    {
+        EXPECT_LT(mkrc, 0);
+        EXPECT_EQ(m_vol.stat("/one-more-dir", dirSt), fs::kFsErrNotFound);
+    }
+
+    std::uint32_t freeAfter = 0;
+    ASSERT_EQ(m_vol.freeSpace(freeAfter), fs::kFsOk);
+    EXPECT_LT(freeAfter, freeBefore);
+
+    std::uint32_t errors = 99;
+    ASSERT_EQ(m_vol.check(errors), fs::kFsOk);
+    EXPECT_EQ(errors, 0u);
+
+    // Remount and confirm the fully-written prefix reads back intact.
+    ASSERT_EQ(m_vol.unmount(), fs::kFsOk);
+    ASSERT_EQ(m_vol.mount(), fs::kFsOk);
+
+    ASSERT_EQ(m_vol.stat("/hog.bin", st), fs::kFsOk);
+    EXPECT_EQ(st.size, written);
+
+    const std::int32_t rh = m_vol.open("/hog.bin", fs::kFsRead);
+    ASSERT_GE(rh, 0);
+    std::array<std::uint8_t, 64 * 1024> readBack{};
+    std::uint64_t verified = 0;
+    while (verified < written)
+    {
+        const std::uint32_t want = static_cast<std::uint32_t>(
+            std::min<std::uint64_t>(readBack.size(), written - verified));
+        const std::int32_t rr = m_vol.read(rh, readBack.data(), want);
+        ASSERT_EQ(rr, static_cast<std::int32_t>(want));
+        for (std::uint32_t i = 0; i < want; ++i)
+        {
+            ASSERT_EQ(readBack[i], 0x7E) << "mismatch at byte " << (verified + i);
+        }
+        verified += want;
+    }
+    ASSERT_EQ(m_vol.close(rh), fs::kFsOk);
+
+    errors = 99;
+    ASSERT_EQ(m_vol.check(errors), fs::kFsOk);
+    EXPECT_EQ(errors, 0u);
 }
 
