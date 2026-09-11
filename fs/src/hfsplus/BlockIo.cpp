@@ -13,6 +13,7 @@ namespace fs
             m_blockSize = blockSize == 0 ? kDefaultBlockSize : blockSize;
             m_sectorsPerBlock = m_blockSize / kSectorSize;
             m_volumeByteOffset = volumeByteOffset;
+            m_totalBlocks = 0;
             if (m_sectorsPerBlock == 0)
             {
                 m_sectorsPerBlock = 1;
@@ -31,6 +32,16 @@ namespace fs
             if (len == 0)
             {
                 return kFsOk;
+            }
+
+            if (m_totalBlocks != 0)
+            {
+                const std::uint64_t volumeBytes =
+                    static_cast<std::uint64_t>(m_totalBlocks) * m_blockSize;
+                if (byteOffset > volumeBytes || len > volumeBytes - byteOffset)
+                {
+                    return kFsErrCorrupt;
+                }
             }
 
             std::uint32_t done = 0;
@@ -64,6 +75,16 @@ namespace fs
             if (len == 0)
             {
                 return kFsOk;
+            }
+
+            if (m_totalBlocks != 0)
+            {
+                const std::uint64_t volumeBytes =
+                    static_cast<std::uint64_t>(m_totalBlocks) * m_blockSize;
+                if (byteOffset > volumeBytes || len > volumeBytes - byteOffset)
+                {
+                    return kFsErrCorrupt;
+                }
             }
 
             std::uint32_t done = 0;

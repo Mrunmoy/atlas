@@ -46,8 +46,7 @@ namespace fs
                 for (std::uint32_t i = 0; i < blocksPerWindow; ++i)
                 {
                     std::uint32_t phys = 0;
-                    const std::int32_t rr =
-                        ExtentMap::resolve(*m_fork, firstLogical + i, phys);
+                    const std::int32_t rr = ExtentMap::resolve(*m_fork, firstLogical + i, phys);
                     if (rr != kFsOk)
                     {
                         return rr;
@@ -125,8 +124,7 @@ namespace fs
                     // read. The final allocation-file window may be shorter than
                     // one device block (toRead % blockSize != 0); that is normal.
                     const std::uint32_t blocksPerWindow = kBitmapWindowBytes / blockSize;
-                    const std::uint32_t firstLogical =
-                        static_cast<std::uint32_t>(off / blockSize);
+                    const std::uint32_t firstLogical = static_cast<std::uint32_t>(off / blockSize);
                     for (std::uint32_t i = 0; i < blocksPerWindow; ++i)
                     {
                         if (i * blockSize >= toRead)
@@ -134,8 +132,7 @@ namespace fs
                             break;
                         }
                         std::uint32_t phys = 0;
-                        const std::int32_t er =
-                            ExtentMap::resolve(*m_fork, firstLogical + i, phys);
+                        const std::int32_t er = ExtentMap::resolve(*m_fork, firstLogical + i, phys);
                         if (er != kFsOk)
                         {
                             m_windowValid = false;
@@ -232,6 +229,12 @@ namespace fs
         std::int32_t AllocationBitmap::flush()
         {
             return flushWindow();
+        }
+
+        void AllocationBitmap::discardWindow()
+        {
+            m_windowValid = false;
+            m_windowDirty = false;
         }
 
         std::int32_t AllocationBitmap::zeroAll()

@@ -19,6 +19,21 @@ namespace fs
             // volumeByteOffset shifts all I/O (HFS wrapper unwrap / embedded HFS+).
             void bind(BlockDevice *dev, std::uint32_t blockSize, std::uint64_t volumeByteOffset = 0);
 
+            // Caps every read/write to [0, totalBlocks*blockSize) once the volume
+            // header's own block count is known (set after bind(), once decoded).
+            // 0 (the default, and bind()'s reset value) means "not yet known /
+            // unbounded" -- used only for the pre-mount header-bootstrap reads
+            // that happen before totalBlocks itself has been read off disk.
+            void setTotalBlocks(std::uint32_t totalBlocks)
+            {
+                m_totalBlocks = totalBlocks;
+            }
+
+            std::uint32_t totalBlocks() const
+            {
+                return m_totalBlocks;
+            }
+
             BlockDevice *device() const
             {
                 return m_dev;
@@ -39,12 +54,14 @@ namespace fs
                 return m_volumeByteOffset;
             }
 
-            std::int32_t readBlock(std::uint32_t abn, std::uint8_t *buf, std::uint32_t bytes);
-            std::int32_t writeBlock(std::uint32_t abn, const std::uint8_t *buf,
-                                    std::uint32_t bytes);
-            std::int32_t readBytes(std::uint64_t byteOffset, std::uint8_t *buf, std::uint32_t len);
-            std::int32_t writeBytes(std::uint64_t byteOffset, const std::uint8_t *buf,
-                                    std::uint32_t len);
+            [[nodiscard]] std::int32_t readBlock(std::uint32_t abn, std::uint8_t *buf,
+                                                 std::uint32_t bytes);
+            [[nodiscard]] std::int32_t writeBlock(std::uint32_t abn, const std::uint8_t *buf,
+                                                  std::uint32_t bytes);
+            [[nodiscard]] std::int32_t readBytes(std::uint64_t byteOffset, std::uint8_t *buf,
+                                                 std::uint32_t len);
+            [[nodiscard]] std::int32_t writeBytes(std::uint64_t byteOffset, const std::uint8_t *buf,
+                                                  std::uint32_t len);
 
             std::uint8_t *sectorScratch()
             {
@@ -56,6 +73,7 @@ namespace fs
             std::uint32_t m_blockSize = kDefaultBlockSize;
             std::uint32_t m_sectorsPerBlock = kDefaultBlockSize / kSectorSize;
             std::uint64_t m_volumeByteOffset = 0;
+            std::uint32_t m_totalBlocks = 0;
             std::array<std::uint8_t, kSectorSize> m_sector{};
         };
 

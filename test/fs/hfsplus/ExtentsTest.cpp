@@ -180,8 +180,7 @@ TEST_F(ExtentsTest, OverflowAppendResolveReadWriteAndRemove)
     pat.fill(0xA5);
     ASSERT_EQ(m_io.writeBlock(81, pat.data(), static_cast<std::uint32_t>(pat.size())), fs::kFsOk);
 
-    const std::uint64_t off =
-        static_cast<std::uint64_t>(8) * fs::hfsplus::kDefaultBlockSize;
+    const std::uint64_t off = static_cast<std::uint64_t>(8) * fs::hfsplus::kDefaultBlockSize;
     std::array<std::uint8_t, 16> out{};
     ASSERT_EQ(emap.readForkData(m_io, fork, kFileId, fs::hfsplus::kForkTypeData, off, out.data(),
                                 static_cast<std::uint32_t>(out.size())),
@@ -196,4 +195,178 @@ TEST_F(ExtentsTest, OverflowAppendResolveReadWriteAndRemove)
               fs::kFsErrInvalid);
 
     ASSERT_EQ(vol.unmount(), fs::kFsOk);
+}
+
+TEST_F(ExtentsTest, OverflowSpillsIntoSecondRecordForSameFile)
+{
+    // P3-3: the only overflow-extent test appends exactly one 9th extent,
+    // filling one slot of one overflow record. No test ever fills an
+    // overflow record's 8 extent slots and spills into a SECOND overflow
+    // record for the SAME file -- exactly the pattern a heavily fragmented,
+    // long-lived file (a real macOS-authored volume's interop scenario)
+    // produces. Exercises appendOverflow's "new record" path
+    // (Extents.cpp:612-624), multi-record resolveFork/lookupOverflowRecord,
+    // and forEachOverflowExtent/removeOverflowForFile spanning both records.
+    fs::hfsplus::HfsPlusVolume vol;
+    ASSERT_EQ(vol.bind(&test::g_mockBlockDev), fs::kFsOk);
+    ASSERT_EQ(vol.format(), fs::kFsOk);
+    ASSERT_EQ(vol.mount(), fs::kFsOk);
+
+    fs::hfsplus::ForkData fork{};
+    for (std::uint32_t i = 0; i < 8; ++i)
+    {
+        fork.extents[i].startBlock = 100 + i * 3;
+        fork.extents[i].blockCount = 1;
+    }
+    fork.totalBlocks = 8;
+    fork.clumpSize = fs::hfsplus::kDefaultBlockSize;
+
+    constexpr std::uint32_t kFileId = 77;
+    auto &emap = vol.extentMap();
+
+    // Fill all 8 slots of the first overflow record (logical blocks 8..15),
+    // each a distinct non-contiguous single-block extent so none coalesce.
+    for (std::uint32_t j = 0; j < 8; ++j)
+    {
+        ASSERT_EQ(
+            emap.appendExtentForFile(fork, kFileId, fs::hfsplus::kForkTypeData, 200 + j * 3, 1),
+            fs::kFsOk)
+            << "j=" << j;
+    }
+    EXPECT_EQ(fork.totalBlocks, 16u);
+
+    // The 9th overflow extent (logical block 16) must spill into a genuinely
+    // new second overflow record for this same file.
+    ASSERT_EQ(emap.appendExtentForFile(fork, kFileId, fs::hfsplus::kForkTypeData, 300, 2),
+              fs::kFsOk);
+    EXPECT_EQ(fork.totalBlocks, 18u);
+
+    // Every logical block across both overflow records must resolve
+    // correctly.
+    std::uint32_t abn = 0;
+    for (std::uint32_t j = 0; j < 8; ++j)
+    {
+        ASSERT_EQ(emap.resolveFork(fork, kFileId, fs::hfsplus::kForkTypeData, 8 + j, abn),
+                  fs::kFsOk)
+            << "j=" << j;
+        EXPECT_EQ(abn, 200u + j * 3u);
+    }
+    ASSERT_EQ(emap.resolveFork(fork, kFileId, fs::hfsplus::kForkTypeData, 16, abn), fs::kFsOk);
+    EXPECT_EQ(abn, 300u);
+    ASSERT_EQ(emap.resolveFork(fork, kFileId, fs::hfsplus::kForkTypeData, 17, abn), fs::kFsOk);
+    EXPECT_EQ(abn, 301u);
+
+    // forEachOverflowExtent must visit all 9 overflow extents across both
+    // records.
+    struct VisitCtx
+    {
+        std::uint32_t count = 0;
+        std::uint32_t totalBlocks = 0;
+    } visitCtx;
+    ASSERT_EQ(emap.forEachOverflowExtent(
+                  kFileId, fs::hfsplus::kForkTypeData,
+                  [](std::uint32_t, std::uint32_t blockCount, void *ctx)
+                  {
+                      auto *v = static_cast<VisitCtx *>(ctx);
+                      ++v->count;
+                      v->totalBlocks += blockCount;
+                      return true;
+                  },
+                  &visitCtx),
+              fs::kFsOk);
+    EXPECT_EQ(visitCtx.count, 9u);
+    EXPECT_EQ(visitCtx.totalBlocks, 10u);  // 8 x 1-block + 1 x 2-block
+
+    // Removal must clean up both records.
+    ASSERT_EQ(emap.removeOverflowForFile(kFileId, fs::hfsplus::kForkTypeData), fs::kFsOk);
+    EXPECT_EQ(emap.resolveFork(fork, kFileId, fs::hfsplus::kForkTypeData, 8, abn),
+              fs::kFsErrInvalid);
+    EXPECT_EQ(emap.resolveFork(fork, kFileId, fs::hfsplus::kForkTypeData, 16, abn),
+              fs::kFsErrInvalid);
+
+    ASSERT_EQ(vol.unmount(), fs::kFsOk);
+}
+
+TEST_F(ExtentsTest, OverflowTreeGrowsBeyondSingleLeafNode)
+{
+    // The extents-overflow B-tree's split path (BTree::splitLeaf/splitIndex)
+    // was previously only exercised indirectly by the catalog tree's tests;
+    // drive the extents overflow tree itself past a single 4096-byte leaf's
+    // record capacity and confirm it grows (depth increases / multiple leaf
+    // nodes) instead of silently failing or corrupting existing records.
+    fs::hfsplus::HfsPlusVolume vol;
+    ASSERT_EQ(vol.bind(&test::g_mockBlockDev), fs::kFsOk);
+    ASSERT_EQ(vol.format(), fs::kFsOk);
+    ASSERT_EQ(vol.mount(), fs::kFsOk);
+
+    auto &emap = vol.extentMap();
+
+    fs::hfsplus::BtHeader before{};
+    ASSERT_EQ(vol.extentsTree().readHeader(before), fs::kFsOk);
+    ASSERT_EQ(before.leafRecords, 0u);
+
+    // 200 distinct files, each pushed one non-contiguous extent past its 8
+    // inline slots -- comfortably more than the ~50 records a single
+    // 4096-byte leaf node can hold, forcing at least one split.
+    constexpr std::uint32_t kFileCount = 200;
+    for (std::uint32_t fileId = 1000; fileId < 1000 + kFileCount; ++fileId)
+    {
+        fs::hfsplus::ForkData fork{};
+        for (std::uint32_t i = 0; i < 8; ++i)
+        {
+            fork.extents[i].startBlock = fileId * 100 + i * 3;
+            fork.extents[i].blockCount = 1;
+        }
+        fork.totalBlocks = 8;
+        fork.clumpSize = fs::hfsplus::kDefaultBlockSize;
+
+        ASSERT_EQ(emap.appendExtentForFile(fork, fileId, fs::hfsplus::kForkTypeData,
+                                           fileId * 100 + 80, 2),
+                  fs::kFsOk)
+            << "fileId=" << fileId;
+        EXPECT_EQ(fork.totalBlocks, 10u);
+    }
+
+    fs::hfsplus::BtHeader after{};
+    ASSERT_EQ(vol.extentsTree().readHeader(after), fs::kFsOk);
+    EXPECT_EQ(after.leafRecords, kFileCount);
+    EXPECT_GT(after.depth, before.depth);
+    EXPECT_GT(after.totalNodes, 1u);
+
+    // Every file's overflow extent must still resolve correctly after the
+    // tree has split multiple times.
+    for (std::uint32_t fileId = 1000; fileId < 1000 + kFileCount; ++fileId)
+    {
+        fs::hfsplus::ForkData fork{};
+        for (std::uint32_t i = 0; i < 8; ++i)
+        {
+            fork.extents[i].startBlock = fileId * 100 + i * 3;
+            fork.extents[i].blockCount = 1;
+        }
+        fork.totalBlocks = 10;
+
+        std::uint32_t abn = 0;
+        ASSERT_EQ(emap.resolveFork(fork, fileId, fs::hfsplus::kForkTypeData, 8, abn), fs::kFsOk)
+            << "fileId=" << fileId;
+        EXPECT_EQ(abn, fileId * 100 + 80);
+        ASSERT_EQ(emap.resolveFork(fork, fileId, fs::hfsplus::kForkTypeData, 9, abn), fs::kFsOk);
+        EXPECT_EQ(abn, fileId * 100 + 81);
+    }
+
+    ASSERT_EQ(vol.unmount(), fs::kFsOk);
+}
+
+TEST(HfsPlusExtents, ResolveRejectsWrappingStartBlock)
+{
+    // Hostile extent: startBlock near UINT32_MAX so start+remaining wraps to a
+    // low ABN (e.g. the volume header). Must return corrupt, not a wrapped ABN.
+    fs::hfsplus::ForkData fork{};
+    fork.extents[0].startBlock = 0xFFFFFFF0u;
+    fork.extents[0].blockCount = 32u;
+    fork.totalBlocks = 32u;
+
+    std::uint32_t abn = 0;
+    EXPECT_EQ(fs::hfsplus::ExtentMap::resolve(fork, 0, abn), fs::kFsOk);
+    EXPECT_EQ(abn, 0xFFFFFFF0u);
+    EXPECT_EQ(fs::hfsplus::ExtentMap::resolve(fork, 16, abn), fs::kFsErrCorrupt);
 }

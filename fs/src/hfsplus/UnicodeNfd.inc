@@ -1,7 +1,8 @@
 // HFS+ canonical decompositions (Unicode 3.2+ BMP), flash-resident.
 // Excludes U+2000-U+2FFF and U+F900-U+FAFF (left alone per TN1150).
 // Hangul syllables U+AC00-U+D7A3 are decomposed algorithmically at runtime.
-struct DecompEntry {
+struct DecompEntry
+{
     std::uint16_t cp;
     std::uint8_t count;  // 1..4
     std::uint16_t d0;

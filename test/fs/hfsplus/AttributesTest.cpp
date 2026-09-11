@@ -7,6 +7,7 @@
 
 #include <array>
 #include <cstring>
+#include <string>
 #include <vector>
 
 namespace
@@ -69,6 +70,22 @@ TEST(HfsPlusAttributes, EncodeDecodeInlineRecord)
     EXPECT_EQ(std::memcmp(out, payload, 5), 0);
 }
 
+TEST(HfsPlusAttributes, DecodeInlineRecordRejectsOverflowingSizeField)
+{
+    // P2-1: a corrupted on-disk size field near UINT32_MAX must not slip
+    // through decodeInlineRecord's bounds check via `header + outSize`
+    // wrapping past UINT32_MAX in 32-bit arithmetic.
+    std::array<std::uint8_t, fs::hfsplus::kAttrInlineHeaderSize + 8> rec{};
+    fs::hfsplus::storeBe32(rec.data(), fs::hfsplus::kAttrRecInlineData);
+    fs::hfsplus::storeBe32(rec.data() + 12, 0xFFFFFFF0u);
+
+    const std::uint8_t *out = nullptr;
+    std::uint32_t outSize = 0;
+    EXPECT_EQ(fs::hfsplus::Attributes::decodeInlineRecord(
+                  rec.data(), static_cast<std::uint16_t>(rec.size()), out, outSize),
+              fs::kFsErrCorrupt);
+}
+
 TEST(HfsPlusAttributes, EncodeDecodeForkDataRecord)
 {
     fs::hfsplus::ForkData fork{};
@@ -103,6 +120,59 @@ TEST_F(AttributesTest, FormatCreatesEmptyAttributesTree)
     EXPECT_EQ(ah.root, 0u);
     EXPECT_EQ(ah.leafRecords, 0u);
     EXPECT_EQ(ah.maxKeyLength, fs::hfsplus::kAttrKeyMaxLength);
+}
+
+TEST_F(AttributesTest, ListSkipsOneOverlongNameInsteadOfFailingWholeEnumeration)
+{
+    // P2-2: a legitimate multi-byte name (e.g. long CJK) whose UTF-8 form
+    // exceeds list()'s fixed nameUtf8 scratch buffer, even though it fits
+    // comfortably within the on-disk kMaxAttrNameLen (127 UTF-16 units)
+    // limit, must not abort the entire listxattr() enumeration -- every
+    // other attribute must still be listed.
+    ASSERT_EQ(m_vol.open("/wide-name.txt", fs::kFsCreate | fs::kFsWrite | fs::kFsRead), 0);
+    ASSERT_EQ(m_vol.close(0), fs::kFsOk);
+
+    // 30 CJK code points (U+6587, 3 bytes each in UTF-8) = 30 UTF-16 units
+    // on disk (well under 127) but 90 UTF-8 bytes -- longer than
+    // kMaxPathLen(64), the size of list()'s nameUtf8 scratch buffer.
+    std::string longName;
+    for (int i = 0; i < 30; ++i)
+    {
+        longName += "\xE6\x96\x87";
+    }
+    const char payload[] = "long-name-value";
+    ASSERT_EQ(m_vol.setxattr("/wide-name.txt", longName.c_str(),
+                             reinterpret_cast<const std::uint8_t *>(payload),
+                             static_cast<std::uint32_t>(sizeof(payload) - 1)),
+              fs::kFsOk);
+
+    const char *shortName = "user.short";
+    ASSERT_EQ(m_vol.setxattr("/wide-name.txt", shortName,
+                             reinterpret_cast<const std::uint8_t *>(payload),
+                             static_cast<std::uint32_t>(sizeof(payload) - 1)),
+              fs::kFsOk);
+
+    std::array<char, 256> listBuf{};
+    const std::int32_t listLen = m_vol.listxattr("/wide-name.txt", listBuf.data(),
+                                                 static_cast<std::uint32_t>(listBuf.size()));
+    ASSERT_GT(listLen, 0);
+
+    bool sawShort = false;
+    for (const char *p = listBuf.data(); p < listBuf.data() + listLen;)
+    {
+        if (std::strcmp(p, shortName) == 0)
+        {
+            sawShort = true;
+        }
+        p += std::strlen(p) + 1;
+    }
+    EXPECT_TRUE(sawShort) << "the short-named attribute must still be listed even though the "
+                             "long-named one was skipped";
+
+    // The short attribute is still independently gettable regardless of the
+    // long one's listing status.
+    ASSERT_EQ(m_vol.getxattr("/wide-name.txt", shortName, nullptr, 0),
+              static_cast<std::int32_t>(sizeof(payload) - 1));
 }
 
 TEST_F(AttributesTest, SetGetListRemoveRoundTrip)

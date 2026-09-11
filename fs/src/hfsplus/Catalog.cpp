@@ -20,6 +20,14 @@ namespace fs
                                                std::uint8_t *out, std::uint16_t outMax,
                                                std::uint16_t &outLen)
         {
+            // nameLen is caller-supplied and, on some paths, ultimately traces back
+            // to an on-disk value; reject it before the size math below, which
+            // otherwise truncates (4 + 2 + nameLen*2) to uint16_t and can wrap to a
+            // tiny "need" that then lets the write loop run far past outMax.
+            if (nameLen > kMaxUtf16Name)
+            {
+                return kFsErrInvalid;
+            }
             const std::uint16_t need = static_cast<std::uint16_t>(4 + 2 + nameLen * 2);
             if (out == nullptr || outMax < need)
             {
@@ -183,7 +191,11 @@ namespace fs
 
             std::uint16_t dataLen = 0;
             const std::uint8_t *data = m_tree->recordData(recIdx, dataLen);
-            if (dataLen > sizeof(out.recordBuf))
+            // A corrupted node could give a matched record a dataLen of 0 or 1;
+            // loadBe16 unconditionally reads 2 bytes and must not do so past
+            // the record's own declared extent (which, at nodeSize-1, is also
+            // the end of the underlying node buffer itself).
+            if (data == nullptr || dataLen < 2 || dataLen > sizeof(out.recordBuf))
             {
                 return kFsErrCorrupt;
             }
@@ -389,7 +401,11 @@ namespace fs
             if (lr.recordType == kCatalogFolderRecord)
             {
                 CatalogFolderRecord fr{};
-                decodeFolderRecord(lr.recordBuf, lr.recordLen, fr);
+                const std::int32_t dr = decodeFolderRecord(lr.recordBuf, lr.recordLen, fr);
+                if (dr != kFsOk)
+                {
+                    return dr;
+                }
                 out.size = 0;
                 out.attributes = kAttrDirectory;
                 out.mode = fr.permissions.fileMode;
@@ -399,7 +415,11 @@ namespace fs
             else if (lr.recordType == kCatalogFileRecord)
             {
                 CatalogFileRecord fr{};
-                decodeFileRecord(lr.recordBuf, lr.recordLen, fr);
+                const std::int32_t dr = decodeFileRecord(lr.recordBuf, lr.recordLen, fr);
+                if (dr != kFsOk)
+                {
+                    return dr;
+                }
                 out.size = static_cast<std::uint32_t>(fr.dataFork.logicalSize);
                 out.attributes = kAttrArchive;
                 out.mode = fr.permissions.fileMode;
@@ -674,15 +694,30 @@ namespace fs
             }
 
             // HFS+ thread key is (cnid, empty name) — never (cnid, entry name).
+            // A zero-length name can never fail encodeCatalogKey's only
+            // rejection (nameLen > kMaxUtf16Name).
             std::uint16_t threadKeyLen = 0;
-            encodeCatalogKey(cnid, nullptr, 0, m_keyScratch.data(),
-                             static_cast<std::uint16_t>(m_keyScratch.size()), threadKeyLen);
+            (void)encodeCatalogKey(cnid, nullptr, 0, m_keyScratch.data(),
+                                   static_cast<std::uint16_t>(m_keyScratch.size()), threadKeyLen);
 
             const std::int32_t it =
                 m_tree->insert(m_keyScratch.data(), threadKeyLen, m_recScratch.data(), tLen,
                                catalogKeyCompare, &ctx);
             if (it != kFsOk)
             {
+                // Roll back the primary record: a file/folder entry with no
+                // matching thread record breaks lookupThread()/rename()/fsck
+                // for its CNID and leaves the parent's valence unadjusted for
+                // an entry that would otherwise remain enumerable.
+                // Best-effort: nameLen was already validated when the primary
+                // record was encoded moments ago, so this cannot newly fail;
+                // if it somehow did, the rollback below is simply skipped,
+                // same as the already-best-effort remove() call it feeds.
+                std::uint16_t primaryKeyLen = 0;
+                (void)encodeCatalogKey(parentCnid, nameBe, nameLen, m_keyScratch.data(),
+                                       static_cast<std::uint16_t>(m_keyScratch.size()),
+                                       primaryKeyLen);
+                (void)m_tree->remove(m_keyScratch.data(), primaryKeyLen, catalogKeyCompare, &ctx);
                 return it;
             }
 
@@ -1040,26 +1075,67 @@ namespace fs
             CatalogCompareCtx ctx{m_caseSensitive};
 
             std::uint16_t keyLen = 0;
-            encodeCatalogKey(parentCnid, m_nameScratch.data(), n, m_keyScratch.data(),
-                             static_cast<std::uint16_t>(m_keyScratch.size()), keyLen);
 
-            const std::int32_t rr =
-                m_tree->remove(m_keyScratch.data(), keyLen, catalogKeyCompare, &ctx);
-            if (rr != kFsOk)
-            {
-                return rr;
-            }
-
+            // Remove the thread record first: if this fails, the primary
+            // record is untouched and the catalog is unchanged. Removing
+            // them in the opposite order (as before) could delete the
+            // primary record, then fail to remove its thread record,
+            // leaving a dangling thread pointing at a now-nonexistent
+            // entry with the parent's valence never decremented.
             if (lr.recordType == kCatalogFolderRecord || lr.recordType == kCatalogFileRecord)
             {
-                encodeCatalogKey(cnid, nullptr, 0, m_keyScratch.data(),
-                                 static_cast<std::uint16_t>(m_keyScratch.size()), keyLen);
+                // A zero-length name can never fail encodeCatalogKey's only
+                // rejection (nameLen > kMaxUtf16Name).
+                (void)encodeCatalogKey(cnid, nullptr, 0, m_keyScratch.data(),
+                                       static_cast<std::uint16_t>(m_keyScratch.size()), keyLen);
                 const std::int32_t tr =
                     m_tree->remove(m_keyScratch.data(), keyLen, catalogKeyCompare, &ctx);
                 if (tr != kFsOk)
                 {
                     return tr;
                 }
+            }
+
+            // n is bounded by m_nameScratch's capacity (kMaxUtf16Name) via
+            // utf8ToHfsPlusUtf16 above, and already succeeded through this
+            // same bound in lookupUtf16 -- cannot newly fail here.
+            (void)encodeCatalogKey(parentCnid, m_nameScratch.data(), n, m_keyScratch.data(),
+                                   static_cast<std::uint16_t>(m_keyScratch.size()), keyLen);
+            const std::int32_t rr =
+                m_tree->remove(m_keyScratch.data(), keyLen, catalogKeyCompare, &ctx);
+            if (rr != kFsOk)
+            {
+                // Thread is already gone. Re-insert it so the surviving primary
+                // remains reachable via lookupThread()/fsck; otherwise a failed
+                // primary delete leaves a nameless CNID with no recovery path
+                // short of remount+journal abort (which direct Catalog callers
+                // may not have).
+                if (lr.recordType == kCatalogFolderRecord || lr.recordType == kCatalogFileRecord)
+                {
+                    CatalogThreadRecord tr{};
+                    tr.recordType = (lr.recordType == kCatalogFolderRecord)
+                                        ? kCatalogFolderThreadRecord
+                                        : kCatalogFileThreadRecord;
+                    tr.parentId = parentCnid;
+                    tr.nameLen = n;
+                    for (std::uint16_t i = 0; i < n; ++i)
+                    {
+                        tr.nameBe[i] = m_nameScratch[i];
+                    }
+                    std::uint16_t tLen = 0;
+                    if (encodeThreadRecord(tr, m_recScratch.data(),
+                                           static_cast<std::uint16_t>(m_recScratch.size()),
+                                           tLen) == kFsOk)
+                    {
+                        std::uint16_t threadKeyLen = 0;
+                        (void)encodeCatalogKey(cnid, nullptr, 0, m_keyScratch.data(),
+                                               static_cast<std::uint16_t>(m_keyScratch.size()),
+                                               threadKeyLen);
+                        (void)m_tree->insert(m_keyScratch.data(), threadKeyLen, m_recScratch.data(),
+                                             tLen, catalogKeyCompare, &ctx);
+                    }
+                }
+                return rr;
             }
 
             return adjustValence(parentCnid, -1);
@@ -1094,9 +1170,9 @@ namespace fs
                                                 ? kCatalogFileThreadRecord
                                                 : kCatalogFolderThreadRecord;
 
-            const std::uint16_t n =
-                UnicodeConverter::utf8ToHfsPlusUtf16(newUtf8Name, m_nameScratch.data(),
-                                                static_cast<std::uint16_t>(m_nameScratch.size()));
+            const std::uint16_t n = UnicodeConverter::utf8ToHfsPlusUtf16(
+                newUtf8Name, m_nameScratch.data(),
+                static_cast<std::uint16_t>(m_nameScratch.size()));
             if (n == 0)
             {
                 return kFsErrInvalid;
@@ -1109,13 +1185,17 @@ namespace fs
             }
 
             // Preflight destination so a conflict never deletes the source first.
+            // On a case-insensitive volume, renaming an entry to a different case
+            // of its own name (e.g. "a.txt" -> "A.txt") makes this lookup find the
+            // source itself (same cnid) rather than a genuine collision -- that
+            // must not be rejected as kFsErrExists.
             CatalogLookupResult dest{};
             const std::int32_t destLk = lookup(newParentCnid, newUtf8Name, dest);
-            if (destLk == kFsOk)
+            if (destLk == kFsOk && dest.cnid != cnid)
             {
                 return kFsErrExists;
             }
-            if (destLk != kFsErrNotFound)
+            if (destLk != kFsOk && destLk != kFsErrNotFound)
             {
                 return destLk;
             }
@@ -1138,13 +1218,22 @@ namespace fs
                 return rm;
             }
 
-            const std::int32_t ins = insertEntry(newParentCnid, newName.data(), n, rec.data(),
-                                                 recLen, cnid, threadType);
+            const std::int32_t ins =
+                insertEntry(newParentCnid, newName.data(), n, rec.data(), recLen, cnid, threadType);
             if (ins != kFsOk)
             {
                 // Best-effort rollback: restore the source entry under its old key.
-                (void)insertEntry(parentCnid, oldName.data(), oldN, rec.data(), recLen, cnid,
-                                  threadType);
+                const std::int32_t rb = insertEntry(parentCnid, oldName.data(), oldN, rec.data(),
+                                                    recLen, cnid, threadType);
+                if (rb != kFsOk)
+                {
+                    // The rollback itself failed too (e.g. the volume is still
+                    // full): the entry is now gone from both the old and new
+                    // location, not merely "not moved". Report that distinctly
+                    // rather than `ins`, which would misleadingly suggest the
+                    // source is still intact under its old name.
+                    return kFsErrCorrupt;
+                }
                 return ins;
             }
             return kFsOk;
@@ -1173,9 +1262,8 @@ namespace fs
             std::uint32_t nodeNum = 0;
             std::uint16_t recIndex = 0;
             bool found = false;
-            const std::int32_t sr =
-                m_tree->search(m_keyScratch.data(), keyLen, catalogKeyCompare, &cmpCtx, nodeNum,
-                               recIndex, found);
+            const std::int32_t sr = m_tree->search(m_keyScratch.data(), keyLen, catalogKeyCompare,
+                                                   &cmpCtx, nodeNum, recIndex, found);
             if (sr != kFsOk)
             {
                 return sr;
@@ -1215,8 +1303,18 @@ namespace fs
                 return kFsOk;
             }
 
+            // Bounds the leaf-chain walk against a corrupted/crafted fLink cycle
+            // (BTree::nextRecord has no cycle detection of its own); a real
+            // catalog can never legitimately have more leaf hops than nodes.
+            constexpr std::uint32_t kMaxDirWalk = 65536;
+            std::uint32_t walked = 0;
             for (;;)
             {
+                if (++walked > kMaxDirWalk)
+                {
+                    closeDir(cur);
+                    return kFsErrCorrupt;
+                }
                 const std::int32_t rn = m_tree->readNode(cur.nodeNum);
                 if (rn != kFsOk)
                 {
@@ -1280,8 +1378,18 @@ namespace fs
             }
 
             out = {};
+            // Bounds the leaf-chain walk against a corrupted/crafted fLink cycle
+            // (BTree::nextRecord has no cycle detection of its own); a real
+            // catalog can never legitimately have more leaf hops than nodes.
+            constexpr std::uint32_t kMaxDirWalk = 65536;
+            std::uint32_t walked = 0;
             for (;;)
             {
+                if (++walked > kMaxDirWalk)
+                {
+                    cur.eof = true;
+                    return kFsErrCorrupt;
+                }
                 const std::int32_t rn = m_tree->readNode(cur.nodeNum);
                 if (rn != kFsOk)
                 {

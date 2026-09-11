@@ -34,19 +34,24 @@ namespace fs
             }
 
             // Invalidate the window; does not preload the whole bitmap.
-            std::int32_t load();
+            [[nodiscard]] std::int32_t load();
             // Flush a dirty window to the allocation fork.
-            std::int32_t flush();
+            [[nodiscard]] std::int32_t flush();
+            // Drop a dirty cached window without writing it. Used after
+            // Journal::abort() so RAM-side setBit/setRange work that never
+            // reached the journal is not later flushed as a silent home write.
+            void discardWindow();
 
             // Write zeros for every bitmap byte covering totalBlocks (format path).
-            std::int32_t zeroAll();
+            [[nodiscard]] std::int32_t zeroAll();
 
-            std::int32_t findFree(std::uint32_t count, std::uint32_t hint, std::uint32_t &outStart);
-            std::int32_t setRange(std::uint32_t start, std::uint32_t count);
-            std::int32_t clearRange(std::uint32_t start, std::uint32_t count);
+            [[nodiscard]] std::int32_t findFree(std::uint32_t count, std::uint32_t hint,
+                                                std::uint32_t &outStart);
+            [[nodiscard]] std::int32_t setRange(std::uint32_t start, std::uint32_t count);
+            [[nodiscard]] std::int32_t clearRange(std::uint32_t start, std::uint32_t count);
 
             // True when the ABN bit is set (in use). False on I/O/window errors.
-            bool isUsed(std::uint32_t abn);
+            [[nodiscard]] bool isUsed(std::uint32_t abn);
 
             // Scans via the windowed cache (OK for tests / small volumes).
             std::uint32_t freeCount();
@@ -57,10 +62,10 @@ namespace fs
             }
 
         private:
-            std::int32_t ensureWindow(std::uint32_t abn);
-            std::int32_t flushWindow();
-            bool isFree(std::uint32_t abn);
-            std::int32_t setBit(std::uint32_t abn, bool used);
+            [[nodiscard]] std::int32_t ensureWindow(std::uint32_t abn);
+            [[nodiscard]] std::int32_t flushWindow();
+            [[nodiscard]] bool isFree(std::uint32_t abn);
+            [[nodiscard]] std::int32_t setBit(std::uint32_t abn, bool used);
 
             BlockIo *m_io = nullptr;
             ForkData *m_fork = nullptr;

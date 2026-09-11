@@ -1,6 +1,7 @@
 #include "fs/hfsplus/Journal.h"
 
 #include "fs/hfsplus/Endian.h"
+#include "fs/hfsplus/FsCcmScratch.h"
 
 #include <algorithm>
 #include <cstring>
@@ -82,10 +83,21 @@ namespace fs
             m_journalBlockCount = 0;
             m_appleOffset = journalByteOffset;
             m_appleSize = journalByteSize;
-            m_mode = (io != nullptr && staging != nullptr && infoBlockAbn != 0 &&
-                      journalByteSize >= (kAppleJnlHdrSize + kAppleBlhdrSize + kSectorSize))
-                         ? JournalMode::Apple
-                         : JournalMode::Disabled;
+            bool ok = (io != nullptr && staging != nullptr && infoBlockAbn != 0 &&
+                       journalByteSize >= (kAppleJnlHdrSize + kAppleBlhdrSize + kSectorSize));
+            // When the volume size is known, refuse a JIB that places the journal
+            // area outside the volume (or wraps uint64). Otherwise journal I/O
+            // can alias the volume header after an offset wrap.
+            if (ok && io->totalBlocks() != 0 && io->blockSize() != 0)
+            {
+                const std::uint64_t volBytes =
+                    static_cast<std::uint64_t>(io->totalBlocks()) * io->blockSize();
+                if (journalByteOffset > volBytes || journalByteSize > volBytes - journalByteOffset)
+                {
+                    ok = false;
+                }
+            }
+            m_mode = ok ? JournalMode::Apple : JournalMode::Disabled;
             m_dirty = false;
             m_inTransaction = false;
             m_entryCount = 0;
@@ -127,6 +139,15 @@ namespace fs
             {
                 return kFsErrCorrupt;
             }
+            if (io.totalBlocks() != 0 && io.blockSize() != 0)
+            {
+                const std::uint64_t volBytes =
+                    static_cast<std::uint64_t>(io.totalBlocks()) * io.blockSize();
+                if (offset > volBytes || size > volBytes - offset)
+                {
+                    return kFsErrCorrupt;
+                }
+            }
 
             const std::int32_t rh = io.readBytes(offset, scratch, kSectorSize);
             if (rh != kFsOk)
@@ -162,7 +183,7 @@ namespace fs
                 return kFsErrInvalid;
             }
 
-            std::array<std::uint8_t, kMaxAllocationBlockSize> block{};
+            auto &block = fsIoScratch();
             const std::int32_t rc =
                 m_io->readBlock(m_infoBlockAbn, block.data(), m_io->blockSize());
             if (rc != kFsOk)
@@ -191,7 +212,7 @@ namespace fs
                 return kFsErrInvalid;
             }
 
-            std::array<std::uint8_t, kMaxAllocationBlockSize> block{};
+            auto &block = fsIoScratch();
             std::memset(block.data(), 0, block.size());
             storeBe32(block.data() + kJournalInfoMagicOffset, kJournalMagic);
             storeBe32(block.data() + kJournalInfoFlagsOffset, dirty ? kJournalInfoDirty : 0);
@@ -203,7 +224,8 @@ namespace fs
             return m_io->writeBlock(m_infoBlockAbn, block.data(), m_io->blockSize());
         }
 
-        std::int32_t Journal::writeAppleHeader(std::uint64_t start, std::uint64_t end)
+        std::int32_t Journal::writeAppleHeader(std::uint64_t start, std::uint64_t end,
+                                               std::uint32_t blhdrSize, std::uint32_t jhdrSize)
         {
             if (m_io == nullptr || m_staging == nullptr || m_mode != JournalMode::Apple)
             {
@@ -216,9 +238,9 @@ namespace fs
             storeBe64(m_staging + kAppleJnlStartOffset, start);
             storeBe64(m_staging + kAppleJnlEndOffset, end);
             storeBe64(m_staging + kAppleJnlSizeOffset, m_appleSize);
-            storeBe32(m_staging + kAppleJnlBlhdrSizeOffset, kAppleBlhdrSize);
+            storeBe32(m_staging + kAppleJnlBlhdrSizeOffset, blhdrSize);
             storeBe32(m_staging + kAppleJnlChecksumOffset, 0);
-            storeBe32(m_staging + kAppleJnlJhdrSizeOffset, kAppleJnlHdrSize);
+            storeBe32(m_staging + kAppleJnlJhdrSizeOffset, jhdrSize);
             const std::uint32_t ck = appleChecksum(m_staging, kAppleJnlJhdrSizeOffset + 4);
             storeBe32(m_staging + kAppleJnlChecksumOffset, ck);
 
@@ -279,7 +301,11 @@ namespace fs
                     loadNative32(hdrCopy + kAppleJnlChecksumOffset, littleEndian);
                 std::memset(hdrCopy + kAppleJnlChecksumOffset, 0, 4);
                 const std::uint32_t calc = appleChecksum(hdrCopy, kAppleJnlJhdrSizeOffset + 4);
-                if (stored != 0 && stored != calc)
+                // A stored checksum of exactly 0 is not "not present" -- real
+                // macOS always computes and stores a real checksum, so a zero
+                // value here is corruption (or a crafted header trying to
+                // bypass validation), not a legitimate legacy convention.
+                if (stored != calc)
                 {
                     return kFsErrCorrupt;
                 }
@@ -290,20 +316,21 @@ namespace fs
         std::int32_t Journal::createEmptyApple()
         {
             // JournalInfoBlock: in-FS journal at m_appleOffset / m_appleSize.
-            std::array<std::uint8_t, kMaxAllocationBlockSize> jib{};
+            auto &jib = fsIoScratch();
             std::memset(jib.data(), 0, jib.size());
             storeBe32(jib.data() + kJibFlagsOffset, kJiJournalInFsMask);
             storeBe64(jib.data() + kJibOffsetOffset, m_appleOffset);
             storeBe64(jib.data() + kJibSizeOffset, m_appleSize);
-            const std::int32_t wj =
-                m_io->writeBlock(m_infoBlockAbn, jib.data(), m_io->blockSize());
+            const std::int32_t wj = m_io->writeBlock(m_infoBlockAbn, jib.data(), m_io->blockSize());
             if (wj != kFsOk)
             {
                 return wj;
             }
 
             // Clean JNLx: start == end == jhdr_size (empty circular buffer).
-            return writeAppleHeader(kAppleJnlHdrSize, kAppleJnlHdrSize);
+            // A freshly-created journal has no prior geometry to preserve.
+            return writeAppleHeader(kAppleJnlHdrSize, kAppleJnlHdrSize, kAppleBlhdrSize,
+                                    kAppleJnlHdrSize);
         }
 
         std::int32_t Journal::createEmpty()
@@ -359,7 +386,7 @@ namespace fs
                 return writeInfoBlock(false);
             }
 
-            std::array<std::uint8_t, kMaxAllocationBlockSize> data{};
+            auto &data = fsIoScratch();
             for (std::uint32_t i = 0; i < count; ++i)
             {
                 const std::uint32_t abn = loadBe32(m_staging + 16 + i * 4);
@@ -420,8 +447,7 @@ namespace fs
             {
                 const std::uint32_t chunk = static_cast<std::uint32_t>(
                     std::min(static_cast<std::uint64_t>(len - done), m_appleSize - off));
-                const std::int32_t rd =
-                    m_io->readBytes(m_appleOffset + off, buf + done, chunk);
+                const std::int32_t rd = m_io->readBytes(m_appleOffset + off, buf + done, chunk);
                 if (rd != kFsOk)
                 {
                     return rd;
@@ -436,8 +462,7 @@ namespace fs
                                                     std::uint32_t blhdrSize, std::uint32_t jhdrSize,
                                                     bool littleEndian)
         {
-            const std::uint64_t txnLen =
-                journalTxnLength(start, end, m_appleSize, jhdrSize);
+            const std::uint64_t txnLen = journalTxnLength(start, end, m_appleSize, jhdrSize);
             if (txnLen == 0 || blhdrSize > kJournalStagingSize || blhdrSize > txnLen)
             {
                 return kFsErrCorrupt;
@@ -448,8 +473,7 @@ namespace fs
             // Walk the block_list_header chain (binfo[0].next); single-list has next==0.
             for (std::uint32_t listGuard = 0; listGuard < 16; ++listGuard)
             {
-                const std::int32_t rb =
-                    readJournalBytes(listOff, m_staging, blhdrSize, jhdrSize);
+                const std::int32_t rb = readJournalBytes(listOff, m_staging, blhdrSize, jhdrSize);
                 if (rb != kFsOk)
                 {
                     return rb;
@@ -468,7 +492,11 @@ namespace fs
                         std::memcpy(blCopy, m_staging, blhdrSize);
                         std::memset(blCopy + kBlhdrChecksumOffset, 0, 4);
                         const std::uint32_t calc = appleChecksum(blCopy, blhdrSize);
-                        if (storedCk != 0 && storedCk != calc)
+                        // See readAppleHeader(): a stored checksum of exactly 0
+                        // is corruption, not "not present" -- accepting it here
+                        // let a corrupted block_list_header with bogus
+                        // numBlocks/binfo/sector/bsize fields through unverified.
+                        if (storedCk != calc)
                         {
                             return kFsErrCorrupt;
                         }
@@ -495,7 +523,7 @@ namespace fs
                 const std::uint32_t nextOff = loadNative32(b0 + 8, littleEndian);
 
                 std::uint64_t dataOff = journalAdvance(listOff, blhdrSize, m_appleSize, jhdrSize);
-                std::array<std::uint8_t, kMaxAllocationBlockSize> data{};
+                auto &data = fsIoScratch();
                 for (std::uint16_t i = 1; i < numBlocks; ++i)
                 {
                     const std::uint8_t *bi = m_staging + kBlhdrBinfoOffset + i * kBlockInfoSize;
@@ -505,15 +533,29 @@ namespace fs
                     {
                         return kFsErrCorrupt;
                     }
+                    // sector * 512 must not wrap: a hostile binfo can otherwise
+                    // write the replay payload onto the volume header.
+                    if (sector > (UINT64_MAX / kSectorSize))
+                    {
+                        return kFsErrCorrupt;
+                    }
+                    const std::uint64_t diskOff = sector * kSectorSize;
+                    if (m_io->totalBlocks() != 0)
+                    {
+                        const std::uint64_t volumeBytes =
+                            static_cast<std::uint64_t>(m_io->totalBlocks()) * m_io->blockSize();
+                        if (diskOff > volumeBytes || bsize > volumeBytes - diskOff)
+                        {
+                            return kFsErrCorrupt;
+                        }
+                    }
 
-                    const std::int32_t rd =
-                        readJournalBytes(dataOff, data.data(), bsize, jhdrSize);
+                    const std::int32_t rd = readJournalBytes(dataOff, data.data(), bsize, jhdrSize);
                     if (rd != kFsOk)
                     {
                         return rd;
                     }
 
-                    const std::uint64_t diskOff = sector * kSectorSize;
                     const std::int32_t wr = m_io->writeBytes(diskOff, data.data(), bsize);
                     if (wr != kFsOk)
                     {
@@ -572,7 +614,12 @@ namespace fs
                 return ar;
             }
 
-            return writeAppleHeader(jhdrSize, jhdrSize);
+            // Marking clean after replaying an already-pending transaction
+            // changes nothing about the journal's declared geometry -- preserve
+            // whatever blhdrSize/jhdrSize this volume actually had (which may
+            // be a foreign/macOS-authored volume's own values) instead of
+            // silently overwriting them with ms-os's own constants.
+            return writeAppleHeader(jhdrSize, jhdrSize, blhdrSize, jhdrSize);
         }
 
         std::int32_t Journal::replay()
@@ -692,9 +739,8 @@ namespace fs
                                        m_io->blockSize());
             }
 
-            const std::uint64_t dataOff =
-                kAppleJnlHdrSize + kAppleBlhdrSize +
-                static_cast<std::uint64_t>(idx) * m_io->blockSize();
+            const std::uint64_t dataOff = kAppleJnlHdrSize + kAppleBlhdrSize +
+                                          static_cast<std::uint64_t>(idx) * m_io->blockSize();
             return m_io->readBytes(m_appleOffset + dataOff, out, m_io->blockSize());
         }
 
@@ -732,8 +778,8 @@ namespace fs
             }
 
             std::memset(m_staging, 0, kAppleBlhdrSize);
-            const std::uint16_t maxBlocks = static_cast<std::uint16_t>(
-                (kAppleBlhdrSize - kBlhdrBinfoOffset) / kBlockInfoSize);
+            const std::uint16_t maxBlocks =
+                static_cast<std::uint16_t>((kAppleBlhdrSize - kBlhdrBinfoOffset) / kBlockInfoSize);
             storeBe16(m_staging + kBlhdrMaxBlocksOffset, maxBlocks);
             storeBe16(m_staging + kBlhdrNumBlocksOffset, static_cast<std::uint16_t>(numBlocks));
             storeBe32(m_staging + kBlhdrBytesUsedOffset, bytesUsed);
@@ -746,11 +792,9 @@ namespace fs
 
             for (std::uint32_t i = 0; i < m_entryCount; ++i)
             {
-                std::uint8_t *bi =
-                    m_staging + kBlhdrBinfoOffset + (i + 1) * kBlockInfoSize;
+                std::uint8_t *bi = m_staging + kBlhdrBinfoOffset + (i + 1) * kBlockInfoSize;
                 const std::uint64_t sector =
-                    static_cast<std::uint64_t>(m_entryAbns[i]) *
-                    (m_io->blockSize() / kSectorSize);
+                    static_cast<std::uint64_t>(m_entryAbns[i]) * (m_io->blockSize() / kSectorSize);
                 storeBe64(bi, sector);
                 storeBe32(bi + 8, m_io->blockSize());
             }
@@ -766,8 +810,12 @@ namespace fs
                 return wb;
             }
 
-            // Publish dirty range: start != end.
-            return writeAppleHeader(start, end);
+            // Publish dirty range: start != end. This transaction was just
+            // written in ms-os's own shape (the blhdr above is always
+            // kAppleBlhdrSize), so the header's declared geometry legitimately
+            // becomes ms-os's own constants here, regardless of what a prior
+            // foreign transaction's geometry might have been.
+            return writeAppleHeader(start, end, kAppleBlhdrSize, kAppleJnlHdrSize);
         }
 
         std::int32_t Journal::commitApple()
@@ -804,7 +852,11 @@ namespace fs
 
             m_inTransaction = false;
             m_entryCount = 0;
-            return writeAppleHeader(jhdrSize, jhdrSize);
+            // Marking clean after applying the transaction writeAppleTransaction()
+            // just published -- preserve the geometry readAppleHeader() read
+            // back above (which, for this call path, is ms-os's own constants
+            // since writeAppleTransaction() just wrote them).
+            return writeAppleHeader(jhdrSize, jhdrSize, blhdrSize, jhdrSize);
         }
 
         std::int32_t Journal::commit()
@@ -847,7 +899,7 @@ namespace fs
                 return kFsErrIo;
             }
 
-            std::array<std::uint8_t, kMaxAllocationBlockSize> data{};
+            auto &data = fsIoScratch();
             for (std::uint32_t i = 0; i < m_entryCount; ++i)
             {
                 const std::int32_t rr =

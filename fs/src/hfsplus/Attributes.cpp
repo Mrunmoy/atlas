@@ -143,7 +143,13 @@ namespace fs
                 return kFsErrInvalid;
             }
             outSize = loadBe32(data + 12);
-            if (dataLen < kAttrInlineHeaderSize + outSize)
+            // Computed as (dataLen - header) vs outSize, not (header + outSize) vs
+            // dataLen -- outSize is an untrusted 32-bit on-disk field and
+            // `kAttrInlineHeaderSize + outSize` can wrap past UINT32_MAX for a
+            // corrupted value near it, letting a bogus outSize slip through as
+            // "valid" once dataLen (a uint16_t, always small) compares greater
+            // than the wrapped result.
+            if (outSize > static_cast<std::uint32_t>(dataLen) - kAttrInlineHeaderSize)
             {
                 return kFsErrCorrupt;
             }
@@ -567,86 +573,113 @@ namespace fs
                 return nk;
             }
 
-            // Snapshot matching overflow startBlocks, then delete (tree mutates on remove).
-            std::array<std::uint32_t, 32> starts{};
-            std::uint32_t startCount = 0;
-
-            std::uint16_t keyLen = 0;
-            const std::int32_t ek =
-                encodeAttrKey(fileId, 0, nullptr, 0, m_keyScratch.data(),
-                              static_cast<std::uint16_t>(m_keyScratch.size()), keyLen);
-            if (ek != kFsOk)
+            // Find and delete one matching AttrExtents overflow record per
+            // round, via a fresh search from the start of this fileId's
+            // records each time, instead of snapshotting all matches into a
+            // fixed-size array before deleting any of them: a foreign xattr
+            // (not bound by ms-os's own write-time cap) can have arbitrarily
+            // many overflow records, and a bounded snapshot silently left
+            // records beyond its capacity undeleted. Deleting only after
+            // each round's scan is fully done (never interleaving mutation
+            // with the walk) keeps node/recordIndex positions valid.
+            constexpr std::uint32_t kMaxAttrExtentsRecords = 65536;
+            constexpr std::uint32_t kMaxAttrExtentsWalk = 65536;
+            for (std::uint32_t round = 0; round < kMaxAttrExtentsRecords; ++round)
             {
-                return ek;
-            }
-
-            std::uint32_t nodeNum = 0;
-            std::uint16_t recIndex = 0;
-            bool found = false;
-            const std::int32_t sr =
-                m_tree->search(m_keyScratch.data(), keyLen, attrKeyCompare, nullptr, nodeNum,
-                               recIndex, found);
-            if (sr != kFsOk)
-            {
-                return sr;
-            }
-
-            if (m_tree->readNode(nodeNum) != kFsOk)
-            {
-                return kFsErrCorrupt;
-            }
-
-            for (;;)
-            {
-                std::uint16_t kLen = 0;
-                const std::uint8_t *key = m_tree->recordKey(recIndex, kLen);
-                if (key == nullptr || kLen < 12)
+                std::uint16_t keyLen = 0;
+                const std::int32_t ek =
+                    encodeAttrKey(fileId, 0, nullptr, 0, m_keyScratch.data(),
+                                  static_cast<std::uint16_t>(m_keyScratch.size()), keyLen);
+                if (ek != kFsOk)
                 {
-                    break;
+                    return ek;
                 }
-                const std::uint32_t kid = loadBe32(key + 2);
-                if (kid != fileId)
+
+                std::uint32_t nodeNum = 0;
+                std::uint16_t recIndex = 0;
+                bool found = false;
+                const std::int32_t sr = m_tree->search(m_keyScratch.data(), keyLen, attrKeyCompare,
+                                                       nullptr, nodeNum, recIndex, found);
+                if (sr != kFsOk)
                 {
-                    break;
+                    return sr;
                 }
-                const std::uint32_t startBlock = loadBe32(key + 6);
-                const std::uint16_t kn = loadBe16(key + 10);
-                if (startBlock != 0 && kn == nameLen &&
-                    kLen >= static_cast<std::uint16_t>(12 + kn * 2))
+                if (m_tree->readNode(nodeNum) != kFsOk)
                 {
-                    bool nameMatch = true;
-                    for (std::uint16_t i = 0; i < nameLen; ++i)
+                    return kFsErrCorrupt;
+                }
+
+                std::uint32_t matchStartBlock = 0;
+                bool matchFound = false;
+                std::uint32_t walked = 0;
+                for (;;)
+                {
+                    if (++walked > kMaxAttrExtentsWalk)
                     {
-                        if (loadBe16(key + 12 + i * 2) != m_nameScratch[i])
+                        return kFsErrCorrupt;
+                    }
+                    // A prior round's delete can leave this leaf with fewer
+                    // (or zero) records; recordKey() does not bounds-check
+                    // recIndex itself, and freed record slots are not
+                    // zeroed, so an out-of-range index here would read a
+                    // stale leftover "phantom" record instead of stopping.
+                    if (recIndex >= m_tree->currentNodeRecordCount())
+                    {
+                        break;
+                    }
+                    std::uint16_t kLen = 0;
+                    const std::uint8_t *key = m_tree->recordKey(recIndex, kLen);
+                    if (key == nullptr || kLen < 12)
+                    {
+                        break;
+                    }
+                    const std::uint32_t kid = loadBe32(key + 2);
+                    if (kid != fileId)
+                    {
+                        break;
+                    }
+                    const std::uint32_t startBlock = loadBe32(key + 6);
+                    const std::uint16_t kn = loadBe16(key + 10);
+                    if (startBlock != 0 && kn == nameLen &&
+                        kLen >= static_cast<std::uint16_t>(12 + kn * 2))
+                    {
+                        bool nameMatch = true;
+                        for (std::uint16_t i = 0; i < nameLen; ++i)
                         {
-                            nameMatch = false;
+                            if (loadBe16(key + 12 + i * 2) != m_nameScratch[i])
+                            {
+                                nameMatch = false;
+                                break;
+                            }
+                        }
+                        if (nameMatch)
+                        {
+                            matchStartBlock = startBlock;
+                            matchFound = true;
                             break;
                         }
                     }
-                    if (nameMatch && startCount < starts.size())
+
+                    const std::int32_t nx = m_tree->nextRecord(nodeNum, recIndex);
+                    if (nx == kFsErrNotFound)
                     {
-                        starts[startCount++] = startBlock;
+                        break;
+                    }
+                    if (nx != kFsOk)
+                    {
+                        return nx;
                     }
                 }
 
-                const std::int32_t nx = m_tree->nextRecord(nodeNum, recIndex);
-                if (nx == kFsErrNotFound)
+                if (!matchFound)
                 {
-                    break;
+                    return kFsOk;
                 }
-                if (nx != kFsOk)
-                {
-                    return nx;
-                }
-            }
 
-            for (std::uint32_t i = 0; i < startCount; ++i)
-            {
                 std::uint16_t delKeyLen = 0;
-                const std::int32_t dek =
-                    encodeAttrKey(fileId, starts[i], m_nameScratch.data(), nameLen,
-                                  m_keyScratch.data(),
-                                  static_cast<std::uint16_t>(m_keyScratch.size()), delKeyLen);
+                const std::int32_t dek = encodeAttrKey(
+                    fileId, matchStartBlock, m_nameScratch.data(), nameLen, m_keyScratch.data(),
+                    static_cast<std::uint16_t>(m_keyScratch.size()), delKeyLen);
                 if (dek != kFsOk)
                 {
                     return dek;
@@ -658,7 +691,9 @@ namespace fs
                     return rm;
                 }
             }
-            return kFsOk;
+            // Absurdly many overflow records for one attribute: treat as
+            // corrupt rather than loop forever.
+            return kFsErrCorrupt;
         }
 
         std::int32_t Attributes::inspect(std::uint32_t fileId, const char *utf8Name,
@@ -793,8 +828,17 @@ namespace fs
             std::uint32_t written = 0;
             bool scanning = true;
 
+            // Bounds the leaf-chain walk against a corrupted/crafted fLink cycle
+            // (BTree::nextRecord has no cycle detection of its own).
+            constexpr std::uint32_t kMaxAttrListWalk = 65536;
+            std::uint32_t walked = 0;
+
             while (scanning)
             {
+                if (++walked > kMaxAttrListWalk)
+                {
+                    return kFsErrCorrupt;
+                }
                 // Empty tree / past end: search leaves nodeNum=0 when root is 0.
                 if (nodeNum == 0)
                 {
@@ -831,35 +875,45 @@ namespace fs
                 const std::uint16_t nameUnits = loadBe16(recKey + 10);
                 if (startBlock == 0 && nameUnits > 0)
                 {
-                    if (recKeyLen < kAttrKeyMinLength + nameUnits * 2u)
+                    // nameUnits is an on-disk, untrusted field: TN1150 caps attribute
+                    // names at kMaxAttrNameLen (127) UTF-16 units, matching the
+                    // m_nameScratch/nameBe buffer size below. A larger value is
+                    // corruption, not a legitimately longer name -- reject it before
+                    // it can be passed unclamped past a fixed-size buffer.
+                    if (nameUnits > kMaxAttrNameLen ||
+                        recKeyLen < kAttrKeyMinLength + nameUnits * 2u)
                     {
                         return kFsErrCorrupt;
                     }
 
                     char nameUtf8[kMaxPathLen]{};
                     std::array<std::uint16_t, kMaxAttrNameLen> nameBe{};
-                    for (std::uint16_t i = 0; i < nameUnits && i < kMaxAttrNameLen; ++i)
+                    for (std::uint16_t i = 0; i < nameUnits; ++i)
                     {
                         nameBe[i] = loadBe16(recKey + 12 + i * 2);
                     }
                     const std::int32_t u8 =
                         UnicodeConverter::utf16BeToUtf8(nameBe.data(), nameUnits, nameUtf8,
                                                         sizeof(nameUtf8));
-                    if (u8 < 0)
+                    // A legitimate multi-byte name (e.g. long CJK) that doesn't fit
+                    // the fixed nameUtf8 scratch buffer must not fail the whole
+                    // listxattr() enumeration -- skip just this one entry so every
+                    // other attribute is still listed.
+                    if (u8 >= 0)
                     {
-                        return u8;
-                    }
-                    const std::uint32_t nameBytes = static_cast<std::uint32_t>(u8) + 1u;  // +NUL
-                    needed += nameBytes;
-                    if (buf != nullptr && bufSize > 0)
-                    {
-                        if (written + nameBytes > bufSize)
+                        const std::uint32_t nameBytes =
+                            static_cast<std::uint32_t>(u8) + 1u;  // +NUL
+                        needed += nameBytes;
+                        if (buf != nullptr && bufSize > 0)
                         {
-                            return kFsErrNoSpace;
+                            if (written + nameBytes > bufSize)
+                            {
+                                return kFsErrNoSpace;
+                            }
+                            std::memcpy(buf + written, nameUtf8, static_cast<std::size_t>(u8));
+                            buf[written + static_cast<std::uint32_t>(u8)] = '\0';
+                            written += nameBytes;
                         }
-                        std::memcpy(buf + written, nameUtf8, static_cast<std::size_t>(u8));
-                        buf[written + static_cast<std::uint32_t>(u8)] = '\0';
-                        written += nameBytes;
                     }
                 }
 

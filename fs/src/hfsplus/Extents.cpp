@@ -2,6 +2,7 @@
 
 #include "fs/hfsplus/BTree.h"
 #include "fs/hfsplus/Endian.h"
+#include "fs/hfsplus/FsCcmScratch.h"
 
 #include <algorithm>
 #include <array>
@@ -39,8 +40,8 @@ namespace fs
         }  // namespace
 
         std::uint16_t ExtentMap::encodeExtentKey(std::uint8_t forkType, std::uint32_t fileId,
-                                                  std::uint32_t startBlock, std::uint8_t *out,
-                                                  std::uint16_t outMax)
+                                                 std::uint32_t startBlock, std::uint8_t *out,
+                                                 std::uint16_t outMax)
         {
             if (out == nullptr || outMax < kExtentKeyMaxLength)
             {
@@ -54,7 +55,7 @@ namespace fs
         }
 
         int ExtentMap::extentKeyCompare(const std::uint8_t *a, std::uint16_t aLen,
-                                         const std::uint8_t *b, std::uint16_t bLen, void * /*ctx*/)
+                                        const std::uint8_t *b, std::uint16_t bLen, void * /*ctx*/)
         {
             if (a == nullptr || b == nullptr || aLen < kExtentKeyMaxLength ||
                 bLen < kExtentKeyMaxLength)
@@ -102,6 +103,13 @@ namespace fs
 
                 if (remaining < fork.extents[i].blockCount)
                 {
+                    // Hostile startBlock near UINT32_MAX + remaining wraps to a
+                    // low in-volume ABN (e.g. the volume header). Reject before
+                    // BlockIo sees an apparently-valid offset.
+                    if (fork.extents[i].startBlock > UINT32_MAX - remaining)
+                    {
+                        return kFsErrCorrupt;
+                    }
                     physicalAbn = fork.extents[i].startBlock + remaining;
                     return kFsOk;
                 }
@@ -141,17 +149,42 @@ namespace fs
                 return kFsOk;
             }
 
-            // Insertion point: predecessor must cover this logical block.
-            if (recIndex == 0)
-            {
-                return kFsErrNotFound;
-            }
-
-            const std::uint16_t pred = static_cast<std::uint16_t>(recIndex - 1);
-            const std::int32_t rn = m_overflowTree->readNode(nodeNum);
+            // Insertion point: predecessor must cover this logical block. If the
+            // search landed at record 0 of this leaf, the predecessor (if any) is
+            // the last record of the PREVIOUS leaf in the fLink/bLink chain, not
+            // "no predecessor" -- a tree with more than one leaf node makes this
+            // reachable for any file whose overflow record isn't the very first
+            // key in the whole tree.
+            std::int32_t rn = m_overflowTree->readNode(nodeNum);
             if (rn != kFsOk)
             {
                 return rn;
+            }
+
+            std::uint16_t pred = 0;
+            if (recIndex == 0)
+            {
+                const std::uint32_t prevNode = m_overflowTree->currentNodeBLink();
+                if (prevNode == 0)
+                {
+                    return kFsErrNotFound;
+                }
+                rn = m_overflowTree->readNode(prevNode);
+                if (rn != kFsOk)
+                {
+                    return rn;
+                }
+                const std::uint16_t prevCount = m_overflowTree->currentNodeRecordCount();
+                if (prevCount == 0)
+                {
+                    return kFsErrNotFound;
+                }
+                nodeNum = prevNode;
+                pred = static_cast<std::uint16_t>(prevCount - 1);
+            }
+            else
+            {
+                pred = static_cast<std::uint16_t>(recIndex - 1);
             }
 
             std::uint16_t keyLen = 0;
@@ -195,9 +228,8 @@ namespace fs
             std::uint16_t recIndex = 0;
             bool found = false;
             std::uint32_t recStart = 0;
-            const std::int32_t lk =
-                lookupOverflowRecord(fileId, forkType, logicalBlock, nodeNum, recIndex, found,
-                                     recStart);
+            const std::int32_t lk = lookupOverflowRecord(fileId, forkType, logicalBlock, nodeNum,
+                                                         recIndex, found, recStart);
             if (lk != kFsOk || !found)
             {
                 return kFsErrInvalid;
@@ -226,6 +258,10 @@ namespace fs
                 }
                 if (remaining < e.blockCount)
                 {
+                    if (e.startBlock > UINT32_MAX - remaining)
+                    {
+                        return kFsErrCorrupt;
+                    }
                     physicalAbn = e.startBlock + remaining;
                     return kFsOk;
                 }
@@ -234,8 +270,9 @@ namespace fs
             return kFsErrInvalid;
         }
 
-        std::int32_t ExtentMap::readFork(BlockIo &io, const ForkData &fork, std::uint64_t byteOffset,
-                                         std::uint8_t *buf, std::uint32_t len)
+        std::int32_t ExtentMap::readFork(BlockIo &io, const ForkData &fork,
+                                         std::uint64_t byteOffset, std::uint8_t *buf,
+                                         std::uint32_t len)
         {
             if (buf == nullptr)
             {
@@ -273,6 +310,10 @@ namespace fs
                 }
                 else
                 {
+                    // Not fsIoScratch(): this is B-tree node I/O (BTree.cpp's
+                    // readNodeInternal), which can run while a split has that
+                    // shared arena's first kMaxNodeSize bytes checked out as
+                    // g_splitSource. See FsCcmScratch.h.
                     std::array<std::uint8_t, kMaxAllocationBlockSize> scratch{};
                     const std::int32_t br = io.readBlock(abn, scratch.data(), blockSize);
                     if (br != kFsOk)
@@ -325,6 +366,8 @@ namespace fs
                 }
                 else
                 {
+                    // Not fsIoScratch(): see the identical note in readFork() above --
+                    // this is the B-tree node I/O write path.
                     std::array<std::uint8_t, kMaxAllocationBlockSize> scratch{};
                     const std::int32_t br = io.readBlock(abn, scratch.data(), blockSize);
                     if (br != kFsOk)
@@ -349,9 +392,10 @@ namespace fs
             return kFsOk;
         }
 
-        std::int32_t ExtentMap::readForkData(BlockIo &io, const ForkData &fork, std::uint32_t fileId,
-                                             std::uint8_t forkType, std::uint64_t byteOffset,
-                                             std::uint8_t *buf, std::uint32_t len)
+        std::int32_t ExtentMap::readForkData(BlockIo &io, const ForkData &fork,
+                                             std::uint32_t fileId, std::uint8_t forkType,
+                                             std::uint64_t byteOffset, std::uint8_t *buf,
+                                             std::uint32_t len)
         {
             if (buf == nullptr)
             {
@@ -372,8 +416,7 @@ namespace fs
                 const std::uint32_t chunk = std::min(blockSize - offsetInBlock, len - done);
 
                 std::uint32_t abn = 0;
-                const std::int32_t rc =
-                    resolveFork(fork, fileId, forkType, logicalBlock, abn);
+                const std::int32_t rc = resolveFork(fork, fileId, forkType, logicalBlock, abn);
                 if (rc != kFsOk)
                 {
                     return rc;
@@ -389,7 +432,7 @@ namespace fs
                 }
                 else
                 {
-                    std::array<std::uint8_t, kMaxAllocationBlockSize> scratch{};
+                    auto &scratch = fsIoScratch();
                     const std::int32_t br = io.readBlock(abn, scratch.data(), blockSize);
                     if (br != kFsOk)
                     {
@@ -425,8 +468,7 @@ namespace fs
                 const std::uint32_t chunk = std::min(blockSize - offsetInBlock, len - done);
 
                 std::uint32_t abn = 0;
-                const std::int32_t rc =
-                    resolveFork(fork, fileId, forkType, logicalBlock, abn);
+                const std::int32_t rc = resolveFork(fork, fileId, forkType, logicalBlock, abn);
                 if (rc != kFsOk)
                 {
                     return rc;
@@ -442,7 +484,7 @@ namespace fs
                 }
                 else
                 {
-                    std::array<std::uint8_t, kMaxAllocationBlockSize> scratch{};
+                    auto &scratch = fsIoScratch();
                     const std::int32_t br = io.readBlock(abn, scratch.data(), blockSize);
                     if (br != kFsOk)
                     {
@@ -590,8 +632,8 @@ namespace fs
                         encodeExtentKey(forkType, fileId, recStart, key.data(),
                                         static_cast<std::uint16_t>(key.size()));
                         const std::int32_t rr = m_overflowTree->replaceRecordData(
-                            key.data(), kExtentKeyMaxLength, rec.data(),
-                            kExtentOverflowRecordSize, extentKeyCompare, nullptr);
+                            key.data(), kExtentKeyMaxLength, rec.data(), kExtentOverflowRecordSize,
+                            extentKeyCompare, nullptr);
                         if (rr != kFsOk)
                         {
                             return rr;
@@ -639,11 +681,9 @@ namespace fs
             return appendOverflow(fork, fileId, forkType, startAbn, blockCount);
         }
 
-        std::int32_t ExtentMap::forEachOverflowExtent(std::uint32_t fileId, std::uint8_t forkType,
-                                                      bool (*visit)(std::uint32_t startAbn,
-                                                                    std::uint32_t blockCount,
-                                                                    void *ctx),
-                                                      void *ctx)
+        std::int32_t ExtentMap::forEachOverflowExtent(
+            std::uint32_t fileId, std::uint8_t forkType,
+            bool (*visit)(std::uint32_t startAbn, std::uint32_t blockCount, void *ctx), void *ctx)
         {
             if (m_overflowTree == nullptr || visit == nullptr)
             {
@@ -815,7 +855,7 @@ namespace fs
                 std::array<std::uint8_t, kExtentKeyMaxLength> delKey{};
                 std::memcpy(delKey.data(), rk, kExtentKeyMaxLength);
                 const std::int32_t rr = m_overflowTree->remove(delKey.data(), kExtentKeyMaxLength,
-                                                              extentKeyCompare, nullptr);
+                                                               extentKeyCompare, nullptr);
                 if (rr == kFsErrNotFound)
                 {
                     return kFsOk;
@@ -859,9 +899,9 @@ namespace fs
             }
             if (found)
             {
-                return m_overflowTree->replaceRecordData(key.data(), kExtentKeyMaxLength, rec.data(),
-                                                         kExtentOverflowRecordSize, extentKeyCompare,
-                                                         nullptr);
+                return m_overflowTree->replaceRecordData(key.data(), kExtentKeyMaxLength,
+                                                         rec.data(), kExtentOverflowRecordSize,
+                                                         extentKeyCompare, nullptr);
             }
             return m_overflowTree->insert(key.data(), kExtentKeyMaxLength, rec.data(),
                                           kExtentOverflowRecordSize, extentKeyCompare, nullptr);

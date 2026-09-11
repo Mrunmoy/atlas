@@ -368,13 +368,13 @@ namespace fs
             outLen = kPrivateDataNameLen;
         }
 
-        inline bool isHardLinkFile(const FinderInfo &userInfo)
+        [[nodiscard]] inline bool isHardLinkFile(const FinderInfo &userInfo)
         {
             return finderFileType(userInfo) == kHardLinkFileType &&
                    finderFileCreator(userInfo) == kHfsPlusCreator;
         }
 
-        inline bool isSymLinkMode(std::uint16_t fileMode)
+        [[nodiscard]] inline bool isSymLinkMode(std::uint16_t fileMode)
         {
             return (fileMode & kSIfmt) == kSIfLnk;
         }
@@ -402,7 +402,7 @@ namespace fs
         }
 
         // Decode 512-byte volume header image into host VolumeHeader.
-        inline bool decodeVolumeHeader(const std::uint8_t *raw, VolumeHeader &vh)
+        [[nodiscard]] inline bool decodeVolumeHeader(const std::uint8_t *raw, VolumeHeader &vh)
         {
             vh.signature = loadBe16(raw + 0);
             vh.version = loadBe16(raw + 2);
@@ -437,7 +437,12 @@ namespace fs
             readForkData(raw + 272, vh.catalogFile);
             readForkData(raw + 352, vh.attributesFile);
             readForkData(raw + 432, vh.startupFile);
-            return vh.blockSize >= 512 && (vh.blockSize & (vh.blockSize - 1)) == 0;
+            // P2-7: validate the full contract (power-of-two, >= 512, AND
+            // <= kMaxAllocationBlockSize) here in the single foundational
+            // decode routine, rather than relying on every caller to
+            // separately re-check the upper bound afterward.
+            return vh.blockSize >= 512 && vh.blockSize <= kMaxAllocationBlockSize &&
+                   (vh.blockSize & (vh.blockSize - 1)) == 0;
         }
 
         inline void encodeVolumeHeader(std::uint8_t *raw, const VolumeHeader &vh)

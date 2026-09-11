@@ -9,7 +9,9 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <vector>
@@ -96,6 +98,47 @@ namespace
             readRawVolumeHeader(vh);
             vh.startupFile = {};
             writeRawVolumeHeader(vh);
+        }
+
+        // Overwrites a catalog thread record's parentId in place, by scanning
+        // the raw on-disk leaf chain for the key (cnid, "") -- keyLen==6 (a
+        // bare 4-byte primary + 2-byte nameLen=0) uniquely identifies a
+        // thread record versus a real folder/file entry, which always has a
+        // non-empty name.
+        static void corruptThreadParent(std::uint32_t cnid, std::uint32_t newParent)
+        {
+            fs::hfsplus::VolumeHeader vh{};
+            readRawVolumeHeader(vh);
+            std::uint8_t *cat =
+                test::g_mockDisk.storage.data() +
+                static_cast<std::size_t>(vh.catalogFile.extents[0].startBlock) * vh.blockSize;
+            const std::uint16_t nodeSize = fs::hfsplus::loadBe16(cat + 14 + 18);
+            std::uint32_t node = fs::hfsplus::loadBe32(cat + 14 + 10);
+
+            while (node != 0)
+            {
+                std::uint8_t *n = cat + static_cast<std::size_t>(node) * nodeSize;
+                const std::uint16_t count = fs::hfsplus::loadBe16(n + 10);
+                for (std::uint16_t i = 0; i < count; ++i)
+                {
+                    const std::uint16_t off = fs::hfsplus::loadBe16(n + nodeSize - 2 * (i + 1));
+                    const std::uint16_t keyLen = fs::hfsplus::loadBe16(n + off);
+                    const std::uint32_t primary = fs::hfsplus::loadBe32(n + off + 2);
+                    if (primary == cnid && keyLen == 6)
+                    {
+                        std::uint16_t dataOff = static_cast<std::uint16_t>(off + 2 + keyLen);
+                        if ((dataOff & 1u) != 0)
+                        {
+                            ++dataOff;
+                        }
+                        // record: recordType(2) reserved(2) parentId(4) ...
+                        fs::hfsplus::storeBe32(n + dataOff + 4, newParent);
+                        return;
+                    }
+                }
+                node = fs::hfsplus::loadBe32(n + 0);
+            }
+            FAIL() << "thread record for cnid " << cnid << " not found";
         }
 
         fs::hfsplus::HfsPlusVolume m_vol;
@@ -553,8 +596,8 @@ TEST_F(HfsPlusVolumeTest, CrashBeforeCommitApplyLeavesCatalogHomeUnchanged)
                            fs::hfsplus::kAppleBlhdrSize);
     fs::hfsplus::storeBe32(jhdr + fs::hfsplus::kAppleJnlJhdrSizeOffset,
                            fs::hfsplus::kAppleJnlHdrSize);
-    const std::uint32_t ck = fs::hfsplus::Journal::appleChecksum(
-        jhdr, fs::hfsplus::kAppleJnlJhdrSizeOffset + 4);
+    const std::uint32_t ck =
+        fs::hfsplus::Journal::appleChecksum(jhdr, fs::hfsplus::kAppleJnlJhdrSizeOffset + 4);
     fs::hfsplus::storeBe32(jhdr + fs::hfsplus::kAppleJnlChecksumOffset, ck);
 
     ASSERT_EQ(m_vol.mount(), fs::kFsOk);
@@ -666,8 +709,7 @@ TEST_F(HfsPlusVolumeTest, RemoveOpenFileReturnsBusy)
 TEST_F(HfsPlusVolumeTest, RemoveFileWithResourceForkFreesAllBlocks)
 {
     formatAndMount();
-    const std::int32_t h =
-        m_vol.open("/with-rsrc.bin", fs::kFsCreate | fs::kFsWrite | fs::kFsRead);
+    const std::int32_t h = m_vol.open("/with-rsrc.bin", fs::kFsCreate | fs::kFsWrite | fs::kFsRead);
     ASSERT_GE(h, 0);
     std::array<std::uint8_t, 64> payload{};
     payload.fill(0x42);
@@ -855,8 +897,7 @@ TEST_F(HfsPlusVolumeTest, CreateStampsMacUnicodeTextEncoding)
 
     ASSERT_EQ(m_vol.catalog().lookup(folder.folderId, "a.txt", lr), fs::kFsOk);
     fs::hfsplus::CatalogFileRecord file{};
-    ASSERT_EQ(fs::hfsplus::Catalog::decodeFileRecord(lr.recordBuf, lr.recordLen, file),
-              fs::kFsOk);
+    ASSERT_EQ(fs::hfsplus::Catalog::decodeFileRecord(lr.recordBuf, lr.recordLen, file), fs::kFsOk);
     EXPECT_EQ(file.textEncoding, fs::hfsplus::kTextEncodingMacUnicode);
 }
 
@@ -985,8 +1026,7 @@ TEST_F(HfsPlusVolumeTest, ResourceForkWriteSurvivesRemount)
 {
     formatAndMount();
 
-    const std::int32_t dataH =
-        m_vol.open("/forks.bin", fs::kFsCreate | fs::kFsWrite | fs::kFsRead);
+    const std::int32_t dataH = m_vol.open("/forks.bin", fs::kFsCreate | fs::kFsWrite | fs::kFsRead);
     ASSERT_GE(dataH, 0);
     const char dataPayload[] = "DATA";
     ASSERT_EQ(m_vol.write(dataH, reinterpret_cast<const std::uint8_t *>(dataPayload), 4), 4);
@@ -1228,14 +1268,33 @@ TEST_F(HfsPlusVolumeTest, CheckDetectsFileCountMismatch)
     EXPECT_GT(errors, 0u);
 }
 
+TEST_F(HfsPlusVolumeTest, CheckBoundsWalkForCorruptedExtentBlockCount)
+{
+    formatAndMount();
+    ASSERT_EQ(m_vol.mkdir("/d"), fs::kFsOk);
+
+    // A corrupted/crafted extent blockCount is an untrusted on-disk field
+    // (up to 4 billion); check() must not spend anywhere near that many
+    // AllocationBitmap::isUsed() iterations walking a single extent.
+    m_vol.volumeHeader().catalogFile.extents[0].blockCount = 0xFFFFFFFFu;
+
+    std::uint32_t errors = 0;
+    const auto start = std::chrono::steady_clock::now();
+    EXPECT_EQ(m_vol.check(errors), fs::kFsErrCorrupt);
+    const auto elapsed = std::chrono::steady_clock::now() - start;
+
+    EXPECT_GT(errors, 0u);
+    EXPECT_LT(elapsed, std::chrono::seconds(2))
+        << "check() should bound its walk to the volume's own total block count";
+}
+
 TEST_F(HfsPlusVolumeTest, CheckDetectsCorruptVolumeHeaderSignature)
 {
     formatAndMount();
 
     // Corrupt only the alternate header after mount has finished writing.
-    const std::uint64_t volBytes =
-        static_cast<std::uint64_t>(m_vol.volumeHeader().totalBlocks) *
-        m_vol.volumeHeader().blockSize;
+    const std::uint64_t volBytes = static_cast<std::uint64_t>(m_vol.volumeHeader().totalBlocks) *
+                                   m_vol.volumeHeader().blockSize;
     const std::uint64_t altOff = volBytes - fs::hfsplus::kAlternateVolumeHeaderOffset;
     test::g_mockDisk.storage[static_cast<std::size_t>(altOff)] = 0x00;
     test::g_mockDisk.storage[static_cast<std::size_t>(altOff) + 1] = 0x00;
@@ -1255,8 +1314,7 @@ TEST_F(HfsPlusVolumeTest, MountUnwrapsHfsWrapper)
     const std::uint64_t embedOff = static_cast<std::uint64_t>(kEmbedStartAbn) * kWrapperAlBlkSiz;
     auto &storage = test::g_mockDisk.storage;
     storage.insert(storage.begin(), static_cast<std::size_t>(embedOff), 0);
-    test::g_mockDisk.sectorCount =
-        static_cast<std::uint32_t>(storage.size() / fs::kSectorSize);
+    test::g_mockDisk.sectorCount = static_cast<std::uint32_t>(storage.size() / fs::kSectorSize);
 
     // Classic HFS MDB at byte 1024 with embedded HFS+ descriptor.
     std::uint8_t *mdb = storage.data() + fs::hfsplus::kVolumeHeaderOffset;
@@ -1281,8 +1339,7 @@ TEST_F(HfsPlusVolumeTest, FormatCreatesHotFilesBtree)
     EXPECT_GT(st.size, 0u);
 
     // HotFilesInfo lives in the B-tree header user-data record.
-    const std::int32_t h =
-        m_vol.open("/.hotfiles.btree", fs::kFsRead);
+    const std::int32_t h = m_vol.open("/.hotfiles.btree", fs::kFsRead);
     ASSERT_GE(h, 0);
     std::array<std::uint8_t, 512> hdr{};
     ASSERT_EQ(m_vol.read(h, hdr.data(), static_cast<std::uint32_t>(hdr.size())),
@@ -1300,8 +1357,7 @@ TEST_F(HfsPlusVolumeTest, ReadRecordsHotFileThread)
     ASSERT_EQ(m_vol.format(), fs::kFsOk);
     ASSERT_EQ(m_vol.mount(), fs::kFsOk);
     const char msg[] = "hot";
-    const std::int32_t w =
-        m_vol.open("/hot.txt", fs::kFsCreate | fs::kFsWrite | fs::kFsRead);
+    const std::int32_t w = m_vol.open("/hot.txt", fs::kFsCreate | fs::kFsWrite | fs::kFsRead);
     ASSERT_GE(w, 0);
     ASSERT_EQ(m_vol.write(w, reinterpret_cast<const std::uint8_t *>(msg),
                           static_cast<std::uint32_t>(sizeof(msg) - 1)),
@@ -1341,11 +1397,9 @@ TEST_F(HfsPlusVolumeTest, ReadRecordsHotFileThread)
     ASSERT_EQ(m_vol.close(r), fs::kFsOk);
 
     fs::hfsplus::CatalogLookupResult lr{};
-    ASSERT_EQ(m_vol.catalog().lookup(fs::hfsplus::kCnRootFolder, ".hotfiles.btree", lr),
-              fs::kFsOk);
+    ASSERT_EQ(m_vol.catalog().lookup(fs::hfsplus::kCnRootFolder, ".hotfiles.btree", lr), fs::kFsOk);
     fs::hfsplus::CatalogFileRecord hotFr{};
-    ASSERT_EQ(fs::hfsplus::Catalog::decodeFileRecord(lr.recordBuf, lr.recordLen, hotFr),
-              fs::kFsOk);
+    ASSERT_EQ(fs::hfsplus::Catalog::decodeFileRecord(lr.recordBuf, lr.recordLen, hotFr), fs::kFsOk);
 
     std::array<std::uint8_t, fs::hfsplus::kCatalogNodeSize> node{};
     fs::hfsplus::BTree hotTree{};
@@ -1370,8 +1424,7 @@ TEST_F(HfsPlusVolumeTest, ReadBumpsHotFileTemperature)
 {
     ASSERT_EQ(m_vol.format(), fs::kFsOk);
     ASSERT_EQ(m_vol.mount(), fs::kFsOk);
-    const std::int32_t w =
-        m_vol.open("/bump.txt", fs::kFsCreate | fs::kFsWrite | fs::kFsRead);
+    const std::int32_t w = m_vol.open("/bump.txt", fs::kFsCreate | fs::kFsWrite | fs::kFsRead);
     ASSERT_GE(w, 0);
     ASSERT_EQ(m_vol.write(w, reinterpret_cast<const std::uint8_t *>("ab"), 2), 2);
     ASSERT_EQ(m_vol.close(w), fs::kFsOk);
@@ -1382,7 +1435,8 @@ TEST_F(HfsPlusVolumeTest, ReadBumpsHotFileTemperature)
     ASSERT_EQ(fs::hfsplus::Catalog::decodeFileRecord(fileLr.recordBuf, fileLr.recordLen, fileFr),
               fs::kFsOk);
 
-    auto readOnce = [&]() {
+    auto readOnce = [&]()
+    {
         const std::int32_t h = m_vol.open("/bump.txt", fs::kFsRead);
         ASSERT_GE(h, 0);
         char b[4]{};
@@ -1393,11 +1447,9 @@ TEST_F(HfsPlusVolumeTest, ReadBumpsHotFileTemperature)
     readOnce();
 
     fs::hfsplus::CatalogLookupResult lr{};
-    ASSERT_EQ(m_vol.catalog().lookup(fs::hfsplus::kCnRootFolder, ".hotfiles.btree", lr),
-              fs::kFsOk);
+    ASSERT_EQ(m_vol.catalog().lookup(fs::hfsplus::kCnRootFolder, ".hotfiles.btree", lr), fs::kFsOk);
     fs::hfsplus::CatalogFileRecord hotFr{};
-    ASSERT_EQ(fs::hfsplus::Catalog::decodeFileRecord(lr.recordBuf, lr.recordLen, hotFr),
-              fs::kFsOk);
+    ASSERT_EQ(fs::hfsplus::Catalog::decodeFileRecord(lr.recordBuf, lr.recordLen, hotFr), fs::kFsOk);
     std::array<std::uint8_t, fs::hfsplus::kCatalogNodeSize> node{};
     fs::hfsplus::BTree hotTree{};
     hotTree.bind(&m_vol.blockIo(), &hotFr.dataFork, node.data());
@@ -1429,3 +1481,355 @@ TEST_F(HfsPlusVolumeTest, FormatWrappedMountsViaMdb)
     ASSERT_EQ(m_vol.mkdir("/wrapped"), fs::kFsOk);
 }
 
+TEST_F(HfsPlusVolumeTest, RenameCycleCheckBoundedByFolderCountNotCatalogIdHighWaterMark)
+{
+    formatAndMount();
+    ASSERT_EQ(m_vol.mkdir("/a"), fs::kFsOk);
+    ASSERT_EQ(m_vol.mkdir("/b"), fs::kFsOk);
+    ASSERT_EQ(m_vol.mkdir("/c"), fs::kFsOk);
+
+    fs::hfsplus::CatalogLookupResult bLr{};
+    fs::hfsplus::CatalogLookupResult cLr{};
+    ASSERT_EQ(m_vol.catalog().lookup(fs::hfsplus::kCnRootFolder, "b", bLr), fs::kFsOk);
+    ASSERT_EQ(m_vol.catalog().lookup(fs::hfsplus::kCnRootFolder, "c", cLr), fs::kFsOk);
+
+    // A corrupted thread-parent chain that cycles between b and c only --
+    // deliberately excluding both the root and the folder actually being
+    // moved (a), so the walk can never terminate by reaching either of
+    // those and must instead run to the loop's own bound.
+    corruptThreadParent(bLr.cnid, cLr.cnid);
+    corruptThreadParent(cLr.cnid, bLr.cnid);
+
+    // Simulate a long-lived, heavily soak-tested volume: nextCatalogId is
+    // huge (it only ever grows) while the real folder count stays tiny.
+    // Pre-fix, the cycle-check loop bound tracked nextCatalogId directly, so
+    // this alone would make a single corrupted-cycle rename spin through
+    // millions of blocking catalog lookups.
+    m_vol.volumeHeader().nextCatalogId = 10000000u;
+
+    const auto start = std::chrono::steady_clock::now();
+    const std::int32_t rn = m_vol.rename("/a", "/c/moved-a");
+    const auto elapsed = std::chrono::steady_clock::now() - start;
+
+    EXPECT_EQ(rn, fs::kFsErrCorrupt)
+        << "an unresolvable ancestor chain (never reaching root or the moving "
+           "folder) must report corruption once the bound is exhausted";
+    EXPECT_LT(elapsed, std::chrono::seconds(2))
+        << "cycle check should bound its walk to the volume's own folder count";
+}
+
+TEST_F(HfsPlusVolumeTest, WriteFailsCleanlyOnDiskFullAndVolumeStaysConsistent)
+{
+    // Finding #23 test-gap: drive a real formatted volume to genuine
+    // exhaustion via write() and confirm the failure is clean (no partial/
+    // corrupt growth, no crash) and the volume is still fully usable and
+    // consistent afterward -- including a *second* operation (mkdir) that
+    // must also see the same disk-full condition rather than corrupting
+    // something while trying to claim space that isn't there.
+    formatAndMount();
+
+    std::uint32_t freeBefore = 0;
+    ASSERT_EQ(m_vol.freeSpace(freeBefore), fs::kFsOk);
+    ASSERT_GT(freeBefore, 0u);
+
+    const std::int32_t h = m_vol.open("/hog.bin", fs::kFsCreate | fs::kFsWrite | fs::kFsRead);
+    ASSERT_GE(h, 0);
+
+    std::array<std::uint8_t, 64 * 1024> chunk{};
+    chunk.fill(0x7E);
+
+    std::uint64_t written = 0;
+    std::int32_t lastRc = fs::kFsOk;
+    // Generous cap: even at the smallest allocation block size this test's
+    // volume cannot possibly need anywhere near this many 64 KiB writes to
+    // fill up -- a real bug (e.g. an infinite retry) must not hang the suite.
+    for (std::uint32_t i = 0; i < 4096; ++i)
+    {
+        lastRc = m_vol.write(h, chunk.data(), static_cast<std::uint32_t>(chunk.size()));
+        if (lastRc < 0)
+        {
+            break;
+        }
+        written += static_cast<std::uint64_t>(lastRc);
+    }
+
+    ASSERT_LT(lastRc, 0) << "test volume did not actually fill up -- widen the loop or shrink "
+                            "the volume";
+    EXPECT_TRUE(lastRc == fs::kFsErrNoSpace || lastRc == fs::kFsErrDiskFull)
+        << "unexpected error code on disk-full: " << lastRc;
+
+    // The failed write must not have grown the file at all (all-or-nothing).
+    ASSERT_EQ(m_vol.close(h), fs::kFsOk);
+    fs::FileStat st{};
+    ASSERT_EQ(m_vol.stat("/hog.bin", st), fs::kFsOk);
+    EXPECT_EQ(st.size, written);
+
+    // A second, unrelated catalog operation must behave sanely once user
+    // data blocks are exhausted: mkdir needs no fork data blocks (just a
+    // catalog record pair), so it may legitimately still succeed off the
+    // catalog tree's own pre-reserved node capacity -- but it must not
+    // silently corrupt anything while doing so, and a subsequent stat must
+    // agree with whatever mkdir actually reported.
+    const std::int32_t mkrc = m_vol.mkdir("/one-more-dir");
+    fs::FileStat dirSt{};
+    if (mkrc == fs::kFsOk)
+    {
+        EXPECT_EQ(m_vol.stat("/one-more-dir", dirSt), fs::kFsOk);
+    }
+    else
+    {
+        EXPECT_LT(mkrc, 0);
+        EXPECT_EQ(m_vol.stat("/one-more-dir", dirSt), fs::kFsErrNotFound);
+    }
+
+    std::uint32_t freeAfter = 0;
+    ASSERT_EQ(m_vol.freeSpace(freeAfter), fs::kFsOk);
+    EXPECT_LT(freeAfter, freeBefore);
+
+    std::uint32_t errors = 99;
+    ASSERT_EQ(m_vol.check(errors), fs::kFsOk);
+    EXPECT_EQ(errors, 0u);
+
+    // Remount and confirm the fully-written prefix reads back intact.
+    ASSERT_EQ(m_vol.unmount(), fs::kFsOk);
+    ASSERT_EQ(m_vol.mount(), fs::kFsOk);
+
+    ASSERT_EQ(m_vol.stat("/hog.bin", st), fs::kFsOk);
+    EXPECT_EQ(st.size, written);
+
+    const std::int32_t rh = m_vol.open("/hog.bin", fs::kFsRead);
+    ASSERT_GE(rh, 0);
+    std::array<std::uint8_t, 64 * 1024> readBack{};
+    std::uint64_t verified = 0;
+    while (verified < written)
+    {
+        const std::uint32_t want = static_cast<std::uint32_t>(
+            std::min<std::uint64_t>(readBack.size(), written - verified));
+        const std::int32_t rr = m_vol.read(rh, readBack.data(), want);
+        ASSERT_EQ(rr, static_cast<std::int32_t>(want));
+        for (std::uint32_t i = 0; i < want; ++i)
+        {
+            ASSERT_EQ(readBack[i], 0x7E) << "mismatch at byte " << (verified + i);
+        }
+        verified += want;
+    }
+    ASSERT_EQ(m_vol.close(rh), fs::kFsOk);
+
+    errors = 99;
+    ASSERT_EQ(m_vol.check(errors), fs::kFsOk);
+    EXPECT_EQ(errors, 0u);
+}
+
+TEST_F(HfsPlusVolumeTest, BindJournalRejectsOverflowingStartupForkWithoutCrashing)
+{
+    // P2-15: bindJournal()'s legacy JNL2 bounds check used to be
+    // `infoAbn + blocks > m_vh.totalBlocks`, which underflows/wraps in
+    // uint32_t arithmetic for a corrupted startBlock near UINT32_MAX,
+    // letting the journal bind to a wildly out-of-range block. A corrupted
+    // volume with this shape must mount with the journal safely disabled
+    // (matching the existing "unrecognized startup fork" fallback) rather
+    // than crash or attempt I/O at the wrapped-around address.
+    formatAndMount();
+    ASSERT_EQ(m_vol.unmount(), fs::kFsOk);
+
+    fs::hfsplus::VolumeHeader vh{};
+    readRawVolumeHeader(vh);
+    vh.attributes &= ~fs::hfsplus::kAttrJournaled;
+    vh.journalInfoBlock = 0;
+    vh.startupFile = {};
+    vh.startupFile.extents[0].startBlock = 0xFFFFFFF0u;
+    vh.startupFile.extents[0].blockCount = 32u;
+    writeRawVolumeHeader(vh);
+
+    ASSERT_EQ(m_vol.mount(), fs::kFsOk);
+    EXPECT_EQ(m_vol.journal().mode(), fs::hfsplus::JournalMode::Disabled);
+
+    // The volume must still be fully usable with the journal disabled.
+    EXPECT_EQ(m_vol.mkdir("/after-corrupt-startup"), fs::kFsOk);
+}
+
+TEST_F(HfsPlusVolumeTest, MountRejectsCoreForkExtentBeyondTotalBlocks)
+{
+    // P2-16: initModules() bound the journalInfoBlock against totalBlocks but
+    // never validated catalogFile/extentsFile/attributesFile/allocationFile's
+    // own on-disk extents before reading through them. A crafted/corrupted
+    // volume header with e.g. catalogFile pointed far past the volume must be
+    // rejected at mount() rather than reaching the block-device layer with a
+    // plausible-looking but out-of-range sector index.
+    formatAndMount();
+    ASSERT_EQ(m_vol.unmount(), fs::kFsOk);
+
+    fs::hfsplus::VolumeHeader vh{};
+    readRawVolumeHeader(vh);
+    vh.catalogFile.extents[0].startBlock = vh.totalBlocks + 1000u;
+    writeRawVolumeHeader(vh);
+
+    EXPECT_EQ(m_vol.mount(), fs::kFsErrCorrupt);
+}
+
+TEST_F(HfsPlusVolumeTest, MountRejectsCoreForkExtentThatOverflows)
+{
+    // Same as above, but the extent's startBlock+blockCount itself wraps
+    // past UINT32_MAX -- forkEndAbn() must treat that as maximally
+    // out-of-range rather than a small, in-range wrapped value.
+    formatAndMount();
+    ASSERT_EQ(m_vol.unmount(), fs::kFsOk);
+
+    fs::hfsplus::VolumeHeader vh{};
+    readRawVolumeHeader(vh);
+    vh.extentsFile.extents[0].startBlock = 0xFFFFFFF0u;
+    vh.extentsFile.extents[0].blockCount = 32u;
+    writeRawVolumeHeader(vh);
+
+    EXPECT_EQ(m_vol.mount(), fs::kFsErrCorrupt);
+}
+
+TEST_F(HfsPlusVolumeTest, RenameToIdenticalPathIsANoOp)
+{
+    // P3-15: POSIX rename() treats renaming a path to itself as a harmless
+    // no-op, not a collision with itself.
+    formatAndMount();
+    std::int32_t h = m_vol.open("/a.txt", fs::kFsCreate | fs::kFsWrite);
+    ASSERT_GE(h, 0);
+    ASSERT_EQ(m_vol.write(h, reinterpret_cast<const std::uint8_t *>("hello"), 5), 5);
+    ASSERT_EQ(m_vol.close(h), fs::kFsOk);
+
+    EXPECT_EQ(m_vol.rename("/a.txt", "/a.txt"), fs::kFsOk);
+
+    fs::FileStat st{};
+    ASSERT_EQ(m_vol.stat("/a.txt", st), fs::kFsOk);
+    EXPECT_EQ(st.size, 5u);
+
+    const std::int32_t rh = m_vol.open("/a.txt", fs::kFsRead);
+    ASSERT_GE(rh, 0);
+    char data[8]{};
+    ASSERT_EQ(m_vol.read(rh, reinterpret_cast<std::uint8_t *>(data), sizeof(data)), 5);
+    EXPECT_STREQ(data, "hello");
+    ASSERT_EQ(m_vol.close(rh), fs::kFsOk);
+}
+
+TEST_F(HfsPlusVolumeTest, RenameToDifferentCaseOfSamePathStillRenames)
+{
+    // The identical-path short-circuit compares raw byte strings, not
+    // case-folded names, so it must not swallow a legitimate same-parent
+    // rename that only changes stored case on a (default) case-insensitive,
+    // case-preserving volume.
+    formatAndMount();
+    std::int32_t h = m_vol.open("/a.txt", fs::kFsCreate | fs::kFsWrite);
+    ASSERT_GE(h, 0);
+    ASSERT_EQ(m_vol.write(h, reinterpret_cast<const std::uint8_t *>("hi"), 2), 2);
+    ASSERT_EQ(m_vol.close(h), fs::kFsOk);
+
+    EXPECT_EQ(m_vol.rename("/a.txt", "/A.txt"), fs::kFsOk);
+
+    fs::FileStat st{};
+    ASSERT_EQ(m_vol.stat("/A.txt", st), fs::kFsOk);
+    EXPECT_EQ(st.size, 2u);
+
+    fs::hfsplus::CatalogLookupResult lr{};
+    ASSERT_EQ(m_vol.catalog().lookup(fs::hfsplus::kCnRootFolder, "A.txt", lr), fs::kFsOk);
+}
+
+TEST_F(HfsPlusVolumeTest, CheckReportsIncompleteWhenCatalogWalkIsCapped)
+{
+    // P2-5: Fsck's catalog leaf walk caps at kMaxWalk (4096) records. Below
+    // that cap, the fix is a no-op (still compares files/folders against the
+    // volume header). Past it, a genuine fileCount/folderCount mismatch was
+    // previously silently skipped and check() could return kFsOk on a
+    // catalog whose header disagreed with reality -- it must now report the
+    // check as incomplete (kFsErrCorrupt) instead of false confidence.
+    test::initMockDisk(262144);  // 128 MiB: room for 4096+ catalog entries.
+    ASSERT_EQ(m_vol.format(), fs::kFsOk);
+    ASSERT_EQ(m_vol.mount(), fs::kFsOk);
+
+    constexpr std::uint32_t kFileCount = 4200;  // > Fsck's kMaxWalk
+    for (std::uint32_t i = 0; i < kFileCount; ++i)
+    {
+        char path[32];
+        std::snprintf(path, sizeof(path), "/f%05u", i);
+        ASSERT_EQ(m_vol.mkdir(path), fs::kFsOk) << "i=" << i;
+    }
+
+    std::uint32_t errors = 0;
+    EXPECT_EQ(m_vol.check(errors), fs::kFsErrCorrupt);
+    EXPECT_GT(errors, 0u);
+}
+
+TEST_F(HfsPlusVolumeTest, CheckDetectsCorruptHotFilesHeader)
+{
+    // P3-7: the Hot Files B-tree header check only verified readHeader()'s
+    // own success and nodeSize != 0 -- no cross-check of the header's
+    // internal consistency. Corrupt freeNodes to exceed totalNodes (an
+    // invariant BTree::allocateNode itself relies on elsewhere) via the
+    // normal file API against the real ".hotfiles.btree" pass-through file.
+    ASSERT_EQ(m_vol.format(), fs::kFsOk);
+    ASSERT_EQ(m_vol.mount(), fs::kFsOk);
+
+    const std::int32_t h = m_vol.open("/.hotfiles.btree", fs::kFsRead | fs::kFsWrite);
+    ASSERT_GE(h, 0);
+    constexpr std::int32_t kFreeNodesOffset =
+        static_cast<std::int32_t>(fs::hfsplus::kBtNodeDescSize) + 26;
+    ASSERT_EQ(m_vol.seek(h, kFreeNodesOffset, fs::kSeekSet), kFreeNodesOffset);
+    const std::uint8_t bogusFreeNodes[4] = {0xFF, 0xFF, 0xFF, 0xFF};
+    ASSERT_EQ(m_vol.write(h, bogusFreeNodes, 4), 4);
+    ASSERT_EQ(m_vol.close(h), fs::kFsOk);
+
+    std::uint32_t errors = 0;
+    EXPECT_EQ(m_vol.check(errors), fs::kFsErrCorrupt);
+    EXPECT_GT(errors, 0u);
+}
+
+TEST_F(HfsPlusVolumeTest, OpenTruncPersistsFreedBlocksInVolumeHeader)
+{
+    // open(O_TRUNC) must flush the allocation bitmap and volume header inside
+    // the same journal transaction as freeForkExtents(), so freed ABNs are
+    // durable before close() updates the catalog fork record.
+    formatAndMount();
+
+    constexpr std::uint32_t kBytes = fs::hfsplus::kDefaultBlockSize * 8;
+    std::vector<std::uint8_t> payload(kBytes, 0xAB);
+    std::int32_t h = m_vol.open("/trunc-me.bin", fs::kFsCreate | fs::kFsWrite);
+    ASSERT_GE(h, 0);
+    ASSERT_EQ(m_vol.write(h, payload.data(), kBytes), static_cast<std::int32_t>(kBytes));
+    ASSERT_EQ(m_vol.close(h), fs::kFsOk);
+
+    fs::hfsplus::VolumeHeader before{};
+    readRawVolumeHeader(before);
+
+    h = m_vol.open("/trunc-me.bin", fs::kFsWrite | fs::kFsTrunc);
+    ASSERT_GE(h, 0);
+
+    fs::hfsplus::VolumeHeader after{};
+    readRawVolumeHeader(after);
+    EXPECT_GT(after.freeBlocks, before.freeBlocks);
+
+    ASSERT_EQ(m_vol.close(h), fs::kFsOk);
+    ASSERT_EQ(m_vol.unmount(), fs::kFsOk);
+    ASSERT_EQ(m_vol.mount(), fs::kFsOk);
+
+    // Freed space must still be usable after remount.
+    h = m_vol.open("/reuse.bin", fs::kFsCreate | fs::kFsWrite);
+    ASSERT_GE(h, 0);
+    ASSERT_EQ(m_vol.write(h, payload.data(), kBytes), static_cast<std::int32_t>(kBytes));
+    ASSERT_EQ(m_vol.close(h), fs::kFsOk);
+}
+
+TEST_F(HfsPlusVolumeTest, MountRejectsHostileAppleJournalInfoBlockGeometry)
+{
+    formatAndMount();
+    ASSERT_EQ(m_vol.unmount(), fs::kFsOk);
+
+    fs::hfsplus::VolumeHeader vh{};
+    readRawVolumeHeader(vh);
+    ASSERT_NE(vh.journalInfoBlock, 0u);
+    ASSERT_NE((vh.attributes & fs::hfsplus::kAttrJournaled), 0u);
+
+    const std::uint32_t bs = vh.blockSize;
+    std::uint8_t *jib =
+        test::g_mockDisk.storage.data() + static_cast<std::size_t>(vh.journalInfoBlock) * bs;
+    fs::hfsplus::storeBe32(jib + fs::hfsplus::kJibFlagsOffset, fs::hfsplus::kJiJournalInFsMask);
+    fs::hfsplus::storeBe64(jib + fs::hfsplus::kJibOffsetOffset, UINT64_MAX - 1024u);
+    fs::hfsplus::storeBe64(jib + fs::hfsplus::kJibSizeOffset, 4096u);
+
+    EXPECT_EQ(m_vol.mount(), fs::kFsErrCorrupt);
+}

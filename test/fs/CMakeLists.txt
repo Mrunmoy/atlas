@@ -112,10 +112,15 @@ add_executable(fs_gpt_tests
     GptTest.cpp
     MockBlockDevice.cpp
     ${CMAKE_SOURCE_DIR}/fs/src/Gpt.cpp
+    ${CMAKE_SOURCE_DIR}/fs/src/hfsplus/MacTime.cpp
+    ${CMAKE_SOURCE_DIR}/test/hal/MockRtc.cpp
 )
 
 target_include_directories(fs_gpt_tests PRIVATE
     ${CMAKE_SOURCE_DIR}/fs/inc
+    ${CMAKE_SOURCE_DIR}/hal/inc
+    ${CMAKE_SOURCE_DIR}/common/inc
+    ${CMAKE_SOURCE_DIR}/test/hal
     ${CMAKE_CURRENT_SOURCE_DIR}
 )
 
@@ -209,6 +214,50 @@ target_link_options(fs_hfsplus_tests PRIVATE
 )
 
 gtest_discover_tests(fs_hfsplus_tests)
+
+# fs-cli suite logic (runSmoke/runHyperIo/runSoak/etc) against a real
+# HfsPlusVolume-backed VolumeOps -- previously (P3-5) had zero host coverage,
+# reachable only on physical target hardware.
+add_executable(fs_cli_suites_tests
+    FsCliSuitesTest.cpp
+    MockBlockDevice.cpp
+    ${CMAKE_SOURCE_DIR}/test/hal/MockClockUs.cpp
+    ${CMAKE_SOURCE_DIR}/test/hal/MockRtc.cpp
+    ${CMAKE_SOURCE_DIR}/app/fs-cli/FsCliSuites.cpp
+    ${CMAKE_SOURCE_DIR}/fs/src/FileSystem.cpp
+    ${CMAKE_SOURCE_DIR}/vendor/miniz/MsosZlibInflate.c
+    ${LZFSE_DECODE_SOURCES}
+    ${HFSPLUS_SOURCES}
+)
+
+target_include_directories(fs_cli_suites_tests PRIVATE
+    ${CMAKE_SOURCE_DIR}/fs/inc
+    ${CMAKE_SOURCE_DIR}/hal/inc
+    ${CMAKE_SOURCE_DIR}/common/inc
+    ${CMAKE_SOURCE_DIR}/test/hal
+    ${CMAKE_SOURCE_DIR}/app/fs-cli
+    ${CMAKE_SOURCE_DIR}/vendor/miniz
+    ${CMAKE_SOURCE_DIR}/vendor/lzfse
+    ${CMAKE_CURRENT_SOURCE_DIR}
+)
+
+set_source_files_properties(
+    ${CMAKE_SOURCE_DIR}/vendor/miniz/MsosZlibInflate.c
+    ${LZFSE_DECODE_SOURCES}
+    PROPERTIES
+        LANGUAGE C
+        COMPILE_FLAGS "-w -DNDEBUG"
+)
+
+target_link_libraries(fs_cli_suites_tests PRIVATE
+    GTest::gtest_main
+)
+
+target_link_options(fs_cli_suites_tests PRIVATE
+    "LINKER:--undefined=msos_fs_register_hfsplus"
+)
+
+gtest_discover_tests(fs_cli_suites_tests)
 
 # FS CLI argv tokenizer (no HAL) — shared with app/fs-cli
 add_executable(fs_cli_tests

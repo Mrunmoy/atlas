@@ -49,35 +49,36 @@ namespace fs
             std::uint64_t uncompressedSize = 0;
         };
 
-        std::int32_t parseDecmpfsHeader(const std::uint8_t *attr, std::uint32_t attrLen,
-                                        DecmpfsHeader &out);
+        [[nodiscard]] std::int32_t parseDecmpfsHeader(const std::uint8_t *attr,
+                                                      std::uint32_t attrLen, DecmpfsHeader &out);
 
-        bool decmpfsTypeIsResource(std::uint32_t compressionType);
-        bool decmpfsTypeIsInline(std::uint32_t compressionType);
+        [[nodiscard]] bool decmpfsTypeIsResource(std::uint32_t compressionType);
+        [[nodiscard]] bool decmpfsTypeIsInline(std::uint32_t compressionType);
 
         // Decompress inline payload (types 1/3/7/11) into `out`.
-        std::int32_t decompressDecmpfsInline(const std::uint8_t *attr, std::uint32_t attrLen,
-                                             std::uint8_t *out, std::uint32_t outMax);
+        [[nodiscard]] std::int32_t decompressDecmpfsInline(const std::uint8_t *attr,
+                                                           std::uint32_t attrLen, std::uint8_t *out,
+                                                           std::uint32_t outMax);
 
         // Decompress resource-fork payload (types 4/8/12) into `out`.
-        std::int32_t decompressDecmpfsResource(std::uint32_t compressionType,
-                                               std::uint64_t uncompressedSize,
-                                               const std::uint8_t *rsrc, std::uint32_t rsrcLen,
-                                               std::uint8_t *out, std::uint32_t outMax);
+        [[nodiscard]] std::int32_t
+        decompressDecmpfsResource(std::uint32_t compressionType, std::uint64_t uncompressedSize,
+                                  const std::uint8_t *rsrc, std::uint32_t rsrcLen,
+                                  std::uint8_t *out, std::uint32_t outMax);
 
-        std::int32_t encodeDecmpfsType1(const std::uint8_t *payload, std::uint32_t payloadLen,
-                                        std::uint8_t *out, std::uint32_t outMax,
-                                        std::uint32_t &outLen);
+        [[nodiscard]] std::int32_t encodeDecmpfsType1(const std::uint8_t *payload,
+                                                      std::uint32_t payloadLen, std::uint8_t *out,
+                                                      std::uint32_t outMax, std::uint32_t &outLen);
 
-        std::int32_t encodeDecmpfsType3Stored(const std::uint8_t *payload, std::uint32_t payloadLen,
-                                              std::uint8_t *out, std::uint32_t outMax,
-                                              std::uint32_t &outLen);
+        [[nodiscard]] std::int32_t encodeDecmpfsType3Stored(const std::uint8_t *payload,
+                                                            std::uint32_t payloadLen,
+                                                            std::uint8_t *out, std::uint32_t outMax,
+                                                            std::uint32_t &outLen);
 
         // Header-only attribute for resource-fork compression types.
-        std::int32_t encodeDecmpfsResourceHeader(std::uint32_t compressionType,
-                                                 std::uint64_t uncompressedSize,
-                                                 std::uint8_t *out, std::uint32_t outMax,
-                                                 std::uint32_t &outLen);
+        [[nodiscard]] std::int32_t
+        encodeDecmpfsResourceHeader(std::uint32_t compressionType, std::uint64_t uncompressedSize,
+                                    std::uint8_t *out, std::uint32_t outMax, std::uint32_t &outLen);
 
     }  // namespace hfsplus
 }  // namespace fs

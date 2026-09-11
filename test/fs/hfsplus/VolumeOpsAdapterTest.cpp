@@ -3,6 +3,7 @@
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <cstring>
 
 namespace
@@ -115,4 +116,103 @@ TEST_F(VolumeOpsAdapterTest, DataPersistsAcrossRemount)
     EXPECT_EQ(hfsOps()->read(h, out, sizeof(out)), 3);
     EXPECT_EQ(std::memcmp(out, bytes, sizeof(bytes)), 0);
     EXPECT_EQ(hfsOps()->close(h), fs::kFsOk);
+}
+
+TEST_F(VolumeOpsAdapterTest, OpendirReaddirClosedirListsEntries)
+{
+    // P3-16: opendir/readdir/closedir were never exercised through the
+    // VolumeOps dispatch table -- kAll HFS+ test files construct their own
+    // standalone HfsPlusVolume and bypass this table entirely, so a
+    // positional wiring mistake in kHfsPlusOps (several adjacent fields
+    // share the same function-pointer signature) would go undetected.
+    formatAndMount();
+    ASSERT_EQ(hfsOps()->mkdir("/listme"), fs::kFsOk);
+    const std::int32_t h = hfsOps()->open("/listme/a.txt", fs::kFsCreate | fs::kFsWrite);
+    ASSERT_GE(h, 0);
+    ASSERT_EQ(hfsOps()->close(h), fs::kFsOk);
+
+    const std::int32_t dh = hfsOps()->opendir("/listme");
+    ASSERT_GE(dh, 0);
+
+    bool sawFile = false;
+    for (int i = 0; i < 10; ++i)
+    {
+        fs::DirEnt ent{};
+        const std::int32_t rr = hfsOps()->readdir(dh, &ent);
+        if (rr == fs::kFsErrNotFound)
+        {
+            break;
+        }
+        ASSERT_EQ(rr, fs::kFsOk);
+        if (std::strcmp(ent.name, "a.txt") == 0)
+        {
+            sawFile = true;
+        }
+    }
+    EXPECT_TRUE(sawFile);
+    EXPECT_EQ(hfsOps()->closedir(dh), fs::kFsOk);
+}
+
+TEST_F(VolumeOpsAdapterTest, XattrSetGetListRemoveRoundTrip)
+{
+    formatAndMount();
+    const std::int32_t h = hfsOps()->open("/xattr.txt", fs::kFsCreate | fs::kFsWrite);
+    ASSERT_GE(h, 0);
+    ASSERT_EQ(hfsOps()->close(h), fs::kFsOk);
+
+    const char *name = "user.comment";
+    const char payload[] = "via-volumeops";
+    ASSERT_EQ(hfsOps()->setxattr("/xattr.txt", name,
+                                 reinterpret_cast<const std::uint8_t *>(payload),
+                                 static_cast<std::uint32_t>(sizeof(payload) - 1)),
+              fs::kFsOk);
+
+    std::array<std::uint8_t, 32> buf{};
+    EXPECT_EQ(
+        hfsOps()->getxattr("/xattr.txt", name, buf.data(), static_cast<std::uint32_t>(buf.size())),
+        static_cast<std::int32_t>(sizeof(payload) - 1));
+
+    std::array<char, 64> listBuf{};
+    const std::int32_t listLen = hfsOps()->listxattr("/xattr.txt", listBuf.data(),
+                                                     static_cast<std::uint32_t>(listBuf.size()));
+    ASSERT_GT(listLen, 0);
+    EXPECT_STREQ(listBuf.data(), name);
+
+    EXPECT_EQ(hfsOps()->removexattr("/xattr.txt", name), fs::kFsOk);
+    EXPECT_EQ(hfsOps()->getxattr("/xattr.txt", name, nullptr, 0), fs::kFsErrNotFound);
+}
+
+TEST_F(VolumeOpsAdapterTest, SymlinkReadlinkAndLinkWorkThroughDispatchTable)
+{
+    formatAndMount();
+    const std::int32_t h = hfsOps()->open("/target.txt", fs::kFsCreate | fs::kFsWrite);
+    ASSERT_GE(h, 0);
+    ASSERT_EQ(hfsOps()->close(h), fs::kFsOk);
+
+    ASSERT_EQ(hfsOps()->symlink("target.txt", "/sym"), fs::kFsOk);
+    std::array<char, 32> linkBuf{};
+    EXPECT_GT(
+        hfsOps()->readlink("/sym", linkBuf.data(), static_cast<std::uint32_t>(linkBuf.size())), 0);
+    EXPECT_STREQ(linkBuf.data(), "target.txt");
+
+    ASSERT_EQ(hfsOps()->link("/target.txt", "/hardlink.txt"), fs::kFsOk);
+    fs::FileStat st{};
+    EXPECT_EQ(hfsOps()->stat("/hardlink.txt", &st), fs::kFsOk);
+}
+
+TEST_F(VolumeOpsAdapterTest, ChmodChownRoundTripThroughDispatchTable)
+{
+    formatAndMount();
+    const std::int32_t h = hfsOps()->open("/perms.txt", fs::kFsCreate | fs::kFsWrite);
+    ASSERT_GE(h, 0);
+    ASSERT_EQ(hfsOps()->close(h), fs::kFsOk);
+
+    EXPECT_EQ(hfsOps()->chmod("/perms.txt", 0640), fs::kFsOk);
+    EXPECT_EQ(hfsOps()->chown("/perms.txt", 501, 20), fs::kFsOk);
+
+    fs::FileStat st{};
+    ASSERT_EQ(hfsOps()->stat("/perms.txt", &st), fs::kFsOk);
+    EXPECT_EQ(st.mode & 0777u, 0640u);
+    EXPECT_EQ(st.uid, 501u);
+    EXPECT_EQ(st.gid, 20u);
 }
