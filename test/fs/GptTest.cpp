@@ -385,6 +385,101 @@ TEST(GptTest, RejectsPartitionFirstLbaPastUsableRegionWithoutUnderflow)
               fs::kFsErrInvalid);
 }
 
+TEST(GptTest, FindAppleHfsPartitionRejectsZeroEntryCount)
+{
+    // P3-13: entryCount==0 must be rejected directly (before the entries
+    // array is ever read/validated by CRC), not treated as "an empty but
+    // otherwise fine table". Both copies are corrupted identically so the
+    // P2-8 backup fallback cannot mask the failure.
+    constexpr std::uint32_t kDiskSectors = 600000;
+    initMockDisk(kDiskSectors);
+    ASSERT_EQ(fs::writeProtectiveGptForHfsPlus(&g_mockBlockDev, 40, 100000), fs::kFsOk);
+
+    for (std::uint32_t headerLba : {1u, kDiskSectors - 1})
+    {
+        std::uint8_t *hdr = g_mockDisk.storage.data() + headerLba * fs::kSectorSize;
+        storeLe32(hdr + 80, 0);
+        storeLe32(hdr + 16, 0);
+        const std::uint32_t headerCrc = crc32(hdr, 92);
+        storeLe32(hdr + 16, headerCrc);
+    }
+
+    std::uint32_t first = 0;
+    std::uint32_t count = 0;
+    EXPECT_EQ(fs::findAppleHfsPartition(&g_mockBlockDev, &first, &count), fs::kFsErrCorrupt);
+}
+
+TEST(GptTest, FindAppleHfsPartitionRejectsEntrySizeBelowMinimum)
+{
+    // P3-13: entrySize < 128 (the UEFI-mandated minimum) must be rejected.
+    constexpr std::uint32_t kDiskSectors = 600000;
+    initMockDisk(kDiskSectors);
+    ASSERT_EQ(fs::writeProtectiveGptForHfsPlus(&g_mockBlockDev, 40, 100000), fs::kFsOk);
+
+    for (std::uint32_t headerLba : {1u, kDiskSectors - 1})
+    {
+        std::uint8_t *hdr = g_mockDisk.storage.data() + headerLba * fs::kSectorSize;
+        storeLe32(hdr + 84, 64);
+        storeLe32(hdr + 16, 0);
+        const std::uint32_t headerCrc = crc32(hdr, 92);
+        storeLe32(hdr + 16, headerCrc);
+    }
+
+    std::uint32_t first = 0;
+    std::uint32_t count = 0;
+    EXPECT_EQ(fs::findAppleHfsPartition(&g_mockBlockDev, &first, &count), fs::kFsErrCorrupt);
+}
+
+TEST(GptTest, FindAppleHfsPartitionRejectsEntryLbaAboveUint32Max)
+{
+    // P3-13: a declared entryLba beyond what a 32-bit sector index can
+    // address must be rejected rather than truncated/wrapped when later
+    // cast to uint32_t for the actual sector reads.
+    constexpr std::uint32_t kDiskSectors = 600000;
+    initMockDisk(kDiskSectors);
+    ASSERT_EQ(fs::writeProtectiveGptForHfsPlus(&g_mockBlockDev, 40, 100000), fs::kFsOk);
+
+    for (std::uint32_t headerLba : {1u, kDiskSectors - 1})
+    {
+        std::uint8_t *hdr = g_mockDisk.storage.data() + headerLba * fs::kSectorSize;
+        storeLe64(hdr + 72, 0x100000000ull);
+        storeLe32(hdr + 16, 0);
+        const std::uint32_t headerCrc = crc32(hdr, 92);
+        storeLe32(hdr + 16, headerCrc);
+    }
+
+    std::uint32_t first = 0;
+    std::uint32_t count = 0;
+    EXPECT_EQ(fs::findAppleHfsPartition(&g_mockBlockDev, &first, &count), fs::kFsErrCorrupt);
+}
+
+TEST(GptTest, FindAppleHfsPartitionPropagatesReadFailureDuringEntryScan)
+{
+    // P3-13: a dev->read() failure while scanning the (otherwise validated)
+    // entry array must propagate as kFsErrIo, not be swallowed or
+    // misreported. A null sectorCount() means no backup fallback is
+    // possible, so the primary's own failure is what must come back.
+    constexpr std::uint32_t kDiskSectors = 600000;
+    initMockDisk(kDiskSectors);
+    ASSERT_EQ(fs::writeProtectiveGptForHfsPlus(&g_mockBlockDev, 40, 100000), fs::kFsOk);
+
+    std::uint8_t *vh = g_mockDisk.storage.data() + (40 + 2) * fs::kSectorSize;
+    vh[0] = 'H';
+    vh[1] = '+';
+
+    fs::BlockDevice noSectorCountDev = g_mockBlockDev;
+    noSectorCountDev.sectorCount = nullptr;
+
+    // Fail reads of the entry-array sector itself (LBA 2) -- past the header
+    // read (LBA 1) and the header-CRC check, but during entries-CRC/scan.
+    g_mockDisk.readErrorAt = 2;
+
+    std::uint32_t first = 0;
+    std::uint32_t count = 0;
+    EXPECT_EQ(fs::findAppleHfsPartition(&noSectorCountDev, &first, &count), fs::kFsErrIo);
+    g_mockDisk.readErrorAt = -1;
+}
+
 TEST(GptTest, SuccessiveBootsWithIdenticalConfigGetDistinctGuids)
 {
     // P3-12: two boards formatted with identical (diskSectors,
