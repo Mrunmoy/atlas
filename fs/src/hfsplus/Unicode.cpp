@@ -48,6 +48,10 @@ namespace fs
                 {
                     return 230;
                 }
+                if (cu >= 0x0316 && cu <= 0x031A)
+                {
+                    return 220;
+                }
                 if (cu == 0x031B || (cu >= 0x0323 && cu <= 0x0326))
                 {
                     return 220;
@@ -75,6 +79,22 @@ namespace fs
                 if (cu >= 0x0483 && cu <= 0x0487)
                 {
                     return 230;
+                }
+                if (cu == 0x0653 || cu == 0x0654)
+                {
+                    return 230;  // Arabic maddah/hamza above
+                }
+                if (cu == 0x0655)
+                {
+                    return 220;  // Arabic hamza below
+                }
+                if (cu == 0x093C)
+                {
+                    return 7;  // Devanagari nukta
+                }
+                if (cu == 0x3099 || cu == 0x309A)
+                {
+                    return 8;  // Kana voicing marks
                 }
                 if (cu >= 0x1100 && cu <= 0x11FF)
                 {
@@ -247,25 +267,39 @@ namespace fs
                 {
                     cp = *p++;
                 }
-                else if ((*p & 0xE0) == 0xC0 && p[1] != 0)
+                else if ((*p & 0xE0) == 0xC0 && (p[1] & 0xC0) == 0x80)
                 {
                     cp = (static_cast<std::uint32_t>(p[0] & 0x1F) << 6) |
                          static_cast<std::uint32_t>(p[1] & 0x3F);
+                    if (cp < 0x80)
+                    {
+                        return 0;  // overlong encoding of an ASCII code point
+                    }
                     p += 2;
                 }
-                else if ((*p & 0xF0) == 0xE0 && p[1] != 0 && p[2] != 0)
+                else if ((*p & 0xF0) == 0xE0 && (p[1] & 0xC0) == 0x80 && (p[2] & 0xC0) == 0x80)
                 {
                     cp = (static_cast<std::uint32_t>(p[0] & 0x0F) << 12) |
                          (static_cast<std::uint32_t>(p[1] & 0x3F) << 6) |
                          static_cast<std::uint32_t>(p[2] & 0x3F);
+                    if (cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF))
+                    {
+                        return 0;  // overlong encoding, or an unpaired surrogate
+                                   // code point (never valid in UTF-8)
+                    }
                     p += 3;
                 }
-                else if ((*p & 0xF8) == 0xF0 && p[1] && p[2] && p[3])
+                else if ((*p & 0xF8) == 0xF0 && (p[1] & 0xC0) == 0x80 && (p[2] & 0xC0) == 0x80 &&
+                        (p[3] & 0xC0) == 0x80)
                 {
                     cp = (static_cast<std::uint32_t>(p[0] & 0x07) << 18) |
                          (static_cast<std::uint32_t>(p[1] & 0x3F) << 12) |
                          (static_cast<std::uint32_t>(p[2] & 0x3F) << 6) |
                          static_cast<std::uint32_t>(p[3] & 0x3F);
+                    if (cp < 0x10000 || cp > 0x10FFFF)
+                    {
+                        return 0;  // overlong encoding, or beyond the Unicode range
+                    }
                     p += 4;
                 }
                 else
@@ -311,6 +345,17 @@ namespace fs
                         cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00);
                         ++i;
                     }
+                }
+
+                // A surrogate code point that didn't just get consumed into a
+                // valid pair above -- an unpaired high surrogate, or a bare low
+                // surrogate encountered directly -- is never valid UTF-8 output;
+                // encoding it via the ordinary cp-range dispatch below would
+                // produce ill-formed UTF-8 (a lone surrogate has no valid UTF-8
+                // representation).
+                if (cp >= 0xD800 && cp <= 0xDFFF)
+                {
+                    return kFsErrInvalid;
                 }
 
                 if (cp < 0x80)

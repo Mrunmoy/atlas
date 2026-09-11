@@ -277,3 +277,106 @@ TEST(HfsPlusUnicode, U10000SurrogatePair)
     EXPECT_EQ(utf16[0], 0xD800);
     EXPECT_EQ(utf16[1], 0xDC00);
 }
+
+TEST(HfsPlusUnicode, Utf8RejectsTruncatedMultiByteSequence)
+{
+    // P2-12: a 2-byte lead byte with no continuation byte at all (string
+    // ends right after it) must be rejected, not silently misdecoded.
+    const char truncated[] = "a\xC2";
+    std::array<std::uint16_t, 8> utf16{};
+    EXPECT_EQ(UnicodeConverter::utf8ToUtf16Be(truncated, utf16.data(),
+                                              static_cast<std::uint16_t>(utf16.size())),
+              0u);
+}
+
+TEST(HfsPlusUnicode, Utf8RejectsBareContinuationByteAsLeadByte)
+{
+    // A stray continuation byte (0x80-0xBF) appearing where a lead byte is
+    // expected must be rejected.
+    const char bare[] = "\x80\x41";
+    std::array<std::uint16_t, 8> utf16{};
+    EXPECT_EQ(UnicodeConverter::utf8ToUtf16Be(bare, utf16.data(),
+                                              static_cast<std::uint16_t>(utf16.size())),
+              0u);
+}
+
+TEST(HfsPlusUnicode, Utf8RejectsInvalidContinuationByte)
+{
+    // P2-13: 0xC2 0x41 is a 2-byte lead byte followed by ASCII 'A', which is
+    // not a valid 10xxxxxx continuation byte. Previously silently consumed
+    // 'A' as part of the sequence (computing cp=0x0081) instead of rejecting
+    // the malformed input.
+    const char bad[] = "\xC2\x41";
+    std::array<std::uint16_t, 8> utf16{};
+    EXPECT_EQ(UnicodeConverter::utf8ToUtf16Be(bad, utf16.data(),
+                                              static_cast<std::uint16_t>(utf16.size())),
+              0u);
+}
+
+TEST(HfsPlusUnicode, Utf8RejectsOverlongTwoByteEncoding)
+{
+    // 0xC0 0x81 is an overlong 2-byte encoding of ASCII 0x01.
+    const char overlong[] = "\xC0\x81";
+    std::array<std::uint16_t, 8> utf16{};
+    EXPECT_EQ(UnicodeConverter::utf8ToUtf16Be(overlong, utf16.data(),
+                                              static_cast<std::uint16_t>(utf16.size())),
+              0u);
+}
+
+TEST(HfsPlusUnicode, Utf8RejectsThreeByteEncodingOfLoneSurrogate)
+{
+    // P2-13: 0xED 0xA0 0x80 decodes to 0xD800, an unpaired high surrogate --
+    // never valid in UTF-8. Previously accepted with no surrogate-validity
+    // check, so utf8ToHfsPlusUtf16 could write a lone surrogate into an
+    // on-disk catalog name.
+    const char surrogate[] = "\xED\xA0\x80";
+    std::array<std::uint16_t, 8> utf16{};
+    EXPECT_EQ(UnicodeConverter::utf8ToUtf16Be(surrogate, utf16.data(),
+                                              static_cast<std::uint16_t>(utf16.size())),
+              0u);
+}
+
+TEST(HfsPlusUnicode, Utf16BeToUtf8RejectsLoneSurrogate)
+{
+    // Defense in depth for corrupted/foreign on-disk names: an unpaired
+    // surrogate code unit must not be silently encoded as ill-formed UTF-8
+    // via the ordinary cp-range dispatch.
+    const std::array<std::uint16_t, 1> loneHigh = {0xD800};
+    char out[8];
+    EXPECT_EQ(UnicodeConverter::utf16BeToUtf8(loneHigh.data(), 1, out, sizeof(out)),
+              fs::kFsErrInvalid);
+
+    const std::array<std::uint16_t, 1> loneLow = {0xDC00};
+    EXPECT_EQ(UnicodeConverter::utf16BeToUtf8(loneLow.data(), 1, out, sizeof(out)),
+              fs::kFsErrInvalid);
+}
+
+TEST(HfsPlusUnicode, ReorderCanonicalSortsMarksByCombiningClass)
+{
+    // P2-14/P3-14: a base character followed by two independently-ordered
+    // combining marks (real CCC 230 then 220) must come out in canonical
+    // order (220 before 230). This specifically exercises the
+    // U+0316-U+031A CCC=220 fix -- that range previously fell through
+    // combiningClass()'s default "return 0", so reorderCanonical()'s swap
+    // condition (c0 != 0 && c1 != 0 && c0 > c1) never fired for it.
+    const std::array<std::uint16_t, 3> in = {0x0061, 0x0301, 0x0316};
+    std::array<std::uint16_t, 4> out{};
+    const std::uint16_t n = UnicodeConverter::toHfsPlusNfd(
+        in.data(), static_cast<std::uint16_t>(in.size()), out.data(),
+        static_cast<std::uint16_t>(out.size()));
+    ASSERT_EQ(n, 3u);
+    EXPECT_EQ(out[0], 0x0061u);
+    EXPECT_EQ(out[1], 0x0316u);
+    EXPECT_EQ(out[2], 0x0301u);
+
+    // The already-canonical order must round-trip unchanged.
+    const std::array<std::uint16_t, 3> already = {0x0061, 0x0316, 0x0301};
+    std::array<std::uint16_t, 4> out2{};
+    const std::uint16_t n2 = UnicodeConverter::toHfsPlusNfd(
+        already.data(), static_cast<std::uint16_t>(already.size()), out2.data(),
+        static_cast<std::uint16_t>(out2.size()));
+    ASSERT_EQ(n2, 3u);
+    EXPECT_EQ(out2[0], 0x0061u);
+    EXPECT_EQ(out2[1], 0x0316u);
+    EXPECT_EQ(out2[2], 0x0301u);
+}
