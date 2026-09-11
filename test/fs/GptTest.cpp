@@ -1,6 +1,7 @@
 #include "fs/Gpt.h"
 
 #include "MockBlockDevice.h"
+#include "hal/Rtc.h"
 
 #include <gtest/gtest.h>
 
@@ -200,13 +201,16 @@ TEST(GptTest, FindAppleHfsPartition)
     EXPECT_EQ(count, kPartCount);
 }
 
-TEST(GptTest, FindAppleHfsPartitionRejectsCorruptedEntryLba)
+TEST(GptTest, FindAppleHfsPartitionRejectsCorruptedEntryLbaInBothCopies)
 {
-    // A single bit-flip confined to the partition entry's "last LBA" field
-    // (offset 40) must be caught by the entry-array CRC32 -- the type GUID,
-    // first LBA, and the volume-header magic at the (unaffected) first LBA
-    // would otherwise all still look valid, letting a corrupted, inflated
-    // sectorCount through with kFsOk.
+    // A bit-flip confined to the partition entry's "last LBA" field (offset
+    // 40) must be caught by the entry-array CRC32 -- the type GUID, first
+    // LBA, and the volume-header magic at the (unaffected) first LBA would
+    // otherwise all still look valid, letting a corrupted, inflated
+    // sectorCount through with kFsOk. Both the primary AND backup copies are
+    // corrupted here so the P2-8 backup fallback cannot mask the failure
+    // (see FindAppleHfsPartitionFallsBackToBackupWhenPrimaryEntryCorrupted
+    // for the fallback-recovers case).
     constexpr std::uint32_t kDiskSectors = 600000;
     constexpr std::uint32_t kPartFirst = 40;
     constexpr std::uint32_t kPartCount = 100000;
@@ -219,26 +223,100 @@ TEST(GptTest, FindAppleHfsPartitionRejectsCorruptedEntryLba)
 
     std::uint8_t *entry = g_mockDisk.storage.data() + 2 * fs::kSectorSize;
     entry[40] ^= 0x01;
+    std::uint8_t *backupEntry =
+        g_mockDisk.storage.data() + (kDiskSectors - 1 - 32) * fs::kSectorSize;
+    backupEntry[40] ^= 0x01;
 
     std::uint32_t first = 0;
     std::uint32_t count = 0;
     EXPECT_EQ(fs::findAppleHfsPartition(&g_mockBlockDev, &first, &count), fs::kFsErrCorrupt);
 }
 
-TEST(GptTest, FindAppleHfsPartitionRejectsCorruptedHeader)
+TEST(GptTest, FindAppleHfsPartitionRejectsCorruptedHeaderInBothCopies)
 {
     // A bit-flip in the header itself (e.g. entryLba) must be caught by the
-    // header's own CRC32 before any of its fields are trusted.
+    // header's own CRC32 before any of its fields are trusted. Both copies
+    // are corrupted so the backup fallback cannot rescue this case.
     constexpr std::uint32_t kDiskSectors = 600000;
     initMockDisk(kDiskSectors);
     ASSERT_EQ(fs::writeProtectiveGptForHfsPlus(&g_mockBlockDev, 40, 100000), fs::kFsOk);
 
     std::uint8_t *hdr = g_mockDisk.storage.data() + 1 * fs::kSectorSize;
     hdr[72] ^= 0x01;  // entryLba field
+    std::uint8_t *backupHdr = g_mockDisk.storage.data() + (kDiskSectors - 1) * fs::kSectorSize;
+    backupHdr[72] ^= 0x01;
 
     std::uint32_t first = 0;
     std::uint32_t count = 0;
     EXPECT_EQ(fs::findAppleHfsPartition(&g_mockBlockDev, &first, &count), fs::kFsErrCorrupt);
+}
+
+TEST(GptTest, FindAppleHfsPartitionFallsBackToBackupWhenPrimaryHeaderCorrupted)
+{
+    // P2-8: a corrupted/unreadable primary GPT header must not make the
+    // volume unmountable when the mirrored backup at the tail of the disk
+    // (written by the same writeProtectiveGptForHfsPlus call) is intact.
+    constexpr std::uint32_t kDiskSectors = 600000;
+    constexpr std::uint32_t kPartFirst = 40;
+    constexpr std::uint32_t kPartCount = 100000;
+    initMockDisk(kDiskSectors);
+    ASSERT_EQ(fs::writeProtectiveGptForHfsPlus(&g_mockBlockDev, kPartFirst, kPartCount), fs::kFsOk);
+
+    std::uint8_t *vh = g_mockDisk.storage.data() + (kPartFirst + 2) * fs::kSectorSize;
+    vh[0] = 'H';
+    vh[1] = '+';
+
+    std::uint8_t *hdr = g_mockDisk.storage.data() + 1 * fs::kSectorSize;
+    hdr[72] ^= 0x01;  // corrupt only the primary header's entryLba field
+
+    std::uint32_t first = 0;
+    std::uint32_t count = 0;
+    ASSERT_EQ(fs::findAppleHfsPartition(&g_mockBlockDev, &first, &count), fs::kFsOk);
+    EXPECT_EQ(first, kPartFirst);
+    EXPECT_EQ(count, kPartCount);
+}
+
+TEST(GptTest, FindAppleHfsPartitionFallsBackToBackupWhenPrimaryEntryCorrupted)
+{
+    // Same as above, but the corruption is in the primary entry array's CRC
+    // rather than the header itself.
+    constexpr std::uint32_t kDiskSectors = 600000;
+    constexpr std::uint32_t kPartFirst = 40;
+    constexpr std::uint32_t kPartCount = 100000;
+    initMockDisk(kDiskSectors);
+    ASSERT_EQ(fs::writeProtectiveGptForHfsPlus(&g_mockBlockDev, kPartFirst, kPartCount), fs::kFsOk);
+
+    std::uint8_t *vh = g_mockDisk.storage.data() + (kPartFirst + 2) * fs::kSectorSize;
+    vh[0] = 'H';
+    vh[1] = '+';
+
+    std::uint8_t *entry = g_mockDisk.storage.data() + 2 * fs::kSectorSize;
+    entry[40] ^= 0x01;  // corrupt only the primary entry array
+
+    std::uint32_t first = 0;
+    std::uint32_t count = 0;
+    ASSERT_EQ(fs::findAppleHfsPartition(&g_mockBlockDev, &first, &count), fs::kFsOk);
+    EXPECT_EQ(first, kPartFirst);
+    EXPECT_EQ(count, kPartCount);
+}
+
+TEST(GptTest, FindAppleHfsPartitionFailsWhenPrimaryUnreadableAndNoBackupPossible)
+{
+    // A device with no sectorCount() function pointer cannot locate a backup
+    // GPT, so a primary read I/O error must propagate as-is rather than
+    // dereference a null function pointer.
+    constexpr std::uint32_t kDiskSectors = 600000;
+    initMockDisk(kDiskSectors);
+    ASSERT_EQ(fs::writeProtectiveGptForHfsPlus(&g_mockBlockDev, 40, 100000), fs::kFsOk);
+
+    fs::BlockDevice noSectorCountDev = g_mockBlockDev;
+    noSectorCountDev.sectorCount = nullptr;
+
+    g_mockDisk.readErrorAt = 1;
+    std::uint32_t first = 0;
+    std::uint32_t count = 0;
+    EXPECT_EQ(fs::findAppleHfsPartition(&noSectorCountDev, &first, &count), fs::kFsErrIo);
+    g_mockDisk.readErrorAt = -1;
 }
 
 TEST(GptTest, FindAppleHfsPartitionScansMultiplePartitionsAndPicksLargestValid)
@@ -293,4 +371,71 @@ TEST(GptTest, RejectsPartitionPastUsableRegion)
     initMockDisk(1000);
     EXPECT_EQ(fs::writeProtectiveGptForHfsPlus(&g_mockBlockDev, 48, 9000), fs::kFsErrInvalid);
     EXPECT_EQ(fs::writeProtectiveGptForHfsPlus(&g_mockBlockDev, 10, 100), fs::kFsErrInvalid);
+}
+
+TEST(GptTest, RejectsPartitionFirstLbaPastUsableRegionWithoutUnderflow)
+{
+    // P2-9: partitionFirstLba > lastUsable must be rejected directly rather
+    // than falling through to `lastUsable - partitionFirstLba + 1`, which
+    // underflows in uint32_t arithmetic for partitionFirstLba this far past
+    // lastUsable and would otherwise let a corrupt, wildly out-of-range
+    // partition entry (start >> end) slip through as kFsOk.
+    initMockDisk(1000);
+    EXPECT_EQ(fs::writeProtectiveGptForHfsPlus(&g_mockBlockDev, 0xFFFFFFF0u, 100),
+              fs::kFsErrInvalid);
+}
+
+TEST(GptTest, SuccessiveBootsWithIdenticalConfigGetDistinctGuids)
+{
+    // P3-12: two boards formatted with identical (diskSectors,
+    // partitionFirstLba, partitionSectorCount) on their respective FIRST
+    // boot must not derive the same disk/partition GUID. g_gptFormatSeq
+    // alone resets to 0 on every real reboot, and the stack address
+    // component is typically identical across boots on bare-metal with no
+    // ASLR -- resetGptFormatSeqForTest() simulates that reset here, and a
+    // differing RTC reading (real wall-clock time differs across boots)
+    // must be enough to still produce distinct GUIDs.
+    constexpr std::uint32_t kDiskSectors = 600000;
+    constexpr std::uint32_t kPartFirst = 48;
+    constexpr std::uint32_t kPartCount = 524288;
+
+    hal::RtcDate date{};
+    date.year = 24;
+    date.month = 1;
+    date.day = 1;
+    hal::rtcSetDate(date);
+    hal::RtcTime timeA{};
+    timeA.hours = 10;
+    timeA.minutes = 0;
+    timeA.seconds = 0;
+    hal::rtcSetTime(timeA);
+
+    initMockDisk(kDiskSectors);
+    fs::resetGptFormatSeqForTest();
+    ASSERT_EQ(fs::writeProtectiveGptForHfsPlus(&g_mockBlockDev, kPartFirst, kPartCount), fs::kFsOk);
+    std::uint8_t diskGuidBoot1[16]{};
+    std::uint8_t partGuidBoot1[16]{};
+    std::memcpy(diskGuidBoot1, sector(1) + 56, 16);
+    std::memcpy(partGuidBoot1, sector(2) + 16, 16);
+
+    // Simulate a second board, same configuration, its own first boot: the
+    // RTC reads a different wall-clock time, but the format-sequence counter
+    // and disk/partition parameters are exactly the same as boot 1 above.
+    hal::RtcTime timeB{};
+    timeB.hours = 14;
+    timeB.minutes = 22;
+    timeB.seconds = 37;
+    hal::rtcSetTime(timeB);
+
+    initMockDisk(kDiskSectors);
+    fs::resetGptFormatSeqForTest();
+    ASSERT_EQ(fs::writeProtectiveGptForHfsPlus(&g_mockBlockDev, kPartFirst, kPartCount), fs::kFsOk);
+    std::uint8_t diskGuidBoot2[16]{};
+    std::uint8_t partGuidBoot2[16]{};
+    std::memcpy(diskGuidBoot2, sector(1) + 56, 16);
+    std::memcpy(partGuidBoot2, sector(2) + 16, 16);
+
+    EXPECT_NE(std::memcmp(diskGuidBoot1, diskGuidBoot2, 16), 0)
+        << "identical config across two simulated first-boots must not collide";
+    EXPECT_NE(std::memcmp(partGuidBoot1, partGuidBoot2, 16), 0);
 }

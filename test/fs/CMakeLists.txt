@@ -112,10 +112,15 @@ add_executable(fs_gpt_tests
     GptTest.cpp
     MockBlockDevice.cpp
     ${CMAKE_SOURCE_DIR}/fs/src/Gpt.cpp
+    ${CMAKE_SOURCE_DIR}/fs/src/hfsplus/MacTime.cpp
+    ${CMAKE_SOURCE_DIR}/test/hal/MockRtc.cpp
 )
 
 target_include_directories(fs_gpt_tests PRIVATE
     ${CMAKE_SOURCE_DIR}/fs/inc
+    ${CMAKE_SOURCE_DIR}/hal/inc
+    ${CMAKE_SOURCE_DIR}/common/inc
+    ${CMAKE_SOURCE_DIR}/test/hal
     ${CMAKE_CURRENT_SOURCE_DIR}
 )
 
