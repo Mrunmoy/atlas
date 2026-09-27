@@ -34,3 +34,12 @@ TEST(LatencyStats, ElapsedHandlesWrap)
 {
     EXPECT_EQ(msos::latElapsedUs(0xFFFFFFF0u, 0x00000010u), 0x20u);
 }
+
+TEST(LatencyStats, L1ModeTagIsWritable)
+{
+    msos::latencyStats().reset();
+    msos::latencyStats().l1Mode = 1;
+    EXPECT_EQ(msos::latencyStats().l1Mode, 1u);
+    msos::latencyStats().reset();
+    EXPECT_EQ(msos::latencyStats().l1Mode, 1u);
+}

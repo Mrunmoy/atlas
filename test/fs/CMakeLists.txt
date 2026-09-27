@@ -150,6 +150,25 @@ target_link_libraries(fs_crashdump_tests PRIVATE
 
 gtest_discover_tests(fs_crashdump_tests)
 
+add_executable(fs_powercut_tests
+    PowerCutTest.cpp
+    MockSdioForFs.cpp
+    ${CMAKE_SOURCE_DIR}/fs/src/PowerCut.cpp
+)
+
+target_include_directories(fs_powercut_tests PRIVATE
+    ${CMAKE_SOURCE_DIR}/fs/inc
+    ${CMAKE_SOURCE_DIR}/hal/inc
+    ${CMAKE_SOURCE_DIR}/common/inc
+    ${CMAKE_CURRENT_SOURCE_DIR}
+)
+
+target_link_libraries(fs_powercut_tests PRIVATE
+    GTest::gtest_main
+)
+
+gtest_discover_tests(fs_powercut_tests)
+
 file(GLOB HFSPLUS_SOURCES ${CMAKE_SOURCE_DIR}/fs/src/hfsplus/*.cpp)
 
 set(LZFSE_DECODE_SOURCES
