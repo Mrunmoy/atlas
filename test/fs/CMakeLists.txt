@@ -107,6 +107,27 @@ target_link_libraries(fs_diskio_spi_tests PRIVATE
 
 gtest_discover_tests(fs_diskio_spi_tests)
 
+add_executable(fs_diskio_usb_tests
+    DiskioUsbTest.cpp
+    ${CMAKE_SOURCE_DIR}/test/hal/MockUsbHost.cpp
+    ${CMAKE_SOURCE_DIR}/hal/src/UsbMsc.cpp
+    ${CMAKE_SOURCE_DIR}/fs/src/DiskioUsb.cpp
+)
+
+target_include_directories(fs_diskio_usb_tests PRIVATE
+    ${CMAKE_SOURCE_DIR}/fs/inc
+    ${CMAKE_SOURCE_DIR}/hal/inc
+    ${CMAKE_SOURCE_DIR}/common/inc
+    ${CMAKE_SOURCE_DIR}/test/hal
+    ${CMAKE_CURRENT_SOURCE_DIR}
+)
+
+target_link_libraries(fs_diskio_usb_tests PRIVATE
+    GTest::gtest_main
+)
+
+gtest_discover_tests(fs_diskio_usb_tests)
+
 # GPT protective map for HFS+ macOS interop
 add_executable(fs_gpt_tests
     GptTest.cpp
