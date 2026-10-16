@@ -20,6 +20,8 @@ namespace
     bool g_initDone = false;
     std::int32_t g_readErrorAt = -1;
     std::int32_t g_writeErrorAt = -1;
+    hal::SdioTransferMode g_mode = hal::SdioTransferMode::Poll;
+    std::uint32_t g_dmaFallback = 0;
 }  // namespace
 
 namespace test
@@ -116,6 +118,21 @@ namespace hal
     bool sdioIsCardPresent()
     {
         return true;
+    }
+
+    void sdioSetTransferMode(SdioTransferMode mode)
+    {
+        g_mode = mode;
+    }
+
+    SdioTransferMode sdioGetTransferMode()
+    {
+        return g_mode;
+    }
+
+    std::uint32_t sdioDmaFallbackCount()
+    {
+        return g_dmaFallback;
     }
 
 }  // namespace hal

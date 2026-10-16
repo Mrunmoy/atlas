@@ -8,7 +8,7 @@ namespace test
 
     void initMockDisk(std::uint32_t sectors)
     {
-        g_mockDisk.storage.resize(sectors * fs::kSectorSize, 0);
+        g_mockDisk.storage.assign(sectors * fs::kSectorSize, 0);
         g_mockDisk.sectorCount = sectors;
         g_mockDisk.readErrorAt = -1;
         g_mockDisk.writeErrorAt = -1;
