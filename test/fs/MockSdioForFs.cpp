@@ -1,5 +1,5 @@
 // Mock SDIO implementation for fs tests (CrashDumpStorage).
-// This replaces hal/src/stm32f4/Sdio.cpp for the fs test binary.
+// This replaces hal/src/stm32f407zgt6/Sdio.cpp for the fs test binary.
 
 #include "hal/Sdio.h"
 
