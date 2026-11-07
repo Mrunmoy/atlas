@@ -32,6 +32,24 @@ target_link_libraries(fs_fat_tests PRIVATE
 
 gtest_discover_tests(fs_fat_tests)
 
+# MBR / superfloppy FAT partition locator
+add_executable(fs_mbr_tests
+    MbrTest.cpp
+    MockBlockDevice.cpp
+    ${CMAKE_SOURCE_DIR}/fs/src/Mbr.cpp
+)
+
+target_include_directories(fs_mbr_tests PRIVATE
+    ${CMAKE_SOURCE_DIR}/fs/inc
+    ${CMAKE_CURRENT_SOURCE_DIR}
+)
+
+target_link_libraries(fs_mbr_tests PRIVATE
+    GTest::gtest_main
+)
+
+gtest_discover_tests(fs_mbr_tests)
+
 # LittleFS + registry tests -- mock block device, static littlefs buffers
 add_executable(fs_littlefs_tests
     LittleFsTest.cpp
