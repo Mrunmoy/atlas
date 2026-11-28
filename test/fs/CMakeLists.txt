@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Mrunmoy <mrunmoy@gmail.com>
+
 # Filesystem tests
 # FAT driver (mock block device), LittleFS driver, registry, SDIO adapter,
 # and CrashDumpStorage (mock SDIO).
@@ -16,9 +19,9 @@ set_source_files_properties(
 
 # FAT driver tests -- uses MockBlockDevice (in-memory sector storage)
 add_executable(fs_fat_tests
-    FatTest.cpp
-    MockBlockDevice.cpp
-    ${CMAKE_SOURCE_DIR}/fs/src/Fat.cpp
+    fat_test.cpp
+    mock_block_device.cpp
+    ${CMAKE_SOURCE_DIR}/fs/src/fat.cpp
 )
 
 target_include_directories(fs_fat_tests PRIVATE
@@ -34,9 +37,9 @@ gtest_discover_tests(fs_fat_tests)
 
 # MBR / superfloppy FAT partition locator
 add_executable(fs_mbr_tests
-    MbrTest.cpp
-    MockBlockDevice.cpp
-    ${CMAKE_SOURCE_DIR}/fs/src/Mbr.cpp
+    mbr_test.cpp
+    mock_block_device.cpp
+    ${CMAKE_SOURCE_DIR}/fs/src/mbr.cpp
 )
 
 target_include_directories(fs_mbr_tests PRIVATE
@@ -52,13 +55,13 @@ gtest_discover_tests(fs_mbr_tests)
 
 # LittleFS + registry tests -- mock block device, static littlefs buffers
 add_executable(fs_littlefs_tests
-    LittleFsTest.cpp
-    FileSystemRegistryTest.cpp
-    MockBlockDevice.cpp
-    ${CMAKE_SOURCE_DIR}/fs/src/FileSystem.cpp
-    ${CMAKE_SOURCE_DIR}/fs/src/Fat.cpp
-    ${CMAKE_SOURCE_DIR}/fs/src/FatVolume.cpp
-    ${CMAKE_SOURCE_DIR}/fs/src/LittleFs.cpp
+    little_fs_test.cpp
+    file_system_registry_test.cpp
+    mock_block_device.cpp
+    ${CMAKE_SOURCE_DIR}/fs/src/file_system.cpp
+    ${CMAKE_SOURCE_DIR}/fs/src/fat.cpp
+    ${CMAKE_SOURCE_DIR}/fs/src/fat_volume.cpp
+    ${CMAKE_SOURCE_DIR}/fs/src/little_fs.cpp
     ${LITTLEFS_SOURCES}
 )
 
@@ -85,10 +88,10 @@ gtest_discover_tests(fs_littlefs_tests)
 
 # SDIO block-device adapter tests -- uses mock SDIO.
 add_executable(fs_diskio_sdio_tests
-    DiskioSdioTest.cpp
-    MockSdioForFs.cpp
-    ${CMAKE_SOURCE_DIR}/test/hal/MockClockUs.cpp
-    ${CMAKE_SOURCE_DIR}/fs/src/DiskioSdio.cpp
+    diskio_sdio_test.cpp
+    mock_sdio_for_fs.cpp
+    ${CMAKE_SOURCE_DIR}/test/hal/mock_clock_us.cpp
+    ${CMAKE_SOURCE_DIR}/fs/src/diskio_sdio.cpp
 )
 
 target_include_directories(fs_diskio_sdio_tests PRIVATE
@@ -106,9 +109,9 @@ gtest_discover_tests(fs_diskio_sdio_tests)
 
 # SPI SD block-device adapter tests -- uses mock SdSpi from test/hal.
 add_executable(fs_diskio_spi_tests
-    DiskioSpiTest.cpp
-    ${CMAKE_SOURCE_DIR}/test/hal/MockSdSpi.cpp
-    ${CMAKE_SOURCE_DIR}/fs/src/DiskioSpi.cpp
+    diskio_spi_test.cpp
+    ${CMAKE_SOURCE_DIR}/test/hal/mock_sd_spi.cpp
+    ${CMAKE_SOURCE_DIR}/fs/src/diskio_spi.cpp
 )
 
 target_include_directories(fs_diskio_spi_tests PRIVATE
@@ -126,10 +129,10 @@ target_link_libraries(fs_diskio_spi_tests PRIVATE
 gtest_discover_tests(fs_diskio_spi_tests)
 
 add_executable(fs_diskio_usb_tests
-    DiskioUsbTest.cpp
-    ${CMAKE_SOURCE_DIR}/test/hal/MockUsbHost.cpp
-    ${CMAKE_SOURCE_DIR}/hal/src/UsbMsc.cpp
-    ${CMAKE_SOURCE_DIR}/fs/src/DiskioUsb.cpp
+    diskio_usb_test.cpp
+    ${CMAKE_SOURCE_DIR}/test/hal/mock_usb_host.cpp
+    ${CMAKE_SOURCE_DIR}/hal/src/usb_msc.cpp
+    ${CMAKE_SOURCE_DIR}/fs/src/diskio_usb.cpp
 )
 
 target_include_directories(fs_diskio_usb_tests PRIVATE
@@ -148,11 +151,11 @@ gtest_discover_tests(fs_diskio_usb_tests)
 
 # GPT protective map for HFS+ macOS interop
 add_executable(fs_gpt_tests
-    GptTest.cpp
-    MockBlockDevice.cpp
-    ${CMAKE_SOURCE_DIR}/fs/src/Gpt.cpp
-    ${CMAKE_SOURCE_DIR}/fs/src/hfsplus/MacTime.cpp
-    ${CMAKE_SOURCE_DIR}/test/hal/MockRtc.cpp
+    gpt_test.cpp
+    mock_block_device.cpp
+    ${CMAKE_SOURCE_DIR}/fs/src/gpt.cpp
+    ${CMAKE_SOURCE_DIR}/fs/src/hfsplus/mac_time.cpp
+    ${CMAKE_SOURCE_DIR}/test/hal/mock_rtc.cpp
 )
 
 target_include_directories(fs_gpt_tests PRIVATE
@@ -169,11 +172,11 @@ target_link_libraries(fs_gpt_tests PRIVATE
 
 gtest_discover_tests(fs_gpt_tests)
 
-# CrashDumpStorage tests -- uses mock SDIO (links MockSdioForFs.cpp)
+# CrashDumpStorage tests -- uses mock SDIO (links mock_sdio_for_fs.cpp)
 add_executable(fs_crashdump_tests
-    CrashDumpStorageTest.cpp
-    MockSdioForFs.cpp
-    ${CMAKE_SOURCE_DIR}/fs/src/CrashDumpStorage.cpp
+    crash_dump_storage_test.cpp
+    mock_sdio_for_fs.cpp
+    ${CMAKE_SOURCE_DIR}/fs/src/crash_dump_storage.cpp
 )
 
 target_include_directories(fs_crashdump_tests PRIVATE
@@ -190,9 +193,9 @@ target_link_libraries(fs_crashdump_tests PRIVATE
 gtest_discover_tests(fs_crashdump_tests)
 
 add_executable(fs_powercut_tests
-    PowerCutTest.cpp
-    MockSdioForFs.cpp
-    ${CMAKE_SOURCE_DIR}/fs/src/PowerCut.cpp
+    power_cut_test.cpp
+    mock_sdio_for_fs.cpp
+    ${CMAKE_SOURCE_DIR}/fs/src/power_cut.cpp
 )
 
 target_include_directories(fs_powercut_tests PRIVATE
@@ -219,27 +222,27 @@ set(LZFSE_DECODE_SOURCES
 )
 
 add_executable(fs_hfsplus_tests
-    hfsplus/EndianTest.cpp
-    hfsplus/VolumeHeaderTest.cpp
-    hfsplus/BlockIoTest.cpp
-    hfsplus/BTreeTest.cpp
-    hfsplus/CatalogTest.cpp
-    hfsplus/ExtentsTest.cpp
-    hfsplus/AttributesTest.cpp
-    hfsplus/DecmpfsAclTest.cpp
-    hfsplus/Tn1150ConformanceTest.cpp
-    hfsplus/LinksPermsTest.cpp
-    hfsplus/AllocationTest.cpp
-    hfsplus/JournalTest.cpp
-    hfsplus/UnicodeTest.cpp
-    hfsplus/MacTimeTest.cpp
-    hfsplus/HfsPlusVolumeTest.cpp
-    hfsplus/VolumeOpsAdapterTest.cpp
-    LatencyTest.cpp
-    MockBlockDevice.cpp
-    ${CMAKE_SOURCE_DIR}/test/hal/MockClockUs.cpp
-    ${CMAKE_SOURCE_DIR}/test/hal/MockRtc.cpp
-    ${CMAKE_SOURCE_DIR}/fs/src/FileSystem.cpp
+    hfsplus/endian_test.cpp
+    hfsplus/volume_header_test.cpp
+    hfsplus/block_io_test.cpp
+    hfsplus/b_tree_test.cpp
+    hfsplus/catalog_test.cpp
+    hfsplus/extents_test.cpp
+    hfsplus/attributes_test.cpp
+    hfsplus/decmpfs_acl_test.cpp
+    hfsplus/tn1150_conformance_test.cpp
+    hfsplus/links_perms_test.cpp
+    hfsplus/allocation_test.cpp
+    hfsplus/journal_test.cpp
+    hfsplus/unicode_test.cpp
+    hfsplus/mac_time_test.cpp
+    hfsplus/hfs_plus_volume_test.cpp
+    hfsplus/volume_ops_adapter_test.cpp
+    latency_test.cpp
+    mock_block_device.cpp
+    ${CMAKE_SOURCE_DIR}/test/hal/mock_clock_us.cpp
+    ${CMAKE_SOURCE_DIR}/test/hal/mock_rtc.cpp
+    ${CMAKE_SOURCE_DIR}/fs/src/file_system.cpp
     ${CMAKE_SOURCE_DIR}/vendor/miniz/MsosZlibInflate.c
     ${LZFSE_DECODE_SOURCES}
     ${HFSPLUS_SOURCES}
@@ -277,12 +280,12 @@ gtest_discover_tests(fs_hfsplus_tests)
 # HfsPlusVolume-backed VolumeOps -- previously (P3-5) had zero host coverage,
 # reachable only on physical target hardware.
 add_executable(fs_cli_suites_tests
-    FsCliSuitesTest.cpp
-    MockBlockDevice.cpp
-    ${CMAKE_SOURCE_DIR}/test/hal/MockClockUs.cpp
-    ${CMAKE_SOURCE_DIR}/test/hal/MockRtc.cpp
-    ${CMAKE_SOURCE_DIR}/app/fs-cli/FsCliSuites.cpp
-    ${CMAKE_SOURCE_DIR}/fs/src/FileSystem.cpp
+    fs_cli_suites_test.cpp
+    mock_block_device.cpp
+    ${CMAKE_SOURCE_DIR}/test/hal/mock_clock_us.cpp
+    ${CMAKE_SOURCE_DIR}/test/hal/mock_rtc.cpp
+    ${CMAKE_SOURCE_DIR}/app/fs-cli/fs_cli_suites.cpp
+    ${CMAKE_SOURCE_DIR}/fs/src/file_system.cpp
     ${CMAKE_SOURCE_DIR}/vendor/miniz/MsosZlibInflate.c
     ${LZFSE_DECODE_SOURCES}
     ${HFSPLUS_SOURCES}
@@ -319,8 +322,8 @@ gtest_discover_tests(fs_cli_suites_tests)
 
 # FS CLI argv tokenizer (no HAL) — shared with app/fs-cli
 add_executable(fs_cli_tests
-    FsCliParseTest.cpp
-    ${CMAKE_SOURCE_DIR}/app/fs-cli/FsCliParse.cpp
+    fs_cli_parse_test.cpp
+    ${CMAKE_SOURCE_DIR}/app/fs-cli/fs_cli_parse.cpp
 )
 
 target_include_directories(fs_cli_tests PRIVATE
