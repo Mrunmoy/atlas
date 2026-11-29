@@ -37,8 +37,9 @@ protected:
 
     static std::uint16_t read_le16(std::uint32_t offset)
     {
-        return static_cast<std::uint16_t>(elysium::test::g_mock_disk.storage[offset]) |
-               static_cast<std::uint16_t>(elysium::test::g_mock_disk.storage[offset + 1]) << 8;
+        return static_cast<std::uint16_t>(
+            static_cast<std::uint16_t>(elysium::test::g_mock_disk.storage[offset]) |
+            (static_cast<std::uint16_t>(elysium::test::g_mock_disk.storage[offset + 1]) << 8));
     }
 
     static std::uint32_t root_dir_start_sector()

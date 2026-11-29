@@ -30,8 +30,8 @@ std::uint16_t load_native16(const std::uint8_t* p, bool le)
 {
     if (le)
     {
-        return static_cast<std::uint16_t>(p[0]) |
-               static_cast<std::uint16_t>(static_cast<std::uint16_t>(p[1]) << 8);
+        return static_cast<std::uint16_t>(static_cast<std::uint16_t>(p[0]) |
+                                          (static_cast<std::uint16_t>(p[1]) << 8));
     }
     return load_be16(p);
 }

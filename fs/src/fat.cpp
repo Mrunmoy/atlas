@@ -149,8 +149,8 @@ bool is_legal_fat83_char(char c)
 // Helper: read a uint16 from buffer (little-endian)
 std::uint16_t read_u16(const std::uint8_t* buf, std::uint32_t offset)
 {
-    return static_cast<std::uint16_t>(buf[offset]) |
-           (static_cast<std::uint16_t>(buf[offset + 1]) << 8);
+    return static_cast<std::uint16_t>(static_cast<std::uint16_t>(buf[offset]) |
+                                      (static_cast<std::uint16_t>(buf[offset + 1]) << 8));
 }
 
 // Helper: read a uint32 from buffer (little-endian)

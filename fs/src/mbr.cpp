@@ -16,7 +16,8 @@ namespace
 {
 std::uint16_t read_le16(const std::uint8_t* p)
 {
-    return static_cast<std::uint16_t>(p[0]) | (static_cast<std::uint16_t>(p[1]) << 8);
+    return static_cast<std::uint16_t>(static_cast<std::uint16_t>(p[0]) |
+                                      (static_cast<std::uint16_t>(p[1]) << 8));
 }
 
 std::uint32_t read_le32(const std::uint8_t* p)
