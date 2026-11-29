@@ -5,13 +5,16 @@
 
 #include <cstring>
 
+// ── mocks ────────────────────────────────────────────────────
+namespace elysium
+{
 namespace test
 {
 mock_block_device_state g_mock_disk;
 
 void init_mock_disk(std::uint32_t sectors)
 {
-    g_mock_disk.storage.assign(sectors * fs::k_sector_size, 0);
+    g_mock_disk.storage.assign(sectors * ::elysium::fs::k_sector_size, 0);
     g_mock_disk.sector_count = sectors;
     g_mock_disk.read_error_at = -1;
     g_mock_disk.write_error_at = -1;
@@ -38,8 +41,9 @@ std::int32_t mock_read(std::uint32_t sector, std::uint8_t* buf, std::uint32_t co
         {
             return -1;
         }
-        std::memcpy(buf + i * fs::k_sector_size,
-                    g_mock_disk.storage.data() + (sector + i) * fs::k_sector_size, fs::k_sector_size);
+        std::memcpy(buf + i * ::elysium::fs::k_sector_size,
+                    g_mock_disk.storage.data() + (sector + i) * ::elysium::fs::k_sector_size,
+                    ::elysium::fs::k_sector_size);
     }
     return 0;
 }
@@ -66,8 +70,8 @@ std::int32_t mock_write(std::uint32_t sector, const std::uint8_t* buf, std::uint
         {
             return -1;
         }
-        std::memcpy(g_mock_disk.storage.data() + (sector + i) * fs::k_sector_size,
-                    buf + i * fs::k_sector_size, fs::k_sector_size);
+        std::memcpy(g_mock_disk.storage.data() + (sector + i) * ::elysium::fs::k_sector_size,
+                    buf + i * ::elysium::fs::k_sector_size, ::elysium::fs::k_sector_size);
     }
     return 0;
 }
@@ -77,6 +81,7 @@ std::uint32_t mock_sector_count()
     return g_mock_disk.sector_count;
 }
 
-fs::block_device g_mock_block_dev = {mock_read, mock_write, mock_sector_count, nullptr};
+::elysium::fs::block_device g_mock_block_dev = {mock_read, mock_write, mock_sector_count, nullptr};
 
 } // namespace test
+} // namespace elysium

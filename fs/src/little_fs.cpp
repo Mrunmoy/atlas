@@ -2,17 +2,24 @@
 // Copyright (c) 2026 Mrunmoy <mrunmoy@gmail.com>
 
 #include "fs/file_system.hpp"
+
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wconversion"
+#pragma GCC diagnostic ignored "-Wsign-conversion"
 #include "lfs.h"
+#pragma GCC diagnostic pop
 
 #include <cstring>
 
+namespace elysium
+{
 namespace fs
 {
 namespace
 {
-static constexpr std::uint32_t k_cache_size = k_sector_size;
-static constexpr std::uint32_t k_lookahead_size = 32;
-static constexpr std::uint32_t k_min_blocks = 16;
+constexpr std::uint32_t k_cache_size = k_sector_size;
+constexpr std::uint32_t k_lookahead_size = 32;
+constexpr std::uint32_t k_min_blocks = 16;
 
 struct open_file
 {
@@ -59,9 +66,10 @@ std::int32_t map_error(int err)
     }
 }
 
+// ── device ───────────────────────────────────────────────────
 int lfs_read(const lfs_config* cfg, lfs_block_t block, lfs_off_t off, void* buffer, lfs_size_t size)
 {
-    auto* dev = static_cast<block_device*>(cfg->context);
+    block_device* dev = static_cast<block_device*>(cfg->context);
     if (dev == nullptr || off != 0 || size != k_sector_size)
     {
         return LFS_ERR_IO;
@@ -72,9 +80,9 @@ int lfs_read(const lfs_config* cfg, lfs_block_t block, lfs_off_t off, void* buff
 }
 
 int lfs_prog(const lfs_config* cfg, lfs_block_t block, lfs_off_t off, const void* buffer,
-            lfs_size_t size)
+             lfs_size_t size)
 {
-    auto* dev = static_cast<block_device*>(cfg->context);
+    block_device* dev = static_cast<block_device*>(cfg->context);
     if (dev == nullptr || off != 0 || size != k_sector_size)
     {
         return LFS_ERR_IO;
@@ -86,7 +94,7 @@ int lfs_prog(const lfs_config* cfg, lfs_block_t block, lfs_off_t off, const void
 
 int lfs_erase(const lfs_config* cfg, lfs_block_t block)
 {
-    auto* dev = static_cast<block_device*>(cfg->context);
+    block_device* dev = static_cast<block_device*>(cfg->context);
     if (dev == nullptr)
     {
         return LFS_ERR_IO;
@@ -107,6 +115,7 @@ void reset_files()
     std::memset(s_files, 0, sizeof(s_files));
 }
 
+// ── volume ───────────────────────────────────────────────────
 std::int32_t little_bind(block_device* dev)
 {
     if (dev == nullptr || dev->read == nullptr || dev->write == nullptr ||
@@ -233,6 +242,7 @@ int to_lfs_flags(std::uint32_t flags)
     return lfs_flags;
 }
 
+// ── files ────────────────────────────────────────────────────
 std::int32_t little_open(const char* path, std::uint32_t flags)
 {
     if (!s_mounted)
@@ -373,8 +383,8 @@ std::int32_t little_seek(std::int32_t handle, std::int32_t offset, std::uint32_t
         return k_fs_err_invalid;
     }
 
-    const lfs_soff_t pos =
-        lfs_file_seek(&s_lfs, &s_files[static_cast<std::uint32_t>(handle)].file, offset, lfs_whence);
+    const lfs_soff_t pos = lfs_file_seek(&s_lfs, &s_files[static_cast<std::uint32_t>(handle)].file,
+                                         offset, lfs_whence);
     return map_error(static_cast<int>(pos));
 }
 
@@ -457,7 +467,7 @@ std::int32_t little_free_space(std::uint32_t* free_bytes)
     const std::uint64_t free_bytes64 = (used < total) ? (total - used) : 0;
     constexpr std::uint64_t k_uint32_max = 0xFFFFFFFFULL;
     *free_bytes = (free_bytes64 > k_uint32_max) ? static_cast<std::uint32_t>(k_uint32_max)
-                                            : static_cast<std::uint32_t>(free_bytes64);
+                                                : static_cast<std::uint32_t>(free_bytes64);
     return k_fs_ok;
 }
 
@@ -469,7 +479,11 @@ std::int32_t little_format()
     }
     if (s_mounted)
     {
-        (void)little_unmount();
+        const std::int32_t unmounted = little_unmount();
+        if (unmounted != k_fs_ok)
+        {
+            return unmounted;
+        }
     }
 
     reset_files();
@@ -538,13 +552,14 @@ std::int32_t little_chown(const char*, std::uint32_t, std::uint32_t)
 }
 
 const volume_ops k_little_fs_ops = {
-    little_bind,     little_mount,     little_unmount,  little_open,     little_close,
-    little_read,     little_write,     little_seek,     little_stat,     little_mkdir,
+    little_bind,     little_mount,      little_unmount,  little_open,     little_close,
+    little_read,     little_write,      little_seek,     little_stat,     little_mkdir,
     little_remove,   little_free_space, little_format,   little_opendir,  little_readdir,
-    little_closedir, little_listxattr, little_getxattr, little_setxattr, little_removexattr,
-    little_symlink,  little_readlink,  little_link,     little_chmod,    little_chown,
+    little_closedir, little_listxattr,  little_getxattr, little_setxattr, little_removexattr,
+    little_symlink,  little_readlink,   little_link,     little_chmod,    little_chown,
 };
 
+// ── registry ─────────────────────────────────────────────────
 std::int32_t register_little_fs_backend()
 {
     register_backend(file_system_type::little_fs, &k_little_fs_ops);
@@ -554,6 +569,7 @@ std::int32_t register_little_fs_backend()
 [[maybe_unused]] const std::int32_t s_registered = register_little_fs_backend();
 } // namespace
 } // namespace fs
+} // namespace elysium
 
 // Named symbol so libfs.a extracts this object. Static constructors in a
 // static archive are dropped unless some exported symbol is referenced.

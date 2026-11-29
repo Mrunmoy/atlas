@@ -4,10 +4,13 @@
 #include "fs/fat.hpp"
 #include "fs/file_system.hpp"
 
+namespace elysium
+{
 namespace fs
 {
 namespace
 {
+// ── volume ───────────────────────────────────────────────────
 std::int32_t fat_bind(block_device* dev)
 {
     if (dev == nullptr || dev->read == nullptr || dev->write == nullptr ||
@@ -51,6 +54,7 @@ const volume_ops k_fat_ops = {
     [](const char*, std::uint32_t, std::uint32_t) -> std::int32_t { return k_fs_err_invalid; },
 };
 
+// ── registry ─────────────────────────────────────────────────
 std::int32_t register_fat_backend()
 {
     register_backend(file_system_type::fat, &k_fat_ops);
@@ -60,6 +64,7 @@ std::int32_t register_fat_backend()
 [[maybe_unused]] const std::int32_t s_registered = register_fat_backend();
 } // namespace
 } // namespace fs
+} // namespace elysium
 
 // Named symbol so libfs.a extracts this object. Static constructors in a
 // static archive are dropped unless some exported symbol is referenced.

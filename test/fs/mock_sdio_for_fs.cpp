@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Mrunmoy <mrunmoy@gmail.com>
 
-// Mock SDIO implementation for fs tests (CrashDumpStorage).
+// Mock SDIO implementation for fs tests (crash_dump_storage).
 // This replaces hal/src/stm32f407zgt6/sdio.cpp for the fs test binary.
 
 #include "hal/sdio.hpp"
@@ -9,10 +9,14 @@
 #include <cstring>
 #include <vector>
 
+// ── file-local ───────────────────────────────────────────────
 namespace
 {
-static constexpr std::uint32_t k_sector_size = 512;
-static constexpr std::uint32_t k_mock_sectors = 4096;
+namespace
+{
+constexpr std::uint32_t k_sector_size = 512;
+constexpr std::uint32_t k_mock_sectors = 4096;
+} // namespace
 
 std::vector<std::uint8_t>& disk_storage()
 {
@@ -23,10 +27,12 @@ std::vector<std::uint8_t>& disk_storage()
 bool g_init_done = false;
 std::int32_t g_read_error_at = -1;
 std::int32_t g_write_error_at = -1;
-hal::sdio_transfer_mode g_mode = hal::sdio_transfer_mode::poll;
+::elysium::hal::sdio_transfer_mode g_mode = ::elysium::hal::sdio_transfer_mode::poll;
 std::uint32_t g_dma_fallback = 0;
 } // namespace
 
+namespace elysium
+{
 namespace test
 {
 void set_mock_sdio_read_error_at(std::int32_t block)
@@ -39,7 +45,10 @@ void set_mock_sdio_write_error_at(std::int32_t block)
     g_write_error_at = block;
 }
 } // namespace test
+} // namespace elysium
 
+namespace elysium
+{
 namespace hal
 {
 sdio_error sdio_init()
@@ -139,9 +148,12 @@ std::uint32_t sdio_dma_fallback_count()
 }
 
 } // namespace hal
+} // namespace elysium
 
 #include "hal/sd_spi.hpp"
 
+namespace elysium
+{
 namespace hal
 {
 sdio_error sd_spi_init()
@@ -185,3 +197,4 @@ std::uint8_t sd_spi_debug_last_cmd0_r1()
 }
 
 } // namespace hal
+} // namespace elysium

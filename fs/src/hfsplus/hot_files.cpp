@@ -7,12 +7,15 @@
 
 #include <cstring>
 
+namespace elysium
+{
 namespace fs
 {
 namespace hfsplus
 {
+// ── keys ─────────────────────────────────────────────────────
 void encode_hot_file_key(std::uint8_t fork_type, std::uint32_t temperature, std::uint32_t file_id,
-                      std::uint8_t* out10)
+                         std::uint8_t* out10)
 {
     out10[0] = fork_type;
     out10[1] = 0;
@@ -21,7 +24,7 @@ void encode_hot_file_key(std::uint8_t fork_type, std::uint32_t temperature, std:
 }
 
 int hot_file_key_compare(const std::uint8_t* a, std::uint16_t a_len, const std::uint8_t* b,
-                      std::uint16_t b_len, void* /*ctx*/)
+                         std::uint16_t b_len, void* /*ctx*/)
 {
     if (a_len < k_hot_file_key_length || b_len < k_hot_file_key_length)
     {
@@ -35,7 +38,7 @@ int hot_file_key_compare(const std::uint8_t* a, std::uint16_t a_len, const std::
         }
         return std::memcmp(a, b, a_len);
     }
-    // Order: temperature, fileID, forkType (Apple hfc_comparekeys).
+    // Order: temperature, file_id, fork_type (Apple hfc_comparekeys).
     const std::uint32_t at = load_be32(a + 2);
     const std::uint32_t bt = load_be32(b + 2);
     if (at < bt)
@@ -67,6 +70,7 @@ int hot_file_key_compare(const std::uint8_t* a, std::uint16_t a_len, const std::
     return 0;
 }
 
+// ── info ─────────────────────────────────────────────────────
 void encode_hot_files_info(const hot_files_info& info, std::uint8_t* out32)
 {
     store_be32(out32 + 0, info.magic);
@@ -93,3 +97,4 @@ void decode_hot_files_info(const std::uint8_t* in32, hot_files_info& out)
 
 } // namespace hfsplus
 } // namespace fs
+} // namespace elysium

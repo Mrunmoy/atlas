@@ -5,16 +5,20 @@
 
 #include <cstring>
 
+namespace elysium
+{
 namespace fs
 {
+// ── file-local ───────────────────────────────────────────────
 namespace
 {
 const volume_ops* s_backends[k_file_system_type_count] = {};
 }
 
+// ── registry ─────────────────────────────────────────────────
 void register_backend(file_system_type type, const volume_ops* ops)
 {
-    const auto index = static_cast<std::uint32_t>(type);
+    const std::uint32_t index = static_cast<std::uint32_t>(type);
     if (index >= k_file_system_type_count || ops == nullptr)
     {
         return;
@@ -25,7 +29,7 @@ void register_backend(file_system_type type, const volume_ops* ops)
 
 const volume_ops* backend(file_system_type type)
 {
-    const auto index = static_cast<std::uint32_t>(type);
+    const std::uint32_t index = static_cast<std::uint32_t>(type);
     if (index >= k_file_system_type_count)
     {
         return nullptr;
@@ -63,3 +67,4 @@ std::int32_t parse_file_system_type(const char* name, file_system_type* out)
 }
 
 } // namespace fs
+} // namespace elysium

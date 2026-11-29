@@ -5,6 +5,8 @@
 
 #include "hal/rtc.hpp"
 
+namespace elysium
+{
 namespace fs
 {
 namespace hfsplus
@@ -40,8 +42,10 @@ std::uint8_t days_in_month(std::uint16_t year, std::uint8_t month)
 }
 } // namespace
 
+// ── convert ──────────────────────────────────────────────────
 std::uint32_t mac_time::from_calendar(std::uint16_t year, std::uint8_t month, std::uint8_t day,
-                                    std::uint8_t hours, std::uint8_t minutes, std::uint8_t seconds)
+                                      std::uint8_t hours, std::uint8_t minutes,
+                                      std::uint8_t seconds)
 {
     if (year < 1904 || month < 1 || month > 12 || day < 1 || hours > 23 || minutes > 59 ||
         seconds > 59)
@@ -72,17 +76,17 @@ std::uint32_t mac_time::from_calendar(std::uint16_t year, std::uint8_t month, st
 
 std::uint32_t mac_time::now()
 {
-    if (!hal::rtc_is_ready())
+    if (!::elysium::hal::rtc_is_ready())
     {
         return k_fallback;
     }
 
     // STM32F2/F4: reading TR locks calendar shadows until DR is read.
     // Always fetch time first, then date, so midnight crossings stay coherent.
-    hal::rtc_time time{};
-    hal::rtc_date date{};
-    hal::rtc_get_time(time);
-    hal::rtc_get_date(date);
+    ::elysium::hal::rtc_time time{};
+    ::elysium::hal::rtc_date date{};
+    ::elysium::hal::rtc_get_time(time);
+    ::elysium::hal::rtc_get_date(date);
 
     // HAL year is offset from 2000 (0-99).
     const std::uint16_t year = static_cast<std::uint16_t>(2000u + date.year);
@@ -90,3 +94,4 @@ std::uint32_t mac_time::now()
 }
 } // namespace hfsplus
 } // namespace fs
+} // namespace elysium

@@ -10,6 +10,7 @@
 #include <array>
 #include <cstring>
 
+// ── file-local ───────────────────────────────────────────────
 namespace
 {
 void store_le32(std::uint8_t* p, std::uint32_t v)
@@ -30,17 +31,17 @@ void store_be32(std::uint8_t* p, std::uint32_t v)
 
 // A minimal, hand-built (not really zlib-compressed) type-4 resource
 // buffer using the "stored" marker (0xFF + raw bytes) for its one block,
-// so decodeZlibResource's bounds checks can be exercised precisely
+// so decode_zlib_resource's bounds checks can be exercised precisely
 // without needing a real zlib bitstream. Valid as constructed; each test
 // below corrupts exactly one field.
 std::array<std::uint8_t, 40> make_valid_zlib_resource_buf()
 {
     std::array<std::uint8_t, 40> rsrc{};
-    store_be32(rsrc.data() + 0, 12);               // headerSize (big-endian)
-    store_le32(rsrc.data() + 16, 1);               // numBlocks (table = 16)
-    store_le32(rsrc.data() + 20, 12);              // entry0.off (relative to table)
-    store_le32(rsrc.data() + 24, 5);               // entry0.sz (1 marker + 4 payload)
-    rsrc[28] = fs::hfsplus::k_decmpfs_stored_marker; // block at table(16)+off(12) = 28
+    store_be32(rsrc.data() + 0, 12);                          // header_size (big-endian)
+    store_le32(rsrc.data() + 16, 1);                          // num_blocks (table = 16)
+    store_le32(rsrc.data() + 20, 12);                         // entry0.off (relative to table)
+    store_le32(rsrc.data() + 24, 5);                          // entry0.sz (1 marker + 4 payload)
+    rsrc[28] = elysium::fs::hfsplus::k_decmpfs_stored_marker; // block at table(16)+off(12) = 28
     rsrc[29] = 'A';
     rsrc[30] = 'B';
     rsrc[31] = 'C';
@@ -48,42 +49,46 @@ std::array<std::uint8_t, 40> make_valid_zlib_resource_buf()
     return rsrc;
 }
 
+// ── fixture ──────────────────────────────────────────────────
 class decmpfs_acl_test : public ::testing::Test
 {
 protected:
     void SetUp() override
     {
-        test::init_mock_disk(2048);
-        ASSERT_EQ(m_vol.bind(&test::g_mock_block_dev), fs::k_fs_ok);
-        ASSERT_EQ(m_vol.format(), fs::k_fs_ok);
-        ASSERT_EQ(m_vol.mount(), fs::k_fs_ok);
+        elysium::test::init_mock_disk(2048);
+        ASSERT_EQ(m_vol.bind(&elysium::test::g_mock_block_dev), elysium::fs::k_fs_ok);
+        ASSERT_EQ(m_vol.format(), elysium::fs::k_fs_ok);
+        ASSERT_EQ(m_vol.mount(), elysium::fs::k_fs_ok);
     }
 
     void TearDown() override
     {
         if (m_vol.is_mounted())
         {
-            (void)m_vol.unmount();
+            const std::int32_t unmounted = m_vol.unmount();
+            EXPECT_TRUE(unmounted == elysium::fs::k_fs_ok ||
+                        unmounted == elysium::fs::k_fs_err_not_mounted);
         }
     }
 
-    fs::hfsplus::hfs_plus_volume m_vol;
+    elysium::fs::hfsplus::hfs_plus_volume m_vol;
 };
 } // namespace
 
+// ── cases ────────────────────────────────────────────────────
 TEST(decmpfs_unit, encode_decode_type1)
 {
     const char payload[] = "hello-decmpfs";
     std::array<std::uint8_t, 64> attr{};
     std::uint32_t attr_len = 0;
-    ASSERT_EQ(fs::hfsplus::encode_decmpfs_type1(reinterpret_cast<const std::uint8_t*>(payload),
-                                              static_cast<std::uint32_t>(sizeof(payload) - 1),
-                                              attr.data(), static_cast<std::uint32_t>(attr.size()),
-                                              attr_len),
-              fs::k_fs_ok);
+    ASSERT_EQ(elysium::fs::hfsplus::encode_decmpfs_type1(
+                  reinterpret_cast<const std::uint8_t*>(payload),
+                  static_cast<std::uint32_t>(sizeof(payload) - 1), attr.data(),
+                  static_cast<std::uint32_t>(attr.size()), attr_len),
+              elysium::fs::k_fs_ok);
 
     std::array<std::uint8_t, 64> out{};
-    const std::int32_t n = fs::hfsplus::decompress_decmpfs_inline(
+    const std::int32_t n = elysium::fs::hfsplus::decompress_decmpfs_inline(
         attr.data(), attr_len, out.data(), static_cast<std::uint32_t>(out.size()));
     ASSERT_EQ(n, static_cast<std::int32_t>(sizeof(payload) - 1));
     EXPECT_EQ(std::memcmp(out.data(), payload, sizeof(payload) - 1), 0);
@@ -99,11 +104,12 @@ TEST(decmpfs_unit, type1_near_eight_ki_b_cache_cap)
     }
     std::array<std::uint8_t, k_len + 32> attr{};
     std::uint32_t attr_len = 0;
-    ASSERT_EQ(fs::hfsplus::encode_decmpfs_type1(payload.data(), k_len, attr.data(),
-                                              static_cast<std::uint32_t>(attr.size()), attr_len),
-              fs::k_fs_ok);
-    std::array<std::uint8_t, fs::hfsplus::k_decmpfs_max_uncompressed> out{};
-    const std::int32_t n = fs::hfsplus::decompress_decmpfs_inline(
+    ASSERT_EQ(elysium::fs::hfsplus::encode_decmpfs_type1(payload.data(), k_len, attr.data(),
+                                                         static_cast<std::uint32_t>(attr.size()),
+                                                         attr_len),
+              elysium::fs::k_fs_ok);
+    std::array<std::uint8_t, elysium::fs::hfsplus::k_decmpfs_max_uncompressed> out{};
+    const std::int32_t n = elysium::fs::hfsplus::decompress_decmpfs_inline(
         attr.data(), attr_len, out.data(), static_cast<std::uint32_t>(out.size()));
     ASSERT_EQ(n, static_cast<std::int32_t>(k_len));
     EXPECT_EQ(std::memcmp(out.data(), payload.data(), k_len), 0);
@@ -114,14 +120,14 @@ TEST(decmpfs_unit, encode_decode_type3_stored_marker)
     const char payload[] = "stored-not-zlib";
     std::array<std::uint8_t, 64> attr{};
     std::uint32_t attr_len = 0;
-    ASSERT_EQ(fs::hfsplus::encode_decmpfs_type3_stored(
+    ASSERT_EQ(elysium::fs::hfsplus::encode_decmpfs_type3_stored(
                   reinterpret_cast<const std::uint8_t*>(payload),
                   static_cast<std::uint32_t>(sizeof(payload) - 1), attr.data(),
                   static_cast<std::uint32_t>(attr.size()), attr_len),
-              fs::k_fs_ok);
+              elysium::fs::k_fs_ok);
 
     std::array<std::uint8_t, 64> out{};
-    const std::int32_t n = fs::hfsplus::decompress_decmpfs_inline(
+    const std::int32_t n = elysium::fs::hfsplus::decompress_decmpfs_inline(
         attr.data(), attr_len, out.data(), static_cast<std::uint32_t>(out.size()));
     ASSERT_EQ(n, static_cast<std::int32_t>(sizeof(payload) - 1));
     EXPECT_EQ(std::memcmp(out.data(), payload, sizeof(payload) - 1), 0);
@@ -143,7 +149,7 @@ TEST(decmpfs_unit, encode_decode_type3_zlib)
     const std::uint32_t attr_len = 16u + static_cast<std::uint32_t>(sizeof(zbytes));
 
     std::array<std::uint8_t, 64> out{};
-    const std::int32_t n = fs::hfsplus::decompress_decmpfs_inline(
+    const std::int32_t n = elysium::fs::hfsplus::decompress_decmpfs_inline(
         attr.data(), attr_len, out.data(), static_cast<std::uint32_t>(out.size()));
     ASSERT_EQ(n, static_cast<std::int32_t>(sizeof(payload) - 1));
     EXPECT_EQ(std::memcmp(out.data(), payload, sizeof(payload) - 1), 0);
@@ -161,9 +167,9 @@ TEST(decmpfs_unit, corrupt_zlib_type3_rejected)
     attr[16] = 0x78;
     attr[17] = 0x9c;
     std::array<std::uint8_t, 16> out{};
-    EXPECT_EQ(fs::hfsplus::decompress_decmpfs_inline(attr, 24, out.data(),
-                                                   static_cast<std::uint32_t>(out.size())),
-              fs::k_fs_err_corrupt);
+    EXPECT_EQ(elysium::fs::hfsplus::decompress_decmpfs_inline(
+                  attr, 24, out.data(), static_cast<std::uint32_t>(out.size())),
+              elysium::fs::k_fs_err_corrupt);
 }
 
 TEST(decmpfs_unit, encode_decode_type7_lzvn)
@@ -182,7 +188,7 @@ TEST(decmpfs_unit, encode_decode_type7_lzvn)
     const std::uint32_t attr_len = 16u + static_cast<std::uint32_t>(sizeof(lzvn));
 
     std::array<std::uint8_t, 64> out{};
-    const std::int32_t n = fs::hfsplus::decompress_decmpfs_inline(
+    const std::int32_t n = elysium::fs::hfsplus::decompress_decmpfs_inline(
         attr.data(), attr_len, out.data(), static_cast<std::uint32_t>(out.size()));
     ASSERT_EQ(n, static_cast<std::int32_t>(sizeof(payload) - 1));
     EXPECT_EQ(std::memcmp(out.data(), payload, sizeof(payload) - 1), 0);
@@ -198,12 +204,12 @@ TEST(decmpfs_unit, encode_decode_type7_lzvn_stored_marker)
     attr[3] = 'c';
     attr[4] = 7;
     attr[8] = static_cast<std::uint8_t>(sizeof(payload) - 1);
-    attr[16] = fs::hfsplus::k_decmpfs_lzvn_stored_marker;
+    attr[16] = elysium::fs::hfsplus::k_decmpfs_lzvn_stored_marker;
     std::memcpy(attr.data() + 17, payload, sizeof(payload) - 1);
     const std::uint32_t attr_len = 17u + static_cast<std::uint32_t>(sizeof(payload) - 1);
 
     std::array<std::uint8_t, 64> out{};
-    const std::int32_t n = fs::hfsplus::decompress_decmpfs_inline(
+    const std::int32_t n = elysium::fs::hfsplus::decompress_decmpfs_inline(
         attr.data(), attr_len, out.data(), static_cast<std::uint32_t>(out.size()));
     ASSERT_EQ(n, static_cast<std::int32_t>(sizeof(payload) - 1));
     EXPECT_EQ(std::memcmp(out.data(), payload, sizeof(payload) - 1), 0);
@@ -226,7 +232,7 @@ TEST(decmpfs_unit, encode_decode_type11_lzfse)
     const std::uint32_t attr_len = 16u + static_cast<std::uint32_t>(sizeof(lzfse));
 
     std::array<std::uint8_t, 64> out{};
-    const std::int32_t n = fs::hfsplus::decompress_decmpfs_inline(
+    const std::int32_t n = elysium::fs::hfsplus::decompress_decmpfs_inline(
         attr.data(), attr_len, out.data(), static_cast<std::uint32_t>(out.size()));
     ASSERT_EQ(n, static_cast<std::int32_t>(sizeof(payload) - 1));
     EXPECT_EQ(std::memcmp(out.data(), payload, sizeof(payload) - 1), 0);
@@ -254,8 +260,8 @@ TEST(decmpfs_unit, decode_type4_zlib_resource)
         45, 42, 46, 74, 214, 45, 169, 44,  72,  53, 1,   0,   89,  126, 7,   253};
 
     std::array<std::uint8_t, 64> out{};
-    const std::int32_t n = fs::hfsplus::decompress_decmpfs_resource(
-        fs::hfsplus::k_decmpfs_type_zlib_resource, sizeof(payload) - 1, rsrc,
+    const std::int32_t n = elysium::fs::hfsplus::decompress_decmpfs_resource(
+        elysium::fs::hfsplus::k_decmpfs_type_zlib_resource, sizeof(payload) - 1, rsrc,
         static_cast<std::uint32_t>(sizeof(rsrc)), out.data(),
         static_cast<std::uint32_t>(out.size()));
     ASSERT_EQ(n, static_cast<std::int32_t>(sizeof(payload) - 1));
@@ -269,8 +275,8 @@ TEST(decmpfs_unit, decode_type8_lzvn_resource)
                                  108, 108, 111, 45,  108, 122, 118, 110, 45,  100, 101, 99,
                                  109, 112, 102, 115, 6,   0,   0,   0,   0,   0,   0,   0};
     std::array<std::uint8_t, 64> out{};
-    const std::int32_t n = fs::hfsplus::decompress_decmpfs_resource(
-        fs::hfsplus::k_decmpfs_type_lzvn_resource, sizeof(payload) - 1, rsrc,
+    const std::int32_t n = elysium::fs::hfsplus::decompress_decmpfs_resource(
+        elysium::fs::hfsplus::k_decmpfs_type_lzvn_resource, sizeof(payload) - 1, rsrc,
         static_cast<std::uint32_t>(sizeof(rsrc)), out.data(),
         static_cast<std::uint32_t>(out.size()));
     ASSERT_EQ(n, static_cast<std::int32_t>(sizeof(payload) - 1));
@@ -284,8 +290,8 @@ TEST(decmpfs_unit, decode_type12_lzfse_resource)
                                  0,  0,   0,   104, 101, 108, 108, 111, 45, 108, 122, 118, 110,
                                  45, 100, 101, 99,  109, 112, 102, 115, 98, 118, 120, 36};
     std::array<std::uint8_t, 64> out{};
-    const std::int32_t n = fs::hfsplus::decompress_decmpfs_resource(
-        fs::hfsplus::k_decmpfs_type_lzfse_resource, sizeof(payload) - 1, rsrc,
+    const std::int32_t n = elysium::fs::hfsplus::decompress_decmpfs_resource(
+        elysium::fs::hfsplus::k_decmpfs_type_lzfse_resource, sizeof(payload) - 1, rsrc,
         static_cast<std::uint32_t>(sizeof(rsrc)), out.data(),
         static_cast<std::uint32_t>(out.size()));
     ASSERT_EQ(n, static_cast<std::int32_t>(sizeof(payload) - 1));
@@ -294,81 +300,81 @@ TEST(decmpfs_unit, decode_type12_lzfse_resource)
 
 TEST(decmpfs_unit, decode_zlib_resource_round_trips_hand_built_stored_buffer)
 {
-    // Sanity check for makeValidZlibResourceBuf() itself before the
+    // Sanity check for make_valid_zlib_resource_buf() itself before the
     // corrupted variants below trust it as a known-good baseline.
-    auto rsrc = make_valid_zlib_resource_buf();
+    std::array<std::uint8_t, 40> rsrc = make_valid_zlib_resource_buf();
     std::array<std::uint8_t, 8> out{};
-    const std::int32_t n =
-        fs::hfsplus::decompress_decmpfs_resource(fs::hfsplus::k_decmpfs_type_zlib_resource, 4,
-                                               rsrc.data(), static_cast<std::uint32_t>(rsrc.size()),
-                                               out.data(), static_cast<std::uint32_t>(out.size()));
+    const std::int32_t n = elysium::fs::hfsplus::decompress_decmpfs_resource(
+        elysium::fs::hfsplus::k_decmpfs_type_zlib_resource, 4, rsrc.data(),
+        static_cast<std::uint32_t>(rsrc.size()), out.data(),
+        static_cast<std::uint32_t>(out.size()));
     ASSERT_EQ(n, 4);
     EXPECT_EQ(std::memcmp(out.data(), "ABCD", 4), 0);
 }
 
 TEST(decmpfs_unit, decode_zlib_resource_rejects_oversized_header_size)
 {
-    // P3-2: headerSize declared larger than the buffer itself.
-    auto rsrc = make_valid_zlib_resource_buf();
+    // P3-2: header_size declared larger than the buffer itself.
+    std::array<std::uint8_t, 40> rsrc = make_valid_zlib_resource_buf();
     store_be32(rsrc.data() + 0, 999);
     std::array<std::uint8_t, 8> out{};
-    EXPECT_LT(
-        fs::hfsplus::decompress_decmpfs_resource(fs::hfsplus::k_decmpfs_type_zlib_resource, 4,
-                                               rsrc.data(), static_cast<std::uint32_t>(rsrc.size()),
-                                               out.data(), static_cast<std::uint32_t>(out.size())),
-        0);
+    EXPECT_LT(elysium::fs::hfsplus::decompress_decmpfs_resource(
+                  elysium::fs::hfsplus::k_decmpfs_type_zlib_resource, 4, rsrc.data(),
+                  static_cast<std::uint32_t>(rsrc.size()), out.data(),
+                  static_cast<std::uint32_t>(out.size())),
+              0);
 }
 
 TEST(decmpfs_unit, decode_zlib_resource_rejects_num_blocks_above_maximum)
 {
-    // P3-2: numBlocks > 256 (the codec's own cap).
-    auto rsrc = make_valid_zlib_resource_buf();
+    // P3-2: num_blocks > 256 (the codec's own cap).
+    std::array<std::uint8_t, 40> rsrc = make_valid_zlib_resource_buf();
     store_le32(rsrc.data() + 16, 300);
     std::array<std::uint8_t, 8> out{};
-    EXPECT_LT(
-        fs::hfsplus::decompress_decmpfs_resource(fs::hfsplus::k_decmpfs_type_zlib_resource, 4,
-                                               rsrc.data(), static_cast<std::uint32_t>(rsrc.size()),
-                                               out.data(), static_cast<std::uint32_t>(out.size())),
-        0);
+    EXPECT_LT(elysium::fs::hfsplus::decompress_decmpfs_resource(
+                  elysium::fs::hfsplus::k_decmpfs_type_zlib_resource, 4, rsrc.data(),
+                  static_cast<std::uint32_t>(rsrc.size()), out.data(),
+                  static_cast<std::uint32_t>(out.size())),
+              0);
 }
 
 TEST(decmpfs_unit, decode_zlib_resource_rejects_block_table_entry_offset_past_end)
 {
-    // P3-2: a block table entry whose off walks past rsrcLen.
-    auto rsrc = make_valid_zlib_resource_buf();
+    // P3-2: a block table entry whose off walks past rsrc_len.
+    std::array<std::uint8_t, 40> rsrc = make_valid_zlib_resource_buf();
     store_le32(rsrc.data() + 20, 999);
     std::array<std::uint8_t, 8> out{};
-    EXPECT_LT(
-        fs::hfsplus::decompress_decmpfs_resource(fs::hfsplus::k_decmpfs_type_zlib_resource, 4,
-                                               rsrc.data(), static_cast<std::uint32_t>(rsrc.size()),
-                                               out.data(), static_cast<std::uint32_t>(out.size())),
-        0);
+    EXPECT_LT(elysium::fs::hfsplus::decompress_decmpfs_resource(
+                  elysium::fs::hfsplus::k_decmpfs_type_zlib_resource, 4, rsrc.data(),
+                  static_cast<std::uint32_t>(rsrc.size()), out.data(),
+                  static_cast<std::uint32_t>(out.size())),
+              0);
 }
 
 TEST(decmpfs_unit, decode_zlib_resource_rejects_block_table_entry_size_past_end)
 {
-    // P3-2: a block table entry whose sz walks past rsrcLen.
-    auto rsrc = make_valid_zlib_resource_buf();
+    // P3-2: a block table entry whose sz walks past rsrc_len.
+    std::array<std::uint8_t, 40> rsrc = make_valid_zlib_resource_buf();
     store_le32(rsrc.data() + 24, 999);
     std::array<std::uint8_t, 8> out{};
-    EXPECT_LT(
-        fs::hfsplus::decompress_decmpfs_resource(fs::hfsplus::k_decmpfs_type_zlib_resource, 4,
-                                               rsrc.data(), static_cast<std::uint32_t>(rsrc.size()),
-                                               out.data(), static_cast<std::uint32_t>(out.size())),
-        0);
+    EXPECT_LT(elysium::fs::hfsplus::decompress_decmpfs_resource(
+                  elysium::fs::hfsplus::k_decmpfs_type_zlib_resource, 4, rsrc.data(),
+                  static_cast<std::uint32_t>(rsrc.size()), out.data(),
+                  static_cast<std::uint32_t>(out.size())),
+              0);
 }
 
 TEST(decmpfs_unit, decode_chunked_resource_rejects_header_size_below_minimum)
 {
-    // P3-2 (type 8/12 slot table): headerSize < 8.
+    // P3-2 (type 8/12 slot table): header_size < 8.
     std::array<std::uint8_t, 16> rsrc{};
     store_le32(rsrc.data(), 4);
     std::array<std::uint8_t, 8> out{};
-    EXPECT_LT(
-        fs::hfsplus::decompress_decmpfs_resource(fs::hfsplus::k_decmpfs_type_lzvn_resource, 4,
-                                               rsrc.data(), static_cast<std::uint32_t>(rsrc.size()),
-                                               out.data(), static_cast<std::uint32_t>(out.size())),
-        0);
+    EXPECT_LT(elysium::fs::hfsplus::decompress_decmpfs_resource(
+                  elysium::fs::hfsplus::k_decmpfs_type_lzvn_resource, 4, rsrc.data(),
+                  static_cast<std::uint32_t>(rsrc.size()), out.data(),
+                  static_cast<std::uint32_t>(out.size())),
+              0);
 }
 
 TEST(decmpfs_unit, decode_chunked_resource_rejects_header_size_not_multiple_of_four)
@@ -376,11 +382,11 @@ TEST(decmpfs_unit, decode_chunked_resource_rejects_header_size_not_multiple_of_f
     std::array<std::uint8_t, 16> rsrc{};
     store_le32(rsrc.data(), 9);
     std::array<std::uint8_t, 8> out{};
-    EXPECT_LT(
-        fs::hfsplus::decompress_decmpfs_resource(fs::hfsplus::k_decmpfs_type_lzvn_resource, 4,
-                                               rsrc.data(), static_cast<std::uint32_t>(rsrc.size()),
-                                               out.data(), static_cast<std::uint32_t>(out.size())),
-        0);
+    EXPECT_LT(elysium::fs::hfsplus::decompress_decmpfs_resource(
+                  elysium::fs::hfsplus::k_decmpfs_type_lzvn_resource, 4, rsrc.data(),
+                  static_cast<std::uint32_t>(rsrc.size()), out.data(),
+                  static_cast<std::uint32_t>(out.size())),
+              0);
 }
 
 TEST(decmpfs_unit, decode_chunked_resource_rejects_decreasing_slot_end_offset)
@@ -389,115 +395,121 @@ TEST(decmpfs_unit, decode_chunked_resource_rejects_decreasing_slot_end_offset)
     // read cursor (src) -- a decreasing offset -- must be rejected, not
     // treated as a zero/negative-length chunk.
     std::array<std::uint8_t, 16> rsrc{};
-    store_le32(rsrc.data(), 8);     // headerSize = 8, 1 slot, src starts at 8
+    store_le32(rsrc.data(), 8);     // header_size = 8, 1 slot, src starts at 8
     store_le32(rsrc.data() + 4, 3); // slot0.end = 3, less than src (8)
     std::array<std::uint8_t, 8> out{};
-    EXPECT_LT(
-        fs::hfsplus::decompress_decmpfs_resource(fs::hfsplus::k_decmpfs_type_lzvn_resource, 4,
-                                               rsrc.data(), static_cast<std::uint32_t>(rsrc.size()),
-                                               out.data(), static_cast<std::uint32_t>(out.size())),
-        0);
+    EXPECT_LT(elysium::fs::hfsplus::decompress_decmpfs_resource(
+                  elysium::fs::hfsplus::k_decmpfs_type_lzvn_resource, 4, rsrc.data(),
+                  static_cast<std::uint32_t>(rsrc.size()), out.data(),
+                  static_cast<std::uint32_t>(out.size())),
+              0);
 }
 
 TEST(decmpfs_unit, decode_chunked_resource_rejects_slot_end_past_buffer_end)
 {
     std::array<std::uint8_t, 16> rsrc{};
     store_le32(rsrc.data(), 8);
-    store_le32(rsrc.data() + 4, 999); // slot0.end far past rsrcLen
+    store_le32(rsrc.data() + 4, 999); // slot0.end far past rsrc_len
     std::array<std::uint8_t, 8> out{};
-    EXPECT_LT(
-        fs::hfsplus::decompress_decmpfs_resource(fs::hfsplus::k_decmpfs_type_lzfse_resource, 4,
-                                               rsrc.data(), static_cast<std::uint32_t>(rsrc.size()),
-                                               out.data(), static_cast<std::uint32_t>(out.size())),
-        0);
+    EXPECT_LT(elysium::fs::hfsplus::decompress_decmpfs_resource(
+                  elysium::fs::hfsplus::k_decmpfs_type_lzfse_resource, 4, rsrc.data(),
+                  static_cast<std::uint32_t>(rsrc.size()), out.data(),
+                  static_cast<std::uint32_t>(out.size())),
+              0);
 }
 
 TEST(decmpfs_unit, parse_decmpfs_header_rejects_bad_magic)
 {
-    std::array<std::uint8_t, fs::hfsplus::k_decmpfs_header_size> attr{};
-    store_le32(attr.data(), 0xDEADBEEFu); // not kDecmpfsMagic
-    fs::hfsplus::decmpfs_header out{};
-    EXPECT_EQ(
-        fs::hfsplus::parse_decmpfs_header(attr.data(), static_cast<std::uint32_t>(attr.size()), out),
-        fs::k_fs_err_corrupt);
+    std::array<std::uint8_t, elysium::fs::hfsplus::k_decmpfs_header_size> attr{};
+    store_le32(attr.data(), 0xDEADBEEFu); // not k_decmpfs_magic
+    elysium::fs::hfsplus::decmpfs_header out{};
+    EXPECT_EQ(elysium::fs::hfsplus::parse_decmpfs_header(
+                  attr.data(), static_cast<std::uint32_t>(attr.size()), out),
+              elysium::fs::k_fs_err_corrupt);
 }
 
 TEST(decmpfs_unit, parse_decmpfs_header_rejects_attr_len_below_minimum)
 {
-    std::array<std::uint8_t, fs::hfsplus::k_decmpfs_header_size - 1> attr{};
-    fs::hfsplus::decmpfs_header out{};
-    EXPECT_EQ(
-        fs::hfsplus::parse_decmpfs_header(attr.data(), static_cast<std::uint32_t>(attr.size()), out),
-        fs::k_fs_err_corrupt);
+    std::array<std::uint8_t, elysium::fs::hfsplus::k_decmpfs_header_size - 1> attr{};
+    elysium::fs::hfsplus::decmpfs_header out{};
+    EXPECT_EQ(elysium::fs::hfsplus::parse_decmpfs_header(
+                  attr.data(), static_cast<std::uint32_t>(attr.size()), out),
+              elysium::fs::k_fs_err_corrupt);
 }
 
 TEST(decmpfs_unit, parse_decmpfs_header_rejects_uncompressed_size_above_maximum)
 {
-    std::array<std::uint8_t, fs::hfsplus::k_decmpfs_header_size> attr{};
-    store_le32(attr.data(), fs::hfsplus::k_decmpfs_magic);
-    store_le32(attr.data() + 4, fs::hfsplus::k_decmpfs_type_uncompressed_inline);
+    std::array<std::uint8_t, elysium::fs::hfsplus::k_decmpfs_header_size> attr{};
+    store_le32(attr.data(), elysium::fs::hfsplus::k_decmpfs_magic);
+    store_le32(attr.data() + 4, elysium::fs::hfsplus::k_decmpfs_type_uncompressed_inline);
     const std::uint64_t too_large =
-        static_cast<std::uint64_t>(fs::hfsplus::k_decmpfs_max_uncompressed) + 1u;
-    for (int i = 0; i < 8; ++i)
+        static_cast<std::uint64_t>(elysium::fs::hfsplus::k_decmpfs_max_uncompressed) + 1u;
+    for (std::size_t i = 0; i < 8u; ++i)
     {
         attr[8 + i] = static_cast<std::uint8_t>(too_large >> (8 * i));
     }
-    fs::hfsplus::decmpfs_header out{};
-    EXPECT_EQ(
-        fs::hfsplus::parse_decmpfs_header(attr.data(), static_cast<std::uint32_t>(attr.size()), out),
-        fs::k_fs_err_invalid);
+    elysium::fs::hfsplus::decmpfs_header out{};
+    EXPECT_EQ(elysium::fs::hfsplus::parse_decmpfs_header(
+                  attr.data(), static_cast<std::uint32_t>(attr.size()), out),
+              elysium::fs::k_fs_err_invalid);
 }
 
 TEST_F(decmpfs_acl_test, read_type1_decmpfs_file)
 {
-    ASSERT_GE(m_vol.open("/c.txt", fs::k_fs_create | fs::k_fs_write | fs::k_fs_read), 0);
-    ASSERT_EQ(m_vol.close(0), fs::k_fs_ok);
+    ASSERT_GE(m_vol.open("/c.txt", elysium::fs::k_fs_create | elysium::fs::k_fs_write |
+                                       elysium::fs::k_fs_read),
+              0);
+    ASSERT_EQ(m_vol.close(0), elysium::fs::k_fs_ok);
 
     const char payload[] = "transparent";
     std::array<std::uint8_t, 64> attr{};
     std::uint32_t attr_len = 0;
-    ASSERT_EQ(fs::hfsplus::encode_decmpfs_type1(reinterpret_cast<const std::uint8_t*>(payload),
-                                              static_cast<std::uint32_t>(sizeof(payload) - 1),
-                                              attr.data(), static_cast<std::uint32_t>(attr.size()),
-                                              attr_len),
-              fs::k_fs_ok);
-    ASSERT_EQ(m_vol.setxattr("/c.txt", fs::hfsplus::k_decmpfs_xattr_name, attr.data(), attr_len),
-              fs::k_fs_ok);
+    ASSERT_EQ(elysium::fs::hfsplus::encode_decmpfs_type1(
+                  reinterpret_cast<const std::uint8_t*>(payload),
+                  static_cast<std::uint32_t>(sizeof(payload) - 1), attr.data(),
+                  static_cast<std::uint32_t>(attr.size()), attr_len),
+              elysium::fs::k_fs_ok);
+    ASSERT_EQ(
+        m_vol.setxattr("/c.txt", elysium::fs::hfsplus::k_decmpfs_xattr_name, attr.data(), attr_len),
+        elysium::fs::k_fs_ok);
 
-    fs::file_stat st{};
-    ASSERT_EQ(m_vol.stat("/c.txt", st), fs::k_fs_ok);
+    elysium::fs::file_stat st{};
+    ASSERT_EQ(m_vol.stat("/c.txt", st), elysium::fs::k_fs_ok);
     EXPECT_EQ(st.size, static_cast<std::uint32_t>(sizeof(payload) - 1));
 
-    const std::int32_t h = m_vol.open("/c.txt", fs::k_fs_read);
+    const std::int32_t h = m_vol.open("/c.txt", elysium::fs::k_fs_read);
     ASSERT_GE(h, 0);
     char buf[32] = {};
     EXPECT_EQ(m_vol.read(h, reinterpret_cast<std::uint8_t*>(buf), sizeof(buf)),
               static_cast<std::int32_t>(sizeof(payload) - 1));
     EXPECT_STREQ(buf, payload);
-    ASSERT_EQ(m_vol.close(h), fs::k_fs_ok);
+    ASSERT_EQ(m_vol.close(h), elysium::fs::k_fs_ok);
 }
 
 TEST_F(decmpfs_acl_test, write_path_stays_uncompressed)
 {
     const char msg[] = "plain-write";
-    const std::int32_t h = m_vol.open("/plain.txt", fs::k_fs_create | fs::k_fs_write | fs::k_fs_read);
+    const std::int32_t h = m_vol.open(
+        "/plain.txt", elysium::fs::k_fs_create | elysium::fs::k_fs_write | elysium::fs::k_fs_read);
     ASSERT_GE(h, 0);
     ASSERT_EQ(m_vol.write(h, reinterpret_cast<const std::uint8_t*>(msg),
                           static_cast<std::uint32_t>(sizeof(msg) - 1)),
               static_cast<std::int32_t>(sizeof(msg) - 1));
-    ASSERT_EQ(m_vol.close(h), fs::k_fs_ok);
+    ASSERT_EQ(m_vol.close(h), elysium::fs::k_fs_ok);
 
-    EXPECT_EQ(m_vol.getxattr("/plain.txt", fs::hfsplus::k_decmpfs_xattr_name, nullptr, 0),
-              fs::k_fs_err_not_found);
+    EXPECT_EQ(m_vol.getxattr("/plain.txt", elysium::fs::hfsplus::k_decmpfs_xattr_name, nullptr, 0),
+              elysium::fs::k_fs_err_not_found);
 }
 
 TEST_F(decmpfs_acl_test, acl_blob_round_trip)
 {
-    ASSERT_GE(m_vol.open("/acl.txt", fs::k_fs_create | fs::k_fs_write | fs::k_fs_read), 0);
-    ASSERT_EQ(m_vol.close(0), fs::k_fs_ok);
+    ASSERT_GE(m_vol.open("/acl.txt", elysium::fs::k_fs_create | elysium::fs::k_fs_write |
+                                         elysium::fs::k_fs_read),
+              0);
+    ASSERT_EQ(m_vol.close(0), elysium::fs::k_fs_ok);
 
     const std::uint8_t blob[] = {0x01, 0x02, 0xaa, 0xbb, 0xcc};
-    ASSERT_EQ(m_vol.set_acl_blob("/acl.txt", blob, sizeof(blob)), fs::k_fs_ok);
+    ASSERT_EQ(m_vol.set_acl_blob("/acl.txt", blob, sizeof(blob)), elysium::fs::k_fs_ok);
 
     std::array<std::uint8_t, 16> out{};
     const std::int32_t n =
@@ -505,14 +517,17 @@ TEST_F(decmpfs_acl_test, acl_blob_round_trip)
     ASSERT_EQ(n, static_cast<std::int32_t>(sizeof(blob)));
     EXPECT_EQ(std::memcmp(out.data(), blob, sizeof(blob)), 0);
 
-    EXPECT_EQ(m_vol.getxattr("/acl.txt", fs::hfsplus::k_acl_security_xattr_name, nullptr, 0),
-              static_cast<std::int32_t>(sizeof(blob)));
+    EXPECT_EQ(
+        m_vol.getxattr("/acl.txt", elysium::fs::hfsplus::k_acl_security_xattr_name, nullptr, 0),
+        static_cast<std::int32_t>(sizeof(blob)));
 }
 
 TEST_F(decmpfs_acl_test, read_type4_zlib_resource_file)
 {
-    ASSERT_GE(m_vol.open("/z4.txt", fs::k_fs_create | fs::k_fs_write | fs::k_fs_read), 0);
-    ASSERT_EQ(m_vol.close(0), fs::k_fs_ok);
+    ASSERT_GE(m_vol.open("/z4.txt", elysium::fs::k_fs_create | elysium::fs::k_fs_write |
+                                        elysium::fs::k_fs_read),
+              0);
+    ASSERT_EQ(m_vol.close(0), elysium::fs::k_fs_ok);
 
     const char payload[] = "hello-zlib-rsrc-type4";
     const std::uint8_t rsrc[] = {
@@ -533,26 +548,28 @@ TEST_F(decmpfs_acl_test, read_type4_zlib_resource_file)
         0,  0,  29, 0,  0,   0,  120, 218, 203, 72, 205, 201, 201, 215, 173, 202, 201, 76, 210,
         45, 42, 46, 74, 214, 45, 169, 44,  72,  53, 1,   0,   89,  126, 7,   253};
 
-    const std::int32_t rh = m_vol.open("/z4.txt", fs::k_fs_write | fs::k_fs_read | fs::k_fs_rsrc_fork);
+    const std::int32_t rh = m_vol.open("/z4.txt", elysium::fs::k_fs_write | elysium::fs::k_fs_read |
+                                                      elysium::fs::k_fs_rsrc_fork);
     ASSERT_GE(rh, 0);
     ASSERT_EQ(m_vol.write(rh, rsrc, static_cast<std::uint32_t>(sizeof(rsrc))),
               static_cast<std::int32_t>(sizeof(rsrc)));
-    ASSERT_EQ(m_vol.close(rh), fs::k_fs_ok);
+    ASSERT_EQ(m_vol.close(rh), elysium::fs::k_fs_ok);
 
     std::array<std::uint8_t, 32> attr{};
     std::uint32_t attr_len = 0;
-    ASSERT_EQ(fs::hfsplus::encode_decmpfs_resource_header(
-                  fs::hfsplus::k_decmpfs_type_zlib_resource, sizeof(payload) - 1, attr.data(),
-                  static_cast<std::uint32_t>(attr.size()), attr_len),
-              fs::k_fs_ok);
-    ASSERT_EQ(m_vol.setxattr("/z4.txt", fs::hfsplus::k_decmpfs_xattr_name, attr.data(), attr_len),
-              fs::k_fs_ok);
+    ASSERT_EQ(elysium::fs::hfsplus::encode_decmpfs_resource_header(
+                  elysium::fs::hfsplus::k_decmpfs_type_zlib_resource, sizeof(payload) - 1,
+                  attr.data(), static_cast<std::uint32_t>(attr.size()), attr_len),
+              elysium::fs::k_fs_ok);
+    ASSERT_EQ(m_vol.setxattr("/z4.txt", elysium::fs::hfsplus::k_decmpfs_xattr_name, attr.data(),
+                             attr_len),
+              elysium::fs::k_fs_ok);
 
-    const std::int32_t h = m_vol.open("/z4.txt", fs::k_fs_read);
+    const std::int32_t h = m_vol.open("/z4.txt", elysium::fs::k_fs_read);
     ASSERT_GE(h, 0);
     char buf[40] = {};
     EXPECT_EQ(m_vol.read(h, reinterpret_cast<std::uint8_t*>(buf), sizeof(buf)),
               static_cast<std::int32_t>(sizeof(payload) - 1));
     EXPECT_STREQ(buf, payload);
-    ASSERT_EQ(m_vol.close(h), fs::k_fs_ok);
+    ASSERT_EQ(m_vol.close(h), elysium::fs::k_fs_ok);
 }

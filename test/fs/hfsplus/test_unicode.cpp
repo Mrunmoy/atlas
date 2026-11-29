@@ -8,11 +8,13 @@
 #include <array>
 #include <cstring>
 
+// ── file-local ───────────────────────────────────────────────
 namespace
 {
-using fs::hfsplus::unicode_converter;
+using elysium::fs::hfsplus::unicode_converter;
 } // namespace
 
+// ── cases ────────────────────────────────────────────────────
 TEST(hfs_plus_unicode, utf8_ascii_round_trip)
 {
     const char* ascii = "HelloHFS";
@@ -94,8 +96,8 @@ TEST(hfs_plus_unicode, nfd_decomposes_latin1)
 {
     const std::array<std::uint16_t, 1> nfc = {0x00E9}; // e-acute
     std::array<std::uint16_t, 4> nfd{};
-    const std::uint16_t n = unicode_converter::to_hfs_plus_nfd(nfc.data(), 1, nfd.data(),
-                                                           static_cast<std::uint16_t>(nfd.size()));
+    const std::uint16_t n = unicode_converter::to_hfs_plus_nfd(
+        nfc.data(), 1, nfd.data(), static_cast<std::uint16_t>(nfd.size()));
     ASSERT_EQ(n, 2u);
     EXPECT_EQ(nfd[0], 0x0065);
     EXPECT_EQ(nfd[1], 0x0301);
@@ -140,15 +142,15 @@ TEST(hfs_plus_unicode, nfd_leaves_tn1150_excluded_ranges_alone)
     // U+24B6 CIRCLED LATIN CAPITAL LETTER A (in U+2000-U+2FFF)
     const std::array<std::uint16_t, 1> circled = {0x24B6};
     std::array<std::uint16_t, 4> out{};
-    const std::uint16_t n = unicode_converter::to_hfs_plus_nfd(circled.data(), 1, out.data(),
-                                                           static_cast<std::uint16_t>(out.size()));
+    const std::uint16_t n = unicode_converter::to_hfs_plus_nfd(
+        circled.data(), 1, out.data(), static_cast<std::uint16_t>(out.size()));
     ASSERT_EQ(n, 1u);
     EXPECT_EQ(out[0], 0x24B6);
 
     // U+F900 CJK COMPATIBILITY IDEOGRAPH-F900
     const std::array<std::uint16_t, 1> cjk = {0xF900};
-    const std::uint16_t n2 = unicode_converter::to_hfs_plus_nfd(cjk.data(), 1, out.data(),
-                                                            static_cast<std::uint16_t>(out.size()));
+    const std::uint16_t n2 = unicode_converter::to_hfs_plus_nfd(
+        cjk.data(), 1, out.data(), static_cast<std::uint16_t>(out.size()));
     ASSERT_EQ(n2, 1u);
     EXPECT_EQ(out[0], 0xF900);
 }
@@ -263,8 +265,8 @@ TEST(hfs_plus_unicode, hangul_syllable_decomposes)
     // U+AC00 (가) -> U+1100 U+1161
     const std::array<std::uint16_t, 1> s = {0xAC00};
     std::array<std::uint16_t, 4> out{};
-    const std::uint16_t n = unicode_converter::to_hfs_plus_nfd(s.data(), 1, out.data(),
-                                                           static_cast<std::uint16_t>(out.size()));
+    const std::uint16_t n = unicode_converter::to_hfs_plus_nfd(
+        s.data(), 1, out.data(), static_cast<std::uint16_t>(out.size()));
     ASSERT_EQ(n, 2u);
     EXPECT_EQ(out[0], 0x1100);
     EXPECT_EQ(out[1], 0x1161);
@@ -288,7 +290,7 @@ TEST(hfs_plus_unicode, utf8_rejects_truncated_multi_byte_sequence)
     const char truncated[] = "a\xC2";
     std::array<std::uint16_t, 8> utf16{};
     EXPECT_EQ(unicode_converter::utf8_to_utf16_be(truncated, utf16.data(),
-                                              static_cast<std::uint16_t>(utf16.size())),
+                                                  static_cast<std::uint16_t>(utf16.size())),
               0u);
 }
 
@@ -299,7 +301,7 @@ TEST(hfs_plus_unicode, utf8_rejects_bare_continuation_byte_as_lead_byte)
     const char bare[] = "\x80\x41";
     std::array<std::uint16_t, 8> utf16{};
     EXPECT_EQ(unicode_converter::utf8_to_utf16_be(bare, utf16.data(),
-                                              static_cast<std::uint16_t>(utf16.size())),
+                                                  static_cast<std::uint16_t>(utf16.size())),
               0u);
 }
 
@@ -312,7 +314,7 @@ TEST(hfs_plus_unicode, utf8_rejects_invalid_continuation_byte)
     const char bad[] = "\xC2\x41";
     std::array<std::uint16_t, 8> utf16{};
     EXPECT_EQ(unicode_converter::utf8_to_utf16_be(bad, utf16.data(),
-                                              static_cast<std::uint16_t>(utf16.size())),
+                                                  static_cast<std::uint16_t>(utf16.size())),
               0u);
 }
 
@@ -322,7 +324,7 @@ TEST(hfs_plus_unicode, utf8_rejects_overlong_two_byte_encoding)
     const char overlong[] = "\xC0\x81";
     std::array<std::uint16_t, 8> utf16{};
     EXPECT_EQ(unicode_converter::utf8_to_utf16_be(overlong, utf16.data(),
-                                              static_cast<std::uint16_t>(utf16.size())),
+                                                  static_cast<std::uint16_t>(utf16.size())),
               0u);
 }
 
@@ -330,12 +332,12 @@ TEST(hfs_plus_unicode, utf8_rejects_three_byte_encoding_of_lone_surrogate)
 {
     // P2-13: 0xED 0xA0 0x80 decodes to 0xD800, an unpaired high surrogate --
     // never valid in UTF-8. Previously accepted with no surrogate-validity
-    // check, so utf8ToHfsPlusUtf16 could write a lone surrogate into an
+    // check, so utf8_to_hfs_plus_utf16 could write a lone surrogate into an
     // on-disk catalog name.
     const char surrogate[] = "\xED\xA0\x80";
     std::array<std::uint16_t, 8> utf16{};
     EXPECT_EQ(unicode_converter::utf8_to_utf16_be(surrogate, utf16.data(),
-                                              static_cast<std::uint16_t>(utf16.size())),
+                                                  static_cast<std::uint16_t>(utf16.size())),
               0u);
 }
 
@@ -347,11 +349,11 @@ TEST(hfs_plus_unicode, utf16_be_to_utf8_rejects_lone_surrogate)
     const std::array<std::uint16_t, 1> lone_high = {0xD800};
     char out[8];
     EXPECT_EQ(unicode_converter::utf16_be_to_utf8(lone_high.data(), 1, out, sizeof(out)),
-              fs::k_fs_err_invalid);
+              elysium::fs::k_fs_err_invalid);
 
     const std::array<std::uint16_t, 1> lone_low = {0xDC00};
     EXPECT_EQ(unicode_converter::utf16_be_to_utf8(lone_low.data(), 1, out, sizeof(out)),
-              fs::k_fs_err_invalid);
+              elysium::fs::k_fs_err_invalid);
 }
 
 TEST(hfs_plus_unicode, reorder_canonical_sorts_marks_by_combining_class)
@@ -360,13 +362,13 @@ TEST(hfs_plus_unicode, reorder_canonical_sorts_marks_by_combining_class)
     // combining marks (real CCC 230 then 220) must come out in canonical
     // order (220 before 230). This specifically exercises the
     // U+0316-U+031A CCC=220 fix -- that range previously fell through
-    // combiningClass()'s default "return 0", so reorderCanonical()'s swap
+    // combining_class()'s default "return 0", so reorder_canonical()'s swap
     // condition (c0 != 0 && c1 != 0 && c0 > c1) never fired for it.
     const std::array<std::uint16_t, 3> in = {0x0061, 0x0301, 0x0316};
     std::array<std::uint16_t, 4> out{};
     const std::uint16_t n =
-        unicode_converter::to_hfs_plus_nfd(in.data(), static_cast<std::uint16_t>(in.size()), out.data(),
-                                       static_cast<std::uint16_t>(out.size()));
+        unicode_converter::to_hfs_plus_nfd(in.data(), static_cast<std::uint16_t>(in.size()),
+                                           out.data(), static_cast<std::uint16_t>(out.size()));
     ASSERT_EQ(n, 3u);
     EXPECT_EQ(out[0], 0x0061u);
     EXPECT_EQ(out[1], 0x0316u);
@@ -375,9 +377,9 @@ TEST(hfs_plus_unicode, reorder_canonical_sorts_marks_by_combining_class)
     // The already-canonical order must round-trip unchanged.
     const std::array<std::uint16_t, 3> already = {0x0061, 0x0316, 0x0301};
     std::array<std::uint16_t, 4> out2{};
-    const std::uint16_t n2 =
-        unicode_converter::to_hfs_plus_nfd(already.data(), static_cast<std::uint16_t>(already.size()),
-                                       out2.data(), static_cast<std::uint16_t>(out2.size()));
+    const std::uint16_t n2 = unicode_converter::to_hfs_plus_nfd(
+        already.data(), static_cast<std::uint16_t>(already.size()), out2.data(),
+        static_cast<std::uint16_t>(out2.size()));
     ASSERT_EQ(n2, 3u);
     EXPECT_EQ(out2[0], 0x0061u);
     EXPECT_EQ(out2[1], 0x0316u);

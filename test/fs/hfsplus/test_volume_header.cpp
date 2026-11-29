@@ -8,18 +8,20 @@
 #include <array>
 #include <cstring>
 
+// ── file-local ───────────────────────────────────────────────
 namespace
 {
-using fs::hfsplus::decode_volume_header;
-using fs::hfsplus::encode_volume_header;
-using fs::hfsplus::fork_data;
-using fs::hfsplus::k_default_block_size;
-using fs::hfsplus::k_sig_hfs_plus;
-using fs::hfsplus::k_version_hfs_plus;
-using fs::hfsplus::k_volume_header_size;
-using fs::hfsplus::volume_header;
+using elysium::fs::hfsplus::decode_volume_header;
+using elysium::fs::hfsplus::encode_volume_header;
+using elysium::fs::hfsplus::fork_data;
+using elysium::fs::hfsplus::k_default_block_size;
+using elysium::fs::hfsplus::k_sig_hfs_plus;
+using elysium::fs::hfsplus::k_version_hfs_plus;
+using elysium::fs::hfsplus::k_volume_header_size;
+using elysium::fs::hfsplus::volume_header;
 } // namespace
 
+// ── cases ────────────────────────────────────────────────────
 TEST(hfs_plus_volume_header, encode_decode_round_trip)
 {
     volume_header in{};
@@ -81,7 +83,7 @@ TEST(hfs_plus_volume_header, decode_rejects_bad_signature)
 TEST(hfs_plus_volume_header, decode_rejects_non_power_of_two_or_too_small_block_size)
 {
     // P3-9: only the signature-rejection branch was previously tested; the
-    // blockSize half of decodeVolumeHeader's return-value contract
+    // block_size half of decode_volume_header's return-value contract
     // (power-of-two AND >= 512) had no negative test at all.
     std::array<std::uint8_t, k_volume_header_size> raw{};
 
@@ -103,9 +105,9 @@ TEST(hfs_plus_volume_header, decode_rejects_non_power_of_two_or_too_small_block_
 
 TEST(hfs_plus_volume_header, decode_rejects_block_size_above_maximum)
 {
-    // P2-7: decodeVolumeHeader only checked the power-of-two/>=512 half of
-    // the contract, not the upper bound (kMaxAllocationBlockSize) the same
-    // header format declares -- a corrupted/crafted blockSize of e.g.
+    // P2-7: decode_volume_header only checked the power-of-two/>=512 half of
+    // the contract, not the upper bound (k_max_allocation_block_size) the same
+    // header format declares -- a corrupted/crafted block_size of e.g.
     // 0x80000000 (still a valid power of two, still >= 512) previously
     // passed this foundational decode routine as "structurally valid".
     std::array<std::uint8_t, k_volume_header_size> raw{};
@@ -137,7 +139,7 @@ TEST(hfs_plus_volume_header, fork_data_layout_golden_bytes)
     vh.allocation_file = fork;
     encode_volume_header(raw.data(), vh);
 
-    // ForkData starts at offset 112 in volume header.
+    // fork_data starts at offset 112 in volume header.
     EXPECT_EQ(raw[112], 0x00);
     EXPECT_EQ(raw[113], 0x00);
     EXPECT_EQ(raw[114], 0x00);

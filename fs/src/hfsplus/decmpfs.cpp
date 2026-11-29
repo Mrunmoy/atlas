@@ -11,6 +11,8 @@
 
 #include <cstring>
 
+namespace elysium
+{
 namespace fs
 {
 namespace hfsplus
@@ -19,7 +21,7 @@ namespace
 {
 void store_le32(void* p, std::uint32_t v)
 {
-    auto* b = static_cast<std::uint8_t*>(p);
+    std::uint8_t* b = static_cast<std::uint8_t*>(p);
     b[0] = static_cast<std::uint8_t>(v & 0xffu);
     b[1] = static_cast<std::uint8_t>((v >> 8) & 0xffu);
     b[2] = static_cast<std::uint8_t>((v >> 16) & 0xffu);
@@ -39,7 +41,7 @@ std::uint32_t read_be32(const std::uint8_t* p)
 }
 
 std::int32_t inflate_zlib(const std::uint8_t* src, std::uint32_t src_len, std::uint8_t* dst,
-                         std::uint32_t dst_max, std::uint32_t want)
+                          std::uint32_t dst_max, std::uint32_t want)
 {
     const size_t got = msos_zlib_inflate(src, src_len, dst, dst_max);
     if (got == static_cast<size_t>(-1) || got != want)
@@ -50,7 +52,7 @@ std::int32_t inflate_zlib(const std::uint8_t* src, std::uint32_t src_len, std::u
 }
 
 std::int32_t inflate_lzvn(const std::uint8_t* src, std::uint32_t src_len, std::uint8_t* dst,
-                         std::uint32_t want)
+                          std::uint32_t want)
 {
     const size_t got = msos_lzvn_inflate(src, src_len, dst, want);
     if (got == static_cast<size_t>(-1) || got != want)
@@ -61,14 +63,15 @@ std::int32_t inflate_lzvn(const std::uint8_t* src, std::uint32_t src_len, std::u
 }
 
 std::int32_t inflate_lzfse(const std::uint8_t* src, std::uint32_t src_len, std::uint8_t* dst,
-                          std::uint32_t dst_max, std::uint32_t want)
+                           std::uint32_t dst_max, std::uint32_t want)
 {
     const size_t need_scratch = msos_lzfse_scratch_size();
     if (need_scratch > k_fs_ccm_scratch_size)
     {
         return k_fs_err_invalid;
     }
-    const size_t got = msos_lzfse_inflate(src, src_len, dst, dst_max, g_fs_ccm_scratch, need_scratch);
+    const size_t got =
+        msos_lzfse_inflate(src, src_len, dst, dst_max, g_fs_ccm_scratch, need_scratch);
     if (got == static_cast<size_t>(-1) || got != want)
     {
         return k_fs_err_corrupt;
@@ -76,8 +79,8 @@ std::int32_t inflate_lzfse(const std::uint8_t* src, std::uint32_t src_len, std::
     return static_cast<std::int32_t>(want);
 }
 
-std::int32_t decode_zlib_resource(const std::uint8_t* rsrc, std::uint32_t rsrc_len, std::uint32_t want,
-                                std::uint8_t* out)
+std::int32_t decode_zlib_resource(const std::uint8_t* rsrc, std::uint32_t rsrc_len,
+                                  std::uint32_t want, std::uint8_t* out)
 {
     if (rsrc_len < 16)
     {
@@ -147,7 +150,7 @@ std::int32_t decode_zlib_resource(const std::uint8_t* rsrc, std::uint32_t rsrc_l
 }
 
 std::int32_t decode_chunked_resource(std::uint32_t compression_type, const std::uint8_t* rsrc,
-                                   std::uint32_t rsrc_len, std::uint32_t want, std::uint8_t* out)
+                                     std::uint32_t rsrc_len, std::uint32_t want, std::uint8_t* out)
 {
     if (rsrc_len < 8)
     {
@@ -215,11 +218,14 @@ bool decmpfs_type_is_resource(std::uint32_t compression_type)
 bool decmpfs_type_is_inline(std::uint32_t compression_type)
 {
     return compression_type == k_decmpfs_type_uncompressed_inline ||
-           compression_type == k_decmpfs_type_zlib_inline || compression_type == k_decmpfs_type_lzvn_inline ||
+           compression_type == k_decmpfs_type_zlib_inline ||
+           compression_type == k_decmpfs_type_lzvn_inline ||
            compression_type == k_decmpfs_type_lzfse_inline;
 }
 
-std::int32_t parse_decmpfs_header(const std::uint8_t* attr, std::uint32_t attr_len, decmpfs_header& out)
+// ── parse ────────────────────────────────────────────────────
+std::int32_t parse_decmpfs_header(const std::uint8_t* attr, std::uint32_t attr_len,
+                                  decmpfs_header& out)
 {
     if (attr == nullptr || attr_len < k_decmpfs_header_size)
     {
@@ -241,7 +247,7 @@ std::int32_t parse_decmpfs_header(const std::uint8_t* attr, std::uint32_t attr_l
 }
 
 std::int32_t decompress_decmpfs_inline(const std::uint8_t* attr, std::uint32_t attr_len,
-                                     std::uint8_t* out, std::uint32_t out_max)
+                                       std::uint8_t* out, std::uint32_t out_max)
 {
     decmpfs_header hdr{};
     const std::int32_t ph = parse_decmpfs_header(attr, attr_len, hdr);
@@ -330,9 +336,9 @@ std::int32_t decompress_decmpfs_inline(const std::uint8_t* attr, std::uint32_t a
 }
 
 std::int32_t decompress_decmpfs_resource(std::uint32_t compression_type,
-                                       std::uint64_t uncompressed_size, const std::uint8_t* rsrc,
-                                       std::uint32_t rsrc_len, std::uint8_t* out,
-                                       std::uint32_t out_max)
+                                         std::uint64_t uncompressed_size, const std::uint8_t* rsrc,
+                                         std::uint32_t rsrc_len, std::uint8_t* out,
+                                         std::uint32_t out_max)
 {
     if (!decmpfs_type_is_resource(compression_type))
     {
@@ -354,8 +360,9 @@ std::int32_t decompress_decmpfs_resource(std::uint32_t compression_type,
     return decode_chunked_resource(compression_type, rsrc, rsrc_len, want, out);
 }
 
+// ── encode ───────────────────────────────────────────────────
 std::int32_t encode_decmpfs_type1(const std::uint8_t* payload, std::uint32_t payload_len,
-                                std::uint8_t* out, std::uint32_t out_max, std::uint32_t& out_len)
+                                  std::uint8_t* out, std::uint32_t out_max, std::uint32_t& out_len)
 {
     out_len = 0;
     if (out == nullptr || (payload_len > 0 && payload == nullptr) ||
@@ -380,8 +387,8 @@ std::int32_t encode_decmpfs_type1(const std::uint8_t* payload, std::uint32_t pay
 }
 
 std::int32_t encode_decmpfs_type3_stored(const std::uint8_t* payload, std::uint32_t payload_len,
-                                      std::uint8_t* out, std::uint32_t out_max,
-                                      std::uint32_t& out_len)
+                                         std::uint8_t* out, std::uint32_t out_max,
+                                         std::uint32_t& out_len)
 {
     out_len = 0;
     if (out == nullptr || (payload_len > 0 && payload == nullptr) ||
@@ -407,11 +414,12 @@ std::int32_t encode_decmpfs_type3_stored(const std::uint8_t* payload, std::uint3
 }
 
 std::int32_t encode_decmpfs_resource_header(std::uint32_t compression_type,
-                                         std::uint64_t uncompressed_size, std::uint8_t* out,
-                                         std::uint32_t out_max, std::uint32_t& out_len)
+                                            std::uint64_t uncompressed_size, std::uint8_t* out,
+                                            std::uint32_t out_max, std::uint32_t& out_len)
 {
     out_len = 0;
-    if (out == nullptr || out_max < k_decmpfs_header_size || !decmpfs_type_is_resource(compression_type) ||
+    if (out == nullptr || out_max < k_decmpfs_header_size ||
+        !decmpfs_type_is_resource(compression_type) ||
         uncompressed_size > k_decmpfs_max_uncompressed)
     {
         return k_fs_err_invalid;
@@ -425,3 +433,4 @@ std::int32_t encode_decmpfs_resource_header(std::uint32_t compression_type,
 
 } // namespace hfsplus
 } // namespace fs
+} // namespace elysium

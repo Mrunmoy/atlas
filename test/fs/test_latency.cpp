@@ -5,6 +5,7 @@
 
 #include <gtest/gtest.h>
 
+// ── cases ────────────────────────────────────────────────────
 TEST(latency_stats, notes_min_max_avg_and_count)
 {
     elysium::latency_stats stats;

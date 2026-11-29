@@ -7,6 +7,7 @@
 
 #include <cstring>
 
+// ── file-local ───────────────────────────────────────────────
 namespace
 {
 std::uint32_t g_marker_block = 0;
@@ -16,7 +17,7 @@ std::uint32_t g_written = 0;
 std::uint32_t g_bytes_before_reset = 0;
 void (*g_reset_fn)() = nullptr;
 
-std::uint32_t marker_crc(const fs::power_cut_marker& m)
+std::uint32_t marker_crc(const ::elysium::fs::power_cut_marker& m)
 {
     return m.magic ^ m.state ^ m.nbytes ^ m.pattern ^ m.bytes_before_reset ^ m.written;
 }
@@ -29,8 +30,11 @@ void default_reset()
 }
 } // namespace
 
+namespace elysium
+{
 namespace fs
 {
+// ── marker ───────────────────────────────────────────────────
 void power_cut_bind(std::uint32_t marker_block)
 {
     g_marker_block = marker_block;
@@ -57,7 +61,7 @@ std::int32_t power_cut_write_marker(const power_cut_marker& marker)
     std::uint8_t sector[512];
     std::memset(sector, 0, sizeof(sector));
     std::memcpy(sector, &out, sizeof(out));
-    if (hal::sdio_write_block(g_marker_block, sector) != hal::sdio_error::ok)
+    if (::elysium::hal::sdio_write_block(g_marker_block, sector) != ::elysium::hal::sdio_error::ok)
     {
         return -1;
     }
@@ -72,7 +76,7 @@ std::int32_t power_cut_read_marker(power_cut_marker& marker)
     }
 
     std::uint8_t sector[512];
-    if (hal::sdio_read_block(g_marker_block, sector) != hal::sdio_error::ok)
+    if (::elysium::hal::sdio_read_block(g_marker_block, sector) != ::elysium::hal::sdio_error::ok)
     {
         return -1;
     }
@@ -84,7 +88,9 @@ std::int32_t power_cut_read_marker(power_cut_marker& marker)
     return 0;
 }
 
-std::int32_t power_cut_arm(std::uint32_t nbytes, std::uint8_t pattern, std::uint32_t bytes_before_reset)
+// ── arm ──────────────────────────────────────────────────────
+std::int32_t power_cut_arm(std::uint32_t nbytes, std::uint8_t pattern,
+                           std::uint32_t bytes_before_reset)
 {
     power_cut_marker m{};
     m.magic = k_power_cut_magic;
@@ -139,7 +145,10 @@ void power_cut_reset_if_needed()
     {
         m.state = static_cast<std::uint32_t>(power_cut_state::in_flight);
         m.written = g_written;
-        (void)power_cut_write_marker(m);
+        if (power_cut_write_marker(m) != 0)
+        {
+            // The in-flight marker was not stored. Reset still runs.
+        }
     }
     g_armed = false;
 
@@ -151,6 +160,7 @@ void power_cut_reset_if_needed()
     default_reset();
 }
 
+// ── evaluate ─────────────────────────────────────────────────
 bool power_cut_needs_evaluation()
 {
     power_cut_marker m{};
@@ -159,6 +169,30 @@ bool power_cut_needs_evaluation()
         return false;
     }
     return m.state == static_cast<std::uint32_t>(power_cut_state::in_flight);
+}
+
+std::int32_t power_cut_evaluate(bool volume_mounted, bool file_consistent, bool* pass)
+{
+    if (pass == nullptr)
+    {
+        return -1;
+    }
+
+    power_cut_marker m{};
+    if (power_cut_read_marker(m) != 0)
+    {
+        *pass = false;
+        return -1;
+    }
+
+    *pass = volume_mounted && file_consistent;
+    m.state = static_cast<std::uint32_t>(power_cut_state::evaluated);
+    if (power_cut_write_marker(m) != 0)
+    {
+        *pass = false;
+        return -1;
+    }
+    return 0;
 }
 
 bool power_cut_file_is_consistent(const std::uint8_t* buf, std::uint32_t len, std::uint8_t pattern)
@@ -181,24 +215,5 @@ bool power_cut_file_is_consistent(const std::uint8_t* buf, std::uint32_t len, st
     return true;
 }
 
-std::int32_t power_cut_evaluate(bool volume_mounted, bool file_consistent, bool* pass)
-{
-    if (pass == nullptr)
-    {
-        return -1;
-    }
-
-    power_cut_marker m{};
-    if (power_cut_read_marker(m) != 0)
-    {
-        *pass = false;
-        return -1;
-    }
-
-    *pass = volume_mounted && file_consistent;
-    m.state = static_cast<std::uint32_t>(power_cut_state::evaluated);
-    (void)power_cut_write_marker(m);
-    return 0;
-}
-
 } // namespace fs
+} // namespace elysium

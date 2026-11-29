@@ -6,6 +6,8 @@
 #include "fs/hfsplus/hfs_plus_volume.hpp"
 #include "hal/clock_us.hpp"
 
+namespace elysium
+{
 namespace fs
 {
 namespace
@@ -39,17 +41,19 @@ std::int32_t hfs_close(std::int32_t handle)
 
 std::int32_t hfs_read(std::int32_t handle, std::uint8_t* buf, std::uint32_t count)
 {
-    const std::uint32_t t0 = hal::clock_us();
+    const std::uint32_t t0 = ::elysium::hal::clock_us();
     const std::int32_t rc = s_volume.read(handle, buf, count);
-    elysium::shared_latency_stats().note(elysium::lat_tier::L2, elysium::lat_elapsed_us(t0, hal::clock_us()));
+    ::elysium::shared_latency_stats().note(
+        ::elysium::lat_tier::L2, ::elysium::lat_elapsed_us(t0, ::elysium::hal::clock_us()));
     return rc;
 }
 
 std::int32_t hfs_write(std::int32_t handle, const std::uint8_t* buf, std::uint32_t count)
 {
-    const std::uint32_t t0 = hal::clock_us();
+    const std::uint32_t t0 = ::elysium::hal::clock_us();
     const std::int32_t rc = s_volume.write(handle, buf, count);
-    elysium::shared_latency_stats().note(elysium::lat_tier::L2, elysium::lat_elapsed_us(t0, hal::clock_us()));
+    ::elysium::shared_latency_stats().note(
+        ::elysium::lat_tier::L2, ::elysium::lat_elapsed_us(t0, ::elysium::hal::clock_us()));
     return rc;
 }
 
@@ -116,13 +120,13 @@ std::int32_t hfs_listxattr(const char* path, char* buf, std::uint32_t buf_size)
 }
 
 std::int32_t hfs_getxattr(const char* path, const char* name, std::uint8_t* buf,
-                         std::uint32_t buf_size)
+                          std::uint32_t buf_size)
 {
     return s_volume.getxattr(path, name, buf, buf_size);
 }
 
 std::int32_t hfs_setxattr(const char* path, const char* name, const std::uint8_t* buf,
-                         std::uint32_t buf_size)
+                          std::uint32_t buf_size)
 {
     return s_volume.setxattr(path, name, buf, buf_size);
 }
@@ -158,10 +162,11 @@ std::int32_t hfs_chown(const char* path, std::uint32_t uid, std::uint32_t gid)
 }
 
 const volume_ops k_hfs_plus_ops = {
-    hfs_bind,     hfs_mount,    hfs_unmount,   hfs_open,     hfs_close,     hfs_read,        hfs_write,
-    hfs_seek,     hfs_stat,     hfs_mkdir,     hfs_remove,   hfs_free_space, hfs_format,      hfs_opendir,
-    hfs_readdir,  hfs_closedir, hfs_listxattr, hfs_getxattr, hfs_setxattr,  hfs_removexattr, hfs_symlink,
-    hfs_readlink, hfs_link,     hfs_chmod,     hfs_chown,
+    hfs_bind,     hfs_mount,      hfs_unmount,  hfs_open,     hfs_close,
+    hfs_read,     hfs_write,      hfs_seek,     hfs_stat,     hfs_mkdir,
+    hfs_remove,   hfs_free_space, hfs_format,   hfs_opendir,  hfs_readdir,
+    hfs_closedir, hfs_listxattr,  hfs_getxattr, hfs_setxattr, hfs_removexattr,
+    hfs_symlink,  hfs_readlink,   hfs_link,     hfs_chmod,    hfs_chown,
 };
 
 std::int32_t register_hfs_plus_backend()
@@ -173,10 +178,12 @@ std::int32_t register_hfs_plus_backend()
 [[maybe_unused]] const std::int32_t s_registered = register_hfs_plus_backend();
 } // namespace
 
+// ── format ───────────────────────────────────────────────────
 std::int32_t format_hfs_plus(bool case_sensitive)
 {
     return s_volume.format(case_sensitive);
 }
 } // namespace fs
+} // namespace elysium
 
 extern "C" __attribute__((used)) void msos_fs_register_hfsplus() {}

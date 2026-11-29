@@ -11,8 +11,11 @@
 #include <cstdint>
 #include <cstring>
 
+namespace elysium
+{
 namespace fs
 {
+// ── file-local ───────────────────────────────────────────────
 namespace
 {
 constexpr std::uint32_t k_gpt_header_size = 92;
@@ -31,12 +34,12 @@ constexpr std::uint32_t k_first_usable_lba = k_primary_entries_lba + k_gpt_entry
 // with the same fixed configuration on their respective first boots
 // would otherwise derive the exact same seed. RTC seconds (real wall
 // clock, differs across boots whenever the RTC is running) closes that
-// gap; see gptFormatSeed().
+// gap; see gpt_format_seed().
 std::uint32_t g_gpt_format_seq = 0;
 
 std::uint64_t gpt_format_seed(std::uint32_t disk_sectors, std::uint32_t partition_first_lba,
-                            std::uint32_t partition_sector_count, std::uint32_t format_seq,
-                            std::uint32_t rtc_seconds, std::uintptr_t stack_addr)
+                              std::uint32_t partition_sector_count, std::uint32_t format_seq,
+                              std::uint32_t rtc_seconds, std::uintptr_t stack_addr)
 {
     return (static_cast<std::uint64_t>(disk_sectors) << 32) ^
            (static_cast<std::uint64_t>(partition_first_lba) << 16) ^ partition_sector_count ^
@@ -115,7 +118,7 @@ std::uint32_t crc32(const std::uint8_t* data, std::size_t len)
 }
 
 std::int32_t write_sectors(block_device* dev, std::uint32_t lba, const std::uint8_t* buf,
-                          std::uint32_t count)
+                           std::uint32_t count)
 {
     if (dev == nullptr || dev->write == nullptr)
     {
@@ -138,7 +141,7 @@ void fill_protective_mbr(std::uint8_t* sec, std::uint32_t disk_sectors)
 }
 
 void fill_partition_entry(std::uint8_t* entry, std::uint32_t first_lba, std::uint32_t last_lba,
-                        const std::uint8_t part_guid[16])
+                          const std::uint8_t part_guid[16])
 {
     std::memset(entry, 0, k_gpt_entry_size);
     std::memcpy(entry + 0, k_gpt_type_guid_apple_hfs_plus, 16);
@@ -150,13 +153,13 @@ void fill_partition_entry(std::uint8_t* entry, std::uint32_t first_lba, std::uin
     for (std::size_t i = 0; i < sizeof(k_name) / sizeof(k_name[0]) - 1; ++i)
     {
         store_le16(entry + 56 + static_cast<std::uint32_t>(i) * 2,
-                  static_cast<std::uint16_t>(k_name[i]));
+                   static_cast<std::uint16_t>(k_name[i]));
     }
 }
 
 void fill_header(std::uint8_t* sec, std::uint64_t my_lba, std::uint64_t alt_lba,
-                std::uint64_t first_usable, std::uint64_t last_usable, std::uint64_t entry_lba,
-                std::uint32_t entries_crc, const std::uint8_t disk_guid[16])
+                 std::uint64_t first_usable, std::uint64_t last_usable, std::uint64_t entry_lba,
+                 std::uint32_t entries_crc, const std::uint8_t disk_guid[16])
 {
     std::memset(sec, 0, k_sector_size);
     std::memcpy(sec, "EFI PART", 8);
@@ -177,9 +180,10 @@ void fill_header(std::uint8_t* sec, std::uint64_t my_lba, std::uint64_t alt_lba,
 }
 } // namespace
 
-const std::uint8_t k_gpt_type_guid_apple_hfs_plus[16] = {0x00, 0x53, 0x46, 0x48, 0x00, 0x00, 0xAA, 0x11,
-                                                   0xAA, 0x11, 0x00, 0x30, 0x65, 0x43, 0xEC, 0xAC};
+const std::uint8_t k_gpt_type_guid_apple_hfs_plus[16] = {
+    0x00, 0x53, 0x46, 0x48, 0x00, 0x00, 0xAA, 0x11, 0xAA, 0x11, 0x00, 0x30, 0x65, 0x43, 0xEC, 0xAC};
 
+// ── layout ───────────────────────────────────────────────────
 std::uint32_t hfs_plus_formatted_sector_count(std::uint32_t device_sector_count)
 {
     const std::uint64_t vol_bytes = static_cast<std::uint64_t>(device_sector_count) * k_sector_size;
@@ -196,8 +200,9 @@ std::uint32_t hfs_plus_formatted_sector_count(std::uint32_t device_sector_count)
     return static_cast<std::uint32_t>(blocks) * (hfsplus::k_default_block_size / k_sector_size);
 }
 
+// ── write ────────────────────────────────────────────────────
 std::int32_t write_protective_gpt_for_hfs_plus(block_device* dev, std::uint32_t partition_first_lba,
-                                          std::uint32_t partition_sector_count)
+                                               std::uint32_t partition_sector_count)
 {
     if (dev == nullptr || dev->sector_count == nullptr || partition_sector_count == 0)
     {
@@ -214,8 +219,8 @@ std::int32_t write_protective_gpt_for_hfs_plus(block_device* dev, std::uint32_t 
     const std::uint32_t backup_entries_lba = disk_sectors - 1 - k_gpt_entry_sectors;
     const std::uint32_t last_usable = backup_entries_lba - 1;
 
-    // partitionFirstLba > lastUsable must be checked BEFORE the subtraction
-    // below: for partitionFirstLba > lastUsable, `lastUsable - partitionFirstLba`
+    // partition_first_lba > last_usable must be checked BEFORE the subtraction
+    // below: for partition_first_lba > last_usable, `last_usable - partition_first_lba`
     // underflows in uint32_t arithmetic and can wrap into a value the size
     // check no longer rejects.
     if (partition_first_lba < k_first_usable_lba || partition_first_lba > last_usable ||
@@ -232,9 +237,9 @@ std::int32_t write_protective_gpt_for_hfs_plus(block_device* dev, std::uint32_t 
 
     std::uint8_t disk_guid[16]{};
     std::uint8_t part_guid[16]{};
-    const std::uint64_t seed =
-        gpt_format_seed(disk_sectors, partition_first_lba, partition_sector_count, ++g_gpt_format_seq,
-                      hfsplus::mac_time::now(), reinterpret_cast<std::uintptr_t>(&disk_guid));
+    const std::uint64_t seed = gpt_format_seed(
+        disk_sectors, partition_first_lba, partition_sector_count, ++g_gpt_format_seq,
+        hfsplus::mac_time::now(), reinterpret_cast<std::uintptr_t>(&disk_guid));
     fill_guid(disk_guid, seed);
     fill_guid(part_guid, seed ^ 0xA5A5A5A5A5A5A5A5ull);
 
@@ -274,8 +279,8 @@ std::int32_t write_protective_gpt_for_hfs_plus(block_device* dev, std::uint32_t 
         }
     }
 
-    fill_header(sector.data(), k_primary_header_lba, backup_header_lba, k_first_usable_lba, last_usable,
-               k_primary_entries_lba, entries_crc, disk_guid);
+    fill_header(sector.data(), k_primary_header_lba, backup_header_lba, k_first_usable_lba,
+                last_usable, k_primary_entries_lba, entries_crc, disk_guid);
     rc = write_sectors(dev, k_primary_header_lba, sector.data(), 1);
     if (rc != k_fs_ok)
     {
@@ -299,25 +304,21 @@ std::int32_t write_protective_gpt_for_hfs_plus(block_device* dev, std::uint32_t 
         }
     }
 
-    fill_header(sector.data(), backup_header_lba, k_primary_header_lba, k_first_usable_lba, last_usable,
-               backup_entries_lba, entries_crc, disk_guid);
+    fill_header(sector.data(), backup_header_lba, k_primary_header_lba, k_first_usable_lba,
+                last_usable, backup_entries_lba, entries_crc, disk_guid);
     return write_sectors(dev, backup_header_lba, sector.data(), 1);
 }
 
-void reset_gpt_format_seq_for_test()
-{
-    g_gpt_format_seq = 0;
-}
-
+// ── file-local ───────────────────────────────────────────────
 namespace
 {
-// Reads the GPT header at headerLba, validates it, and scans its entry
+// Reads the GPT header at header_lba, validates it, and scans its entry
 // array for the largest valid Apple_HFS partition. Factored out of
-// findAppleHfsPartition so it can be retried against the backup
+// find_apple_hfs_partition so it can be retried against the backup
 // header/entry array at the tail of the disk if the primary copy is
 // unreadable or fails validation.
-std::int32_t scan_gpt_at_header(block_device* dev, std::uint32_t header_lba, std::uint32_t* first_lba_out,
-                             std::uint32_t* sector_count_out)
+std::int32_t scan_gpt_at_header(block_device* dev, std::uint32_t header_lba,
+                                std::uint32_t* first_lba_out, std::uint32_t* sector_count_out)
 {
     std::array<std::uint8_t, k_sector_size> sector{};
     if (dev->read(header_lba, sector.data(), 1) != 0)
@@ -330,27 +331,28 @@ std::int32_t scan_gpt_at_header(block_device* dev, std::uint32_t header_lba, std
     }
 
     const std::uint32_t entry_count = static_cast<std::uint32_t>(sector[80]) |
-                                     (static_cast<std::uint32_t>(sector[81]) << 8) |
-                                     (static_cast<std::uint32_t>(sector[82]) << 16) |
-                                     (static_cast<std::uint32_t>(sector[83]) << 24);
+                                      (static_cast<std::uint32_t>(sector[81]) << 8) |
+                                      (static_cast<std::uint32_t>(sector[82]) << 16) |
+                                      (static_cast<std::uint32_t>(sector[83]) << 24);
     const std::uint32_t entry_size = static_cast<std::uint32_t>(sector[84]) |
-                                    (static_cast<std::uint32_t>(sector[85]) << 8) |
-                                    (static_cast<std::uint32_t>(sector[86]) << 16) |
-                                    (static_cast<std::uint32_t>(sector[87]) << 24);
+                                     (static_cast<std::uint32_t>(sector[85]) << 8) |
+                                     (static_cast<std::uint32_t>(sector[86]) << 16) |
+                                     (static_cast<std::uint32_t>(sector[87]) << 24);
     std::uint64_t entry_lba = 0;
-    for (int i = 0; i < 8; ++i)
+    for (std::size_t i = 0; i < 8u; ++i)
     {
-        entry_lba |= static_cast<std::uint64_t>(sector[72 + i]) << (8 * i);
+        entry_lba |= static_cast<std::uint64_t>(sector[72u + i]) << (8u * i);
     }
 
-    if (entry_count == 0 || entry_size < 128 || entry_size > k_sector_size || entry_lba > 0xFFFFFFFFull)
+    if (entry_count == 0 || entry_size < 128 || entry_size > k_sector_size ||
+        entry_lba > 0xFFFFFFFFull)
     {
         return k_fs_err_corrupt;
     }
 
     // Verify the header's own CRC32 (UEFI spec: computed over the first
     // header_size bytes with that field itself zeroed) before trusting
-    // entryCount/entrySize/entryLba or any partition entry sourced from
+    // entry_count/entry_size/entry_lba or any partition entry sourced from
     // this otherwise-unauthenticated structure.
     const std::uint32_t header_size = load_le32(sector.data() + 12);
     if (header_size < k_gpt_header_size || header_size > k_sector_size)
@@ -369,9 +371,9 @@ std::int32_t scan_gpt_at_header(block_device* dev, std::uint32_t header_lba, std
 
     // Verify the partition-entry-array CRC32 the header itself declares
     // (offset 88) before trusting any individual entry's fields. Capped
-    // at 128 entries like the scan loop below -- entrySize is now bounded
-    // to <= kSectorSize, so this is at most 128 sector reads, not an
-    // unbounded scan driven by a corrupted entryCount.
+    // at 128 entries like the scan loop below -- entry_size is now bounded
+    // to <= k_sector_size, so this is at most 128 sector reads, not an
+    // unbounded scan driven by a corrupted entry_count.
     {
         const std::uint32_t stored_entries_crc = load_le32(sector.data() + 88);
         const std::uint32_t entry_count_for_crc = std::min<std::uint32_t>(entry_count, 128);
@@ -480,15 +482,17 @@ std::int32_t scan_gpt_at_header(block_device* dev, std::uint32_t header_lba, std
 }
 } // namespace
 
+// ── lookup ───────────────────────────────────────────────────
 std::int32_t find_apple_hfs_partition(block_device* dev, std::uint32_t* first_lba,
-                                   std::uint32_t* sector_count)
+                                      std::uint32_t* sector_count)
 {
     if (dev == nullptr || dev->read == nullptr || first_lba == nullptr || sector_count == nullptr)
     {
         return k_fs_err_invalid;
     }
 
-    const std::int32_t primary = scan_gpt_at_header(dev, k_primary_header_lba, first_lba, sector_count);
+    const std::int32_t primary =
+        scan_gpt_at_header(dev, k_primary_header_lba, first_lba, sector_count);
     if (primary == k_fs_ok)
     {
         return k_fs_ok;
@@ -496,7 +500,7 @@ std::int32_t find_apple_hfs_partition(block_device* dev, std::uint32_t* first_lb
 
     // Primary header/entry array unreadable or invalid -- fall back to the
     // mirrored backup copy at the tail of the disk that
-    // writeProtectiveGptForHfsPlus always writes, rather than treating the
+    // write_protective_gpt_for_hfs_plus always writes, rather than treating the
     // volume as unmountable while a perfectly good backup GPT exists.
     if (dev->sector_count == nullptr)
     {
@@ -511,4 +515,11 @@ std::int32_t find_apple_hfs_partition(block_device* dev, std::uint32_t* first_lb
     return scan_gpt_at_header(dev, disk_sectors - 1, first_lba, sector_count);
 }
 
+// ── test ─────────────────────────────────────────────────────
+void reset_gpt_format_seq_for_test()
+{
+    g_gpt_format_seq = 0;
+}
+
 } // namespace fs
+} // namespace elysium

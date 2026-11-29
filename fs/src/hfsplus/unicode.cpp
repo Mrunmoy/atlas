@@ -9,13 +9,15 @@
 #include <array>
 #include <cstring>
 
+namespace elysium
+{
 namespace fs
 {
 namespace hfsplus
 {
 namespace
 {
-// Shared scratch for utf8ToHfsPlusUtf16 (FS access is serialized).
+// Shared scratch for utf8_to_hfs_plus_utf16 (FS access is serialized).
 std::array<std::uint16_t, k_max_utf16_name> g_utf16_scratch{};
 
 #include "unicode_case_fold.inc"
@@ -159,7 +161,8 @@ bool decompose_one(std::uint16_t cp, std::uint16_t* out, std::uint16_t& n, std::
     {
         const int s_index = cp - k_s_base;
         const std::uint16_t l = static_cast<std::uint16_t>(k_l_base + s_index / k_n_count);
-        const std::uint16_t v = static_cast<std::uint16_t>(k_v_base + (s_index % k_n_count) / k_t_count);
+        const std::uint16_t v =
+            static_cast<std::uint16_t>(k_v_base + (s_index % k_n_count) / k_t_count);
         const int t_index = s_index % k_t_count;
         if (!append_unit(out, n, max, l) || !append_unit(out, n, max, v))
         {
@@ -210,7 +213,7 @@ std::uint16_t unicode_converter::case_fold(std::uint16_t cu)
 }
 
 std::uint16_t unicode_converter::to_hfs_plus_nfd(const std::uint16_t* in, std::uint16_t in_len,
-                                             std::uint16_t* out, std::uint16_t max_out)
+                                                 std::uint16_t* out, std::uint16_t max_out)
 {
     if (in == nullptr || out == nullptr || max_out == 0)
     {
@@ -230,14 +233,14 @@ std::uint16_t unicode_converter::to_hfs_plus_nfd(const std::uint16_t* in, std::u
 }
 
 std::uint16_t unicode_converter::utf8_to_hfs_plus_utf16(const char* utf8, std::uint16_t* out,
-                                                   std::uint16_t max_units)
+                                                        std::uint16_t max_units)
 {
     if (out == nullptr || max_units == 0)
     {
         return 0;
     }
     const std::uint16_t raw = utf8_to_utf16_be(utf8, g_utf16_scratch.data(),
-                                            static_cast<std::uint16_t>(g_utf16_scratch.size()));
+                                               static_cast<std::uint16_t>(g_utf16_scratch.size()));
     if (raw == 0 && (utf8 == nullptr || utf8[0] != '\0'))
     {
         return 0;
@@ -249,8 +252,9 @@ std::uint16_t unicode_converter::utf8_to_hfs_plus_utf16(const char* utf8, std::u
     return to_hfs_plus_nfd(g_utf16_scratch.data(), raw, out, max_units);
 }
 
+// ── encode ───────────────────────────────────────────────────
 std::uint16_t unicode_converter::utf8_to_utf16_be(const char* utf8, std::uint16_t* out_be,
-                                              std::uint16_t max_units)
+                                                  std::uint16_t max_units)
 {
     if (utf8 == nullptr || out_be == nullptr || max_units == 0)
     {
@@ -258,7 +262,7 @@ std::uint16_t unicode_converter::utf8_to_utf16_be(const char* utf8, std::uint16_
     }
 
     std::uint16_t n = 0;
-    const auto* p = reinterpret_cast<const std::uint8_t*>(utf8);
+    const std::uint8_t* p = reinterpret_cast<const std::uint8_t*>(utf8);
     while (*p != 0 && n < max_units)
     {
         std::uint32_t cp = 0;
@@ -324,8 +328,9 @@ std::uint16_t unicode_converter::utf8_to_utf16_be(const char* utf8, std::uint16_
     return n;
 }
 
+// ── decode ───────────────────────────────────────────────────
 std::int32_t unicode_converter::utf16_be_to_utf8(const std::uint16_t* in_be, std::uint16_t units,
-                                             char* out, std::uint32_t out_max)
+                                                 char* out, std::uint32_t out_max)
 {
     if (in_be == nullptr || out == nullptr || out_max == 0)
     {
@@ -405,10 +410,12 @@ std::int32_t unicode_converter::utf16_be_to_utf8(const std::uint16_t* in_be, std
     return static_cast<std::int32_t>(o);
 }
 
+// ── compare ──────────────────────────────────────────────────
 int unicode_converter::compare_utf16_be(const std::uint16_t* a, std::uint16_t a_len,
-                                     const std::uint16_t* b, std::uint16_t b_len, bool case_sensitive)
+                                        const std::uint16_t* b, std::uint16_t b_len,
+                                        bool case_sensitive)
 {
-    // FastUnicodeCompare when !caseSensitive (ignorables skipped via fold==0).
+    // FastUnicodeCompare when !case_sensitive (ignorables skipped via fold==0).
     // Case-sensitive HFSX: binary compare, ignorables significant (TN1150).
     if (case_sensitive)
     {
@@ -462,3 +469,4 @@ int unicode_converter::compare_utf16_be(const std::uint16_t* a, std::uint16_t a_
 
 } // namespace hfsplus
 } // namespace fs
+} // namespace elysium

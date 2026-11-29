@@ -6,50 +6,53 @@
 // Reads/writes FAT boot sector, FAT table, directory entries, and data
 // clusters. Supports FAT16 and FAT32 with 512-byte sectors.
 //
-// No heap allocation. All state is in static structures sized by kMaxOpenFiles.
+// No heap allocation. All state is in static structures sized by k_max_open_files.
 // No exceptions, no RTTI. Suitable for kernel-mode use.
 
 #include "fs/fat.hpp"
 
 #include <cstring>
 
+namespace elysium
+{
 namespace fs
 {
+// ── file-local ───────────────────────────────────────────────
 namespace
 {
 // FAT boot sector (BPB) layout -- offsets into the first 512-byte sector
-static constexpr std::uint32_t k_bpb_bytes_per_sec = 11;
-static constexpr std::uint32_t k_bpb_sec_per_clus = 13;
-static constexpr std::uint32_t k_bpb_resvd_sec_cnt = 14;
-static constexpr std::uint32_t k_bpb_num_fats = 16;
-static constexpr std::uint32_t k_bpb_root_ent_cnt = 17;
-static constexpr std::uint32_t k_bpb_tot_sec16 = 19;
-static constexpr std::uint32_t k_bpb_fat_sz16 = 22;
-static constexpr std::uint32_t k_bpb_tot_sec32 = 32;
-static constexpr std::uint32_t k_bpb_fat_sz32 = 36;
-static constexpr std::uint32_t k_bpb_root_clus32 = 44;
-static constexpr std::uint32_t k_bpb_sig510 = 510;
+constexpr std::uint32_t k_bpb_bytes_per_sec = 11;
+constexpr std::uint32_t k_bpb_sec_per_clus = 13;
+constexpr std::uint32_t k_bpb_resvd_sec_cnt = 14;
+constexpr std::uint32_t k_bpb_num_fats = 16;
+constexpr std::uint32_t k_bpb_root_ent_cnt = 17;
+constexpr std::uint32_t k_bpb_tot_sec16 = 19;
+constexpr std::uint32_t k_bpb_fat_sz16 = 22;
+constexpr std::uint32_t k_bpb_tot_sec32 = 32;
+constexpr std::uint32_t k_bpb_fat_sz32 = 36;
+constexpr std::uint32_t k_bpb_root_clus32 = 44;
+constexpr std::uint32_t k_bpb_sig510 = 510;
 
 // FAT directory entry layout -- 32 bytes per entry
-static constexpr std::uint32_t k_dir_entry_size = 32;
-static constexpr std::uint32_t k_dir_name = 0;
-static constexpr std::uint32_t k_dir_attr = 11;
-static constexpr std::uint32_t k_dir_fst_clus_hi = 20;
-static constexpr std::uint32_t k_dir_fst_clus_lo = 26;
-static constexpr std::uint32_t k_dir_file_size = 28;
+constexpr std::uint32_t k_dir_entry_size = 32;
+constexpr std::uint32_t k_dir_name = 0;
+constexpr std::uint32_t k_dir_attr = 11;
+constexpr std::uint32_t k_dir_fst_clus_hi = 20;
+constexpr std::uint32_t k_dir_fst_clus_lo = 26;
+constexpr std::uint32_t k_dir_file_size = 28;
 
 // FAT special values
-static constexpr std::uint32_t k_fat16_eoc_min = 0xFFF8;
-static constexpr std::uint32_t k_fat32_eoc_min = 0x0FFFFFF8;
-static constexpr std::uint32_t k_fat32_mask = 0x0FFFFFFF;
-static constexpr std::uint32_t k_fat16_free = 0x0000;
-static constexpr std::uint32_t k_fat32_free = 0x00000000;
-static constexpr std::uint32_t k_fat16_eoc = 0xFFFF;
-static constexpr std::uint32_t k_fat32_eoc = 0x0FFFFFFF;
+constexpr std::uint32_t k_fat16_eoc_min = 0xFFF8;
+constexpr std::uint32_t k_fat32_eoc_min = 0x0FFFFFF8;
+constexpr std::uint32_t k_fat32_mask = 0x0FFFFFFF;
+constexpr std::uint32_t k_fat16_free = 0x0000;
+constexpr std::uint32_t k_fat32_free = 0x00000000;
+constexpr std::uint32_t k_fat16_eoc = 0xFFFF;
+constexpr std::uint32_t k_fat32_eoc = 0x0FFFFFFF;
 
 // Directory entry markers
-static constexpr std::uint8_t k_dir_free = 0xE5;
-static constexpr std::uint8_t k_dir_end = 0x00;
+constexpr std::uint8_t k_dir_free = 0xE5;
+constexpr std::uint8_t k_dir_end = 0x00;
 
 enum class fat_type : std::uint8_t
 {
@@ -65,11 +68,11 @@ struct file_handle
     std::uint32_t start_cluster;   // First cluster of the file
     std::uint32_t current_cluster; // Current cluster being read/written
     std::uint32_t cluster_offset;  // Byte offset within current cluster
-    std::uint32_t position;       // Absolute byte position in file
-    std::uint32_t size;           // File size in bytes
+    std::uint32_t position;        // Absolute byte position in file
+    std::uint32_t size;            // File size in bytes
     std::uint32_t dir_sector;      // Sector containing the directory entry
     std::uint32_t dir_offset;      // Byte offset of dir entry within sector
-    bool dirty;                   // Data was written, needs flush
+    bool dirty;                    // Data was written, needs flush
     bool is_dir;                   // Is this a directory?
 };
 
@@ -92,7 +95,7 @@ struct fat_state
     // Derived
     std::uint32_t fat_start_sector;
     std::uint32_t root_dir_start_sector; // FAT16 only
-    std::uint32_t root_dir_sectors;     // FAT16 only
+    std::uint32_t root_dir_sectors;      // FAT16 only
     std::uint32_t data_start_sector;
     std::uint32_t data_clusters;
     std::uint32_t cluster_size; // bytes per cluster
@@ -118,7 +121,7 @@ bool is_valid_cluster(std::uint32_t cluster)
 
 bool is_legal_fat83_char(char c)
 {
-    const auto uc = static_cast<unsigned char>(c);
+    const unsigned char uc = static_cast<unsigned char>(c);
     if (uc < 0x20)
     {
         return false;
@@ -365,7 +368,7 @@ std::uint32_t extend_chain(std::uint32_t last_cluster)
         return 0;
     }
 
-    // Link lastCluster -> newClus
+    // Link last_cluster -> new_clus
     if (fat_write(last_cluster, new_clus) != k_fs_ok)
     {
         return 0;
@@ -483,15 +486,16 @@ bool name_match(const std::uint8_t* fat_name, const std::uint8_t* dir_entry)
     return std::memcmp(fat_name, dir_entry + k_dir_name, 11) == 0;
 }
 
-// Search a directory (cluster chain) for an entry matching fatName.
-// Returns kFsOk and fills output parameters if found.
-// For FAT16 root dir, 'cluster' should be 0 (uses rootDirStartSector).
+// Search a directory (cluster chain) for an entry matching fat_name.
+// Returns k_fs_ok and fills output parameters if found.
+// For FAT16 root dir, 'cluster' should be 0 (uses root_dir_start_sector).
 //
 // All output parameters are nullable -- pass nullptr to skip any value.
-// fatName must be a valid 11-byte FAT 8.3 name (non-null).
-std::int32_t find_in_dir(std::uint32_t cluster, const std::uint8_t* fat_name, std::uint32_t* out_sector,
-                       std::uint32_t* out_offset, std::uint8_t* out_attr, std::uint32_t* out_start_clus,
-                       std::uint32_t* out_file_size)
+// fat_name must be a valid 11-byte FAT 8.3 name (non-null).
+std::int32_t find_in_dir(std::uint32_t cluster, const std::uint8_t* fat_name,
+                         std::uint32_t* out_sector, std::uint32_t* out_offset,
+                         std::uint8_t* out_attr, std::uint32_t* out_start_clus,
+                         std::uint32_t* out_file_size)
 {
     // FAT16 root directory: fixed location, fixed size
     if (g_fs.type == fat_type::fat16 && cluster == 0)
@@ -531,10 +535,10 @@ std::int32_t find_in_dir(std::uint32_t cluster, const std::uint8_t* fat_name, st
                         *out_attr = attr;
                     if (out_start_clus != nullptr)
                     {
-                        *out_start_clus =
-                            static_cast<std::uint32_t>(read_u16(g_sector_buf, off + k_dir_fst_clus_hi))
-                                << 16 |
-                            read_u16(g_sector_buf, off + k_dir_fst_clus_lo);
+                        *out_start_clus = static_cast<std::uint32_t>(
+                                              read_u16(g_sector_buf, off + k_dir_fst_clus_hi))
+                                              << 16 |
+                                          read_u16(g_sector_buf, off + k_dir_fst_clus_lo);
                     }
                     if (out_file_size != nullptr)
                     {
@@ -586,10 +590,10 @@ std::int32_t find_in_dir(std::uint32_t cluster, const std::uint8_t* fat_name, st
                         *out_attr = attr;
                     if (out_start_clus != nullptr)
                     {
-                        *out_start_clus =
-                            static_cast<std::uint32_t>(read_u16(g_sector_buf, off + k_dir_fst_clus_hi))
-                                << 16 |
-                            read_u16(g_sector_buf, off + k_dir_fst_clus_lo);
+                        *out_start_clus = static_cast<std::uint32_t>(
+                                              read_u16(g_sector_buf, off + k_dir_fst_clus_hi))
+                                              << 16 |
+                                          read_u16(g_sector_buf, off + k_dir_fst_clus_lo);
                     }
                     if (out_file_size != nullptr)
                     {
@@ -613,9 +617,9 @@ std::int32_t find_in_dir(std::uint32_t cluster, const std::uint8_t* fat_name, st
 }
 
 // Find a free directory entry slot in the given directory.
-// Returns kFsOk and sets outSector/outOffset.
+// Returns k_fs_ok and sets out_sector/out_offset.
 std::int32_t find_free_entry(std::uint32_t cluster, std::uint32_t* out_sector,
-                           std::uint32_t* out_offset)
+                             std::uint32_t* out_offset)
 {
     // FAT16 root directory
     if (g_fs.type == fat_type::fat16 && cluster == 0)
@@ -688,8 +692,9 @@ std::int32_t find_free_entry(std::uint32_t cluster, std::uint32_t* out_sector,
 }
 
 // Write a directory entry at sector/offset
-std::int32_t write_dir_entry(std::uint32_t sector, std::uint32_t offset, const std::uint8_t* fat_name,
-                           std::uint8_t attr, std::uint32_t start_cluster, std::uint32_t file_size)
+std::int32_t write_dir_entry(std::uint32_t sector, std::uint32_t offset,
+                             const std::uint8_t* fat_name, std::uint8_t attr,
+                             std::uint32_t start_cluster, std::uint32_t file_size)
 {
     if (offset > k_sector_size - k_dir_entry_size)
     {
@@ -707,21 +712,21 @@ std::int32_t write_dir_entry(std::uint32_t sector, std::uint32_t offset, const s
     // Zero reserved bytes (NTRes, CrtTimeTenth, etc.)
     std::memset(&g_sector_buf[offset + 12], 0, 8);
     write_u16(g_sector_buf, offset + k_dir_fst_clus_hi,
-             static_cast<std::uint16_t>((start_cluster >> 16) & 0xFFFF));
+              static_cast<std::uint16_t>((start_cluster >> 16) & 0xFFFF));
     // Zero time/date fields
     std::memset(&g_sector_buf[offset + 22], 0, 4);
     write_u16(g_sector_buf, offset + k_dir_fst_clus_lo,
-             static_cast<std::uint16_t>(start_cluster & 0xFFFF));
+              static_cast<std::uint16_t>(start_cluster & 0xFFFF));
     write_u32(g_sector_buf, offset + k_dir_file_size, file_size);
 
     return write_sector(sector, g_sector_buf);
 }
 
 // Resolve a path to its parent directory cluster and the final component name.
-// Returns kFsOk on success. Sets parentCluster to the directory cluster
-// (0 for FAT16 root) and nameStart/nameLen to the last path component.
+// Returns k_fs_ok on success. Sets parent_cluster to the directory cluster
+// (0 for FAT16 root) and name_start/name_len to the last path component.
 std::int32_t resolve_path(const char* path, std::uint32_t* parent_cluster, const char** name_start,
-                         std::uint32_t* name_len)
+                          std::uint32_t* name_len)
 {
     if (require_absolute_path(path) != k_fs_ok)
     {
@@ -829,7 +834,7 @@ std::int32_t update_dir_entry_size(const file_handle& fh)
 // Follow the cluster chain to find the cluster at a given byte position
 // Returns the cluster number and sets clusterIndex to its index in the chain
 std::int32_t follow_chain(std::uint32_t start_cluster, std::uint32_t target_offset,
-                         std::uint32_t* out_cluster, std::uint32_t* out_cluster_index)
+                          std::uint32_t* out_cluster, std::uint32_t* out_cluster_index)
 {
     std::uint32_t clus = start_cluster;
     std::uint32_t idx = 0;
@@ -927,6 +932,7 @@ std::int32_t is_dir_empty(std::uint32_t cluster, bool* empty)
 
 } // anonymous namespace
 
+// ── volume ───────────────────────────────────────────────────
 void init(block_device* dev)
 {
     std::memset(&g_fs, 0, sizeof(g_fs));
@@ -999,9 +1005,9 @@ std::int32_t mount()
     g_fs.root_dir_start_sector = g_fs.fat_start_sector + g_fs.num_fats * g_fs.fat_size;
     g_fs.data_start_sector = g_fs.root_dir_start_sector + g_fs.root_dir_sectors;
 
-    // Validate that derived sector offsets don't exceed totalSectors.
+    // Validate that derived sector offsets don't exceed total_sectors.
     // A corrupt BPB with huge reserved/FAT/root sizes would otherwise underflow
-    // the dataSectors calculation below, yielding a massive dataClusters value.
+    // the data_sectors calculation below, yielding a massive data_clusters value.
     if (g_fs.data_start_sector >= g_fs.total_sectors)
     {
         return k_fs_err_corrupt;
@@ -1067,6 +1073,7 @@ std::int32_t unmount()
     return close_status;
 }
 
+// ── files ────────────────────────────────────────────────────
 std::int32_t open(const char* path, std::uint32_t flags)
 {
     if (!g_fs.mounted)
@@ -1105,7 +1112,8 @@ std::int32_t open(const char* path, std::uint32_t flags)
     std::uint32_t start_clus = 0;
     std::uint32_t file_size = 0;
 
-    rc = find_in_dir(parent_clus, fat_name, &entry_sector, &entry_offset, &attr, &start_clus, &file_size);
+    rc = find_in_dir(parent_clus, fat_name, &entry_sector, &entry_offset, &attr, &start_clus,
+                     &file_size);
 
     if (rc == k_fs_err_not_found)
     {
@@ -1203,12 +1211,12 @@ std::int32_t open(const char* path, std::uint32_t flags)
         fh.position = fh.size;
         if (fh.size > 0 && fh.start_cluster >= 2)
         {
-            // If size is an exact multiple of clusterSize, the "end" is at the
+            // If size is an exact multiple of cluster_size, the "end" is at the
             // start of a new (unallocated) cluster. Force repositioning on the
-            // first write by setting currentCluster = 0; the write path will
-            // call followChain(position=size) which returns the last existing
-            // cluster, then detect clusterOffset == clusterSize and extend the
-            // chain. To keep that path simple, we set clusterOffset = clusterSize
+            // first write by setting current_cluster = 0; the write path will
+            // call follow_chain(position=size) which returns the last existing
+            // cluster, then detect cluster_offset == cluster_size and extend the
+            // chain. To keep that path simple, we set cluster_offset = cluster_size
             // so the write loop's "need new cluster" branch triggers immediately.
             if ((fh.size % g_fs.cluster_size) == 0)
             {
@@ -1314,7 +1322,8 @@ std::int32_t read(std::int32_t handle, std::uint8_t* buf, std::uint32_t count)
             target_offset = fh.size - 1;
         }
 
-        std::int32_t rc = follow_chain(fh.start_cluster, target_offset, &fh.current_cluster, nullptr);
+        std::int32_t rc =
+            follow_chain(fh.start_cluster, target_offset, &fh.current_cluster, nullptr);
         if (rc != k_fs_ok)
         {
             return rc;
@@ -1418,9 +1427,9 @@ std::int32_t write(std::int32_t handle, const std::uint8_t* buf, std::uint32_t c
             return k_fs_err_io;
         }
         write_u16(g_sector_buf, fh.dir_offset + k_dir_fst_clus_hi,
-                 static_cast<std::uint16_t>((new_clus >> 16) & 0xFFFF));
+                  static_cast<std::uint16_t>((new_clus >> 16) & 0xFFFF));
         write_u16(g_sector_buf, fh.dir_offset + k_dir_fst_clus_lo,
-                 static_cast<std::uint16_t>(new_clus & 0xFFFF));
+                  static_cast<std::uint16_t>(new_clus & 0xFFFF));
         rc = write_sector(fh.dir_sector, g_sector_buf);
         if (rc != 0)
         {
@@ -1429,7 +1438,7 @@ std::int32_t write(std::int32_t handle, const std::uint8_t* buf, std::uint32_t c
     }
 
     // Position the cluster pointer if needed. Seeking exactly to EOF should
-    // return the last real cluster with clusterOffset == clusterSize so the
+    // return the last real cluster with cluster_offset == cluster_size so the
     // write loop extends the chain instead of treating EOC as a data cluster.
     if (fh.current_cluster < 2 || is_eoc(fh.current_cluster))
     {
@@ -1439,7 +1448,8 @@ std::int32_t write(std::int32_t handle, const std::uint8_t* buf, std::uint32_t c
             target_offset = fh.size - 1;
         }
 
-        std::int32_t rc = follow_chain(fh.start_cluster, target_offset, &fh.current_cluster, nullptr);
+        std::int32_t rc =
+            follow_chain(fh.start_cluster, target_offset, &fh.current_cluster, nullptr);
         if (rc != k_fs_ok)
         {
             return rc;
@@ -1653,6 +1663,7 @@ std::int32_t stat(const char* path, file_stat* out)
     return k_fs_ok;
 }
 
+// ── directories ──────────────────────────────────────────────
 std::int32_t mkdir(const char* path)
 {
     if (!g_fs.mounted)
@@ -1714,8 +1725,9 @@ std::int32_t mkdir(const char* path)
         return rc;
     }
 
-    // Write .. entry (parentClus 0 maps to cluster 0 for FAT16 root)
-    rc = write_dir_entry(dot_sector, k_dir_entry_size, dotdot_name, k_attr_directory, parent_clus, 0);
+    // Write .. entry (parent_clus 0 maps to cluster 0 for FAT16 root)
+    rc = write_dir_entry(dot_sector, k_dir_entry_size, dotdot_name, k_attr_directory, parent_clus,
+                         0);
     if (rc != k_fs_ok)
     {
         free_chain(dir_clus);
@@ -1773,7 +1785,8 @@ std::int32_t remove(const char* path)
     std::uint32_t entry_offset = 0;
     std::uint8_t attr = 0;
     std::uint32_t start_clus = 0;
-    rc = find_in_dir(parent_clus, fat_name, &entry_sector, &entry_offset, &attr, &start_clus, nullptr);
+    rc = find_in_dir(parent_clus, fat_name, &entry_sector, &entry_offset, &attr, &start_clus,
+                     nullptr);
     if (rc != k_fs_ok)
     {
         return rc;
@@ -1923,7 +1936,8 @@ std::int32_t format()
             {
                 std::uint32_t data_area = total_sectors - resvd;
                 std::uint32_t approx_clusters = data_area / candidate;
-                std::uint32_t fat_sz = ((approx_clusters + 2) * 4 + k_sector_size - 1) / k_sector_size;
+                std::uint32_t fat_sz =
+                    ((approx_clusters + 2) * 4 + k_sector_size - 1) / k_sector_size;
                 if (data_area > 2 * fat_sz)
                 {
                     std::uint32_t data_clusters = (data_area - 2 * fat_sz) / candidate;
@@ -1978,14 +1992,15 @@ std::int32_t format()
         std::uint16_t root_entries = 512;
 
         g_sector_buf[k_bpb_root_ent_cnt] = static_cast<std::uint8_t>(root_entries & 0xFF);
-        g_sector_buf[k_bpb_root_ent_cnt + 1] = static_cast<std::uint8_t>((root_entries >> 8) & 0xFF);
+        g_sector_buf[k_bpb_root_ent_cnt + 1] =
+            static_cast<std::uint8_t>((root_entries >> 8) & 0xFF);
 
         root_dir_sec = (root_entries * 32 + k_sector_size - 1) / k_sector_size;
 
         // Calculate FAT size
         std::uint32_t data_area = total_sectors - resvd_sec - root_dir_sec;
         // FAT16: each FAT entry is 2 bytes, 256 entries per sector
-        // fatSize = ceil((dataClusters + 2) * 2 / 512)
+        // fat_size = ceil((data_clusters + 2) * 2 / 512)
         // Approximate: iterate
         fat_size_sec = 1;
         while (true)
@@ -2145,3 +2160,4 @@ std::int32_t format()
 }
 
 } // namespace fs
+} // namespace elysium

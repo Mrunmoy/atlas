@@ -6,8 +6,11 @@
 #include <cstdint>
 #include <cstring>
 
+namespace elysium
+{
 namespace fs
 {
+// ── lifetime ─────────────────────────────────────────────────
 void ram_files::reset()
 {
     for (std::uint32_t i = 0; i < k_max_files; ++i)
@@ -50,13 +53,13 @@ std::int32_t ram_files::find_file(const char* path) const
     return -1;
 }
 
-ram_files::handle* ram_files::handle_at(std::uint32_t handle)
+ram_files::handle* ram_files::handle_at(std::uint32_t open_id)
 {
-    if (handle == 0 || handle > k_max_open_files)
+    if (open_id == 0 || open_id > k_max_open_files)
     {
         return nullptr;
     }
-    ram_files::handle* slot = &m_handles[handle - 1u];
+    ram_files::handle* slot = &m_handles[open_id - 1u];
     if (!slot->used)
     {
         return nullptr;
@@ -64,6 +67,7 @@ ram_files::handle* ram_files::handle_at(std::uint32_t handle)
     return slot;
 }
 
+// ── files ────────────────────────────────────────────────────
 std::int32_t ram_files::open(const char* path, std::uint32_t flags, std::uint32_t* out_handle)
 {
     if (out_handle == nullptr)
@@ -131,9 +135,9 @@ std::int32_t ram_files::open(const char* path, std::uint32_t flags, std::uint32_
     return k_fs_ok;
 }
 
-std::int32_t ram_files::close(std::uint32_t handle)
+std::int32_t ram_files::close(std::uint32_t open_id)
 {
-    ram_files::handle* slot = handle_at(handle);
+    ram_files::handle* slot = handle_at(open_id);
     if (slot == nullptr)
     {
         return k_fs_err_no_handle;
@@ -142,44 +146,44 @@ std::int32_t ram_files::close(std::uint32_t handle)
     return k_fs_ok;
 }
 
-std::int32_t ram_files::read(std::uint32_t handle, std::uint8_t* out, std::uint32_t max_len,
-                            std::uint32_t* bytes_read)
+std::int32_t ram_files::read(std::uint32_t open_id, std::uint8_t* out, std::uint32_t max_len,
+                             std::uint32_t* bytes_read)
 {
     if (bytes_read == nullptr || (out == nullptr && max_len > 0u))
     {
         return k_fs_err_invalid;
     }
     *bytes_read = 0;
-    ram_files::handle* slot = handle_at(handle);
+    ram_files::handle* slot = handle_at(open_id);
     if (slot == nullptr)
     {
         return k_fs_err_no_handle;
     }
-    file& file = m_files[slot->file];
-    if (slot->offset >= file.size || max_len == 0u)
+    file& stored = m_files[slot->file];
+    if (slot->offset >= stored.size || max_len == 0u)
     {
         return k_fs_ok;
     }
-    std::uint32_t n = file.size - slot->offset;
+    std::uint32_t n = stored.size - slot->offset;
     if (n > max_len)
     {
         n = max_len;
     }
-    std::memcpy(out, file.data + slot->offset, n);
+    std::memcpy(out, stored.data + slot->offset, n);
     slot->offset += n;
     *bytes_read = n;
     return k_fs_ok;
 }
 
-std::int32_t ram_files::write(std::uint32_t handle, const std::uint8_t* data, std::uint16_t len,
-                             std::uint32_t* bytes_written)
+std::int32_t ram_files::write(std::uint32_t open_id, const std::uint8_t* data, std::uint16_t len,
+                              std::uint32_t* bytes_written)
 {
     if (bytes_written == nullptr || (data == nullptr && len > 0u))
     {
         return k_fs_err_invalid;
     }
     *bytes_written = 0;
-    ram_files::handle* slot = handle_at(handle);
+    ram_files::handle* slot = handle_at(open_id);
     if (slot == nullptr)
     {
         return k_fs_err_no_handle;
@@ -188,7 +192,7 @@ std::int32_t ram_files::write(std::uint32_t handle, const std::uint8_t* data, st
     {
         return k_fs_err_read_only;
     }
-    file& file = m_files[slot->file];
+    file& stored = m_files[slot->file];
     if (slot->offset > k_max_bytes)
     {
         return k_fs_err_no_space;
@@ -199,31 +203,31 @@ std::int32_t ram_files::write(std::uint32_t handle, const std::uint8_t* data, st
     {
         n = room;
     }
-    if (slot->offset > file.size)
+    if (slot->offset > stored.size)
     {
-        std::memset(file.data + file.size, 0, slot->offset - file.size);
+        std::memset(stored.data + stored.size, 0, slot->offset - stored.size);
     }
     if (n > 0u)
     {
-        std::memcpy(file.data + slot->offset, data, n);
+        std::memcpy(stored.data + slot->offset, data, n);
     }
     slot->offset += n;
-    if (slot->offset > file.size)
+    if (slot->offset > stored.size)
     {
-        file.size = slot->offset;
+        stored.size = slot->offset;
     }
     *bytes_written = n;
     return k_fs_ok;
 }
 
-std::int32_t ram_files::seek(std::uint32_t handle, std::int32_t offset, std::uint32_t whence,
-                            std::uint32_t* out_position)
+std::int32_t ram_files::seek(std::uint32_t open_id, std::int32_t offset, std::uint32_t whence,
+                             std::uint32_t* out_position)
 {
     if (out_position == nullptr)
     {
         return k_fs_err_invalid;
     }
-    ram_files::handle* slot = handle_at(handle);
+    ram_files::handle* slot = handle_at(open_id);
     if (slot == nullptr)
     {
         return k_fs_err_no_handle;
@@ -255,7 +259,8 @@ std::int32_t ram_files::seek(std::uint32_t handle, std::int32_t offset, std::uin
     return k_fs_ok;
 }
 
-std::int32_t ram_files::stat(const char* path, std::uint32_t* out_size, std::uint32_t* out_attributes)
+std::int32_t ram_files::stat(const char* path, std::uint32_t* out_size,
+                             std::uint32_t* out_attributes)
 {
     if (out_size == nullptr || out_attributes == nullptr)
     {
@@ -299,3 +304,4 @@ std::int32_t ram_files::remove(const char* path)
     return k_fs_ok;
 }
 } // namespace fs
+} // namespace elysium

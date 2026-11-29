@@ -6,10 +6,13 @@
 #include <algorithm>
 #include <cstring>
 
+namespace elysium
+{
 namespace fs
 {
 namespace hfsplus
 {
+// ── lifetime ─────────────────────────────────────────────────
 void block_io::bind(block_device* dev, std::uint32_t block_size, std::uint64_t volume_byte_offset)
 {
     m_dev = dev;
@@ -38,7 +41,8 @@ std::int32_t block_io::read_bytes(std::uint64_t byte_offset, std::uint8_t* buf, 
 
     if (m_total_blocks != 0)
     {
-        const std::uint64_t volume_bytes = static_cast<std::uint64_t>(m_total_blocks) * m_block_size;
+        const std::uint64_t volume_bytes =
+            static_cast<std::uint64_t>(m_total_blocks) * m_block_size;
         if (byte_offset > volume_bytes || len > volume_bytes - byte_offset)
         {
             return k_fs_err_corrupt;
@@ -65,7 +69,7 @@ std::int32_t block_io::read_bytes(std::uint64_t byte_offset, std::uint8_t* buf, 
 }
 
 std::int32_t block_io::write_bytes(std::uint64_t byte_offset, const std::uint8_t* buf,
-                                 std::uint32_t len)
+                                   std::uint32_t len)
 {
     if (m_dev == nullptr || m_dev->write == nullptr || m_dev->read == nullptr || buf == nullptr)
     {
@@ -79,7 +83,8 @@ std::int32_t block_io::write_bytes(std::uint64_t byte_offset, const std::uint8_t
 
     if (m_total_blocks != 0)
     {
-        const std::uint64_t volume_bytes = static_cast<std::uint64_t>(m_total_blocks) * m_block_size;
+        const std::uint64_t volume_bytes =
+            static_cast<std::uint64_t>(m_total_blocks) * m_block_size;
         if (byte_offset > volume_bytes || len > volume_bytes - byte_offset)
         {
             return k_fs_err_corrupt;
@@ -113,6 +118,7 @@ std::int32_t block_io::write_bytes(std::uint64_t byte_offset, const std::uint8_t
     return k_fs_ok;
 }
 
+// ── transfer ─────────────────────────────────────────────────
 std::int32_t block_io::read_block(std::uint32_t abn, std::uint8_t* buf, std::uint32_t bytes)
 {
     const std::uint64_t off = static_cast<std::uint64_t>(abn) * m_block_size;
@@ -127,3 +133,4 @@ std::int32_t block_io::write_block(std::uint32_t abn, const std::uint8_t* buf, s
 
 } // namespace hfsplus
 } // namespace fs
+} // namespace elysium

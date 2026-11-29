@@ -6,20 +6,23 @@
 
 #include <gtest/gtest.h>
 
+// ── file-local ───────────────────────────────────────────────
 namespace
 {
-using fs::hfsplus::mac_time;
+using elysium::fs::hfsplus::mac_time;
 
+// ── fixture ──────────────────────────────────────────────────
 class mac_time_test : public ::testing::Test
 {
 protected:
     void SetUp() override
     {
-        test::reset_mock_state();
+        elysium::test::reset_mock_state();
     }
 };
 } // namespace
 
+// ── cases ────────────────────────────────────────────────────
 TEST_F(mac_time_test, unix_epoch_is2082844800)
 {
     EXPECT_EQ(mac_time::from_calendar(1970, 1, 1, 0, 0, 0), mac_time::k_unix_epoch_offset);
@@ -49,13 +52,13 @@ TEST_F(mac_time_test, invalid_calendar_falls_back)
 
 TEST_F(mac_time_test, now_uses_rtc_when_ready)
 {
-    test::g_rtc_ready = true;
-    test::g_rtc_year = 26;
-    test::g_rtc_month = 9;
-    test::g_rtc_day = 6;
-    test::g_rtc_hours = 6;
-    test::g_rtc_minutes = 18;
-    test::g_rtc_seconds = 0;
+    elysium::test::g_rtc_ready = true;
+    elysium::test::g_rtc_year = 26;
+    elysium::test::g_rtc_month = 9;
+    elysium::test::g_rtc_day = 6;
+    elysium::test::g_rtc_hours = 6;
+    elysium::test::g_rtc_minutes = 18;
+    elysium::test::g_rtc_seconds = 0;
 
     EXPECT_EQ(mac_time::now(), mac_time::from_calendar(2026, 9, 6, 6, 18, 0));
 }
@@ -63,16 +66,16 @@ TEST_F(mac_time_test, now_uses_rtc_when_ready)
 TEST_F(mac_time_test, now_reads_time_before_date)
 {
     // STM32F2/F4: TR lock requires TR then DR.
-    test::g_rtc_ready = true;
-    test::g_rtc_get_order.clear();
-    (void)mac_time::now();
-    ASSERT_GE(test::g_rtc_get_order.size(), 2u);
-    EXPECT_EQ(test::g_rtc_get_order[0], 'T');
-    EXPECT_EQ(test::g_rtc_get_order[1], 'D');
+    elysium::test::g_rtc_ready = true;
+    elysium::test::g_rtc_get_order.clear();
+    const std::uint32_t stamp = mac_time::now();
+    ASSERT_GE(elysium::test::g_rtc_get_order.size(), 2u) << stamp;
+    EXPECT_EQ(elysium::test::g_rtc_get_order[0], 'T');
+    EXPECT_EQ(elysium::test::g_rtc_get_order[1], 'D');
 }
 
 TEST_F(mac_time_test, now_falls_back_when_rtc_not_ready)
 {
-    test::g_rtc_ready = false;
+    elysium::test::g_rtc_ready = false;
     EXPECT_EQ(mac_time::now(), mac_time::k_fallback);
 }

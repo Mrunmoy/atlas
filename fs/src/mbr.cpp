@@ -7,8 +7,11 @@
 
 #include <cstring>
 
+namespace elysium
+{
 namespace fs
 {
+// ── file-local ───────────────────────────────────────────────
 namespace
 {
 std::uint16_t read_le16(const std::uint8_t* p)
@@ -47,13 +50,14 @@ bool looks_like_fat_boot_sector(const std::uint8_t* sector)
     const std::uint32_t fat_sz32 = read_le32(sector + 36);
     const std::uint32_t fat_size = (fat_sz16 != 0) ? fat_sz16 : fat_sz32;
 
-    if (bytes_per_sec != k_sector_size || !is_power_of_two(sec_per_clus) || num_fats == 0 || fat_size == 0)
+    if (bytes_per_sec != k_sector_size || !is_power_of_two(sec_per_clus) || num_fats == 0 ||
+        fat_size == 0)
     {
         return false;
     }
 
     // Reject a pure MBR that happens to have zeros in BPB-ish fields but
-    // already failed fatSize==0 above. Require a jump or near-jump opcode
+    // already failed fat_size==0 above. Require a jump or near-jump opcode
     // typical of FAT boot code.
     const std::uint8_t jump = sector[0];
     return jump == 0xEB || jump == 0xE9;
@@ -75,8 +79,9 @@ bool is_fat_partition_type(std::uint8_t type)
 }
 } // namespace
 
+// ── lookup ───────────────────────────────────────────────────
 std::int32_t find_first_fat_partition(block_device* dev, std::uint32_t* first_lba,
-                                   std::uint32_t* sector_count)
+                                      std::uint32_t* sector_count)
 {
     if (dev == nullptr || first_lba == nullptr || sector_count == nullptr || dev->read == nullptr ||
         dev->sector_count == nullptr)
@@ -132,3 +137,4 @@ std::int32_t find_first_fat_partition(block_device* dev, std::uint32_t* first_lb
 }
 
 } // namespace fs
+} // namespace elysium

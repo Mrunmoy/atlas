@@ -10,10 +10,13 @@
 #include <array>
 #include <cstring>
 
+namespace elysium
+{
 namespace fs
 {
 namespace hfsplus
 {
+// ── file-local ───────────────────────────────────────────────
 namespace
 {
 void note_error(std::uint32_t& error_count)
@@ -34,7 +37,7 @@ void mark_fork_used(allocation_bitmap& alloc, const fork_data& fork, std::uint32
         {
             break;
         }
-        // blockCount is an untrusted on-disk field (up to 4 billion);
+        // block_count is an untrusted on-disk field (up to 4 billion);
         // no legitimate extent ever needs more iterations than the
         // volume's own total block count, so cap the walk there
         // instead of looping for an effectively unbounded time.
@@ -75,6 +78,7 @@ bool headers_match(const volume_header& a, const volume_header& b)
 }
 } // namespace
 
+// ── check ────────────────────────────────────────────────────
 std::int32_t hfs_plus_volume::check(std::uint32_t& error_count)
 {
     error_count = 0;
@@ -127,7 +131,7 @@ std::int32_t hfs_plus_volume::check(std::uint32_t& error_count)
         note_error(error_count);
     }
 
-    // B-tree header nodes: readHeader validates kind == kNodeHeader.
+    // B-tree header nodes: read_header validates kind == k_node_header.
     {
         bt_header ch{};
         const std::int32_t cr = m_catalog_tree.read_header(ch);
@@ -183,7 +187,8 @@ std::int32_t hfs_plus_volume::check(std::uint32_t& error_count)
                 else
                 {
                     catalog_folder_record fr{};
-                    if (catalog::decode_folder_record(lr.record_buf, lr.record_len, fr) != k_fs_ok ||
+                    if (catalog::decode_folder_record(lr.record_buf, lr.record_len, fr) !=
+                            k_fs_ok ||
                         fr.valence != children)
                     {
                         note_error(error_count);
@@ -242,7 +247,7 @@ std::int32_t hfs_plus_volume::check(std::uint32_t& error_count)
                         }
                         else if (rec_type == k_catalog_folder_record)
                         {
-                            // Root folder is not counted in VH folderCount.
+                            // Root folder is not counted in VH folder_count.
                             catalog_folder_record fr{};
                             if (catalog::decode_folder_record(data, data_len, fr) == k_fs_ok)
                             {
@@ -295,7 +300,7 @@ std::int32_t hfs_plus_volume::check(std::uint32_t& error_count)
                 // header's true totals would be meaningless (a
                 // spurious match is as likely as a spurious
                 // mismatch). Report the check as incomplete rather
-                // than silently returning kFsOk on a volume whose
+                // than silently returning k_fs_ok on a volume whose
                 // catalog might actually be inconsistent with its
                 // header.
                 note_error(error_count);
@@ -336,7 +341,8 @@ std::int32_t hfs_plus_volume::check(std::uint32_t& error_count)
                             if (rec_type == k_attr_rec_fork_data)
                             {
                                 fork_data fork{};
-                                if (attributes::decode_fork_data_record(data, data_len, fork) == k_fs_ok)
+                                if (attributes::decode_fork_data_record(data, data_len, fork) ==
+                                    k_fs_ok)
                                 {
                                     mark_fork_used(m_alloc, fork, error_count);
                                 }
@@ -397,13 +403,14 @@ std::int32_t hfs_plus_volume::check(std::uint32_t& error_count)
         b_tree hot_tree{};
         hot_tree.bind(&m_io, &m_hot_files_fork, m_attributes_node_buf.data());
         bt_header hh{};
-        // P3-7: previously only checked readHeader()'s own success and
-        // nodeSize != 0, with no cross-check of the header's internal
-        // consistency (freeNodes/totalNodes) or the root node itself --
+        // P3-7: previously only checked read_header()'s own success and
+        // node_size != 0, with no cross-check of the header's internal
+        // consistency (free_nodes/total_nodes) or the root node itself --
         // unlike the catalog/attributes walks above, which read
         // through their trees and so benefit from BTree's own
         // record-table validation catching a hostile/corrupted node.
-        if (hot_tree.read_header(hh) != k_fs_ok || hh.node_size == 0 || hh.free_nodes > hh.total_nodes)
+        if (hot_tree.read_header(hh) != k_fs_ok || hh.node_size == 0 ||
+            hh.free_nodes > hh.total_nodes)
         {
             note_error(error_count);
         }
@@ -418,3 +425,4 @@ std::int32_t hfs_plus_volume::check(std::uint32_t& error_count)
 
 } // namespace hfsplus
 } // namespace fs
+} // namespace elysium
