@@ -12,11 +12,8 @@
 // ── file-local ───────────────────────────────────────────────
 namespace
 {
-namespace
-{
 constexpr std::uint32_t k_sector_size = 512;
 constexpr std::uint32_t k_mock_sectors = 4096;
-} // namespace
 
 std::vector<std::uint8_t>& disk_storage()
 {

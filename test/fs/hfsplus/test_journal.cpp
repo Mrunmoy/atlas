@@ -16,13 +16,10 @@
 // ── file-local ───────────────────────────────────────────────
 namespace
 {
-namespace
-{
 constexpr std::uint32_t k_info_abn = 100;
 constexpr std::uint32_t k_journal_start_abn = 101;
 constexpr std::uint32_t k_journal_block_count = 16;
 constexpr std::uint32_t k_target_abn = 50;
-} // namespace
 
 // ── fixture ──────────────────────────────────────────────────
 class journal_test : public ::testing::Test
@@ -288,7 +285,6 @@ TEST_F(journal_test, apple_journal_inject_fail_leaves_dirty_and_replay_restores)
     static constexpr std::uint32_t k_jib_abn = 100;
     static constexpr std::uint32_t k_journal_abn = 101;
     static constexpr std::uint32_t k_journal_blocks = 32;
-    static constexpr std::uint32_t k_target_abn = 50;
 
     const std::uint64_t j_off =
         static_cast<std::uint64_t>(k_journal_abn) * elysium::fs::hfsplus::k_default_block_size;
@@ -340,7 +336,6 @@ TEST_F(journal_test, apple_journal_rejects_zero_checksum_header)
     static constexpr std::uint32_t k_jib_abn = 100;
     static constexpr std::uint32_t k_journal_abn = 101;
     static constexpr std::uint32_t k_journal_blocks = 32;
-    static constexpr std::uint32_t k_target_abn = 50;
 
     const std::uint64_t j_off =
         static_cast<std::uint64_t>(k_journal_abn) * elysium::fs::hfsplus::k_default_block_size;
@@ -394,7 +389,6 @@ TEST_F(journal_test, apple_journal_wrapped_transaction_replays)
     static constexpr std::uint32_t k_jib_abn = 100;
     static constexpr std::uint32_t k_journal_abn = 101;
     static constexpr std::uint32_t k_journal_blocks = 8;
-    static constexpr std::uint32_t k_target_abn = 50;
 
     const std::uint64_t j_off =
         static_cast<std::uint64_t>(k_journal_abn) * elysium::fs::hfsplus::k_default_block_size;
@@ -504,7 +498,6 @@ TEST_F(journal_test, replay_preserves_foreign_volume_blhdr_size_instead_of_overw
     static constexpr std::uint32_t k_jib_abn = 100;
     static constexpr std::uint32_t k_journal_abn = 101;
     static constexpr std::uint32_t k_journal_blocks = 8;
-    static constexpr std::uint32_t k_target_abn = 50;
     static constexpr std::uint32_t k_foreign_blhdr_size = 2048;
 
     const std::uint64_t j_off =
@@ -721,7 +714,6 @@ TEST_F(journal_test, replay_apple_rejects_wrapping_sector_target)
     static constexpr std::uint32_t k_jib_abn = 100;
     static constexpr std::uint32_t k_journal_abn = 101;
     static constexpr std::uint32_t k_journal_blocks = 8;
-    static constexpr std::uint32_t k_target_abn = 50;
 
     m_io.set_total_blocks(2048);
 
