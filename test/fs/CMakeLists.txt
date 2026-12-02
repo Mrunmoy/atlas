@@ -96,7 +96,7 @@ add_executable(fs_diskio_sdio_tests
 
 target_include_directories(fs_diskio_sdio_tests PRIVATE
     ${CMAKE_SOURCE_DIR}/fs/inc
-    ${CMAKE_SOURCE_DIR}/hal/inc
+    ${CMAKE_SOURCE_DIR}/hal/inc_host
     ${CMAKE_SOURCE_DIR}/common/inc
     ${CMAKE_CURRENT_SOURCE_DIR}
 )
@@ -116,7 +116,7 @@ add_executable(fs_diskio_spi_tests
 
 target_include_directories(fs_diskio_spi_tests PRIVATE
     ${CMAKE_SOURCE_DIR}/fs/inc
-    ${CMAKE_SOURCE_DIR}/hal/inc
+    ${CMAKE_SOURCE_DIR}/hal/inc_host
     ${CMAKE_SOURCE_DIR}/common/inc
     ${CMAKE_SOURCE_DIR}/test/hal
     ${CMAKE_CURRENT_SOURCE_DIR}
@@ -131,13 +131,12 @@ gtest_discover_tests(fs_diskio_spi_tests)
 add_executable(fs_diskio_usb_tests
     test_diskio_usb.cpp
     ${CMAKE_SOURCE_DIR}/test/hal/mock_usb_host.cpp
-    ${CMAKE_SOURCE_DIR}/hal/src/usb_msc.cpp
     ${CMAKE_SOURCE_DIR}/fs/src/diskio_usb.cpp
 )
 
 target_include_directories(fs_diskio_usb_tests PRIVATE
     ${CMAKE_SOURCE_DIR}/fs/inc
-    ${CMAKE_SOURCE_DIR}/hal/inc
+    ${CMAKE_SOURCE_DIR}/hal/inc_host
     ${CMAKE_SOURCE_DIR}/common/inc
     ${CMAKE_SOURCE_DIR}/test/hal
     ${CMAKE_CURRENT_SOURCE_DIR}
@@ -145,6 +144,8 @@ target_include_directories(fs_diskio_usb_tests PRIVATE
 
 target_link_libraries(fs_diskio_usb_tests PRIVATE
     GTest::gtest_main
+    elysium::usb_msc
+    elysium::hal_compat
 )
 
 gtest_discover_tests(fs_diskio_usb_tests)
@@ -160,7 +161,7 @@ add_executable(fs_gpt_tests
 
 target_include_directories(fs_gpt_tests PRIVATE
     ${CMAKE_SOURCE_DIR}/fs/inc
-    ${CMAKE_SOURCE_DIR}/hal/inc
+    ${CMAKE_SOURCE_DIR}/hal/inc_host
     ${CMAKE_SOURCE_DIR}/common/inc
     ${CMAKE_SOURCE_DIR}/test/hal
     ${CMAKE_CURRENT_SOURCE_DIR}
@@ -181,7 +182,7 @@ add_executable(fs_crashdump_tests
 
 target_include_directories(fs_crashdump_tests PRIVATE
     ${CMAKE_SOURCE_DIR}/fs/inc
-    ${CMAKE_SOURCE_DIR}/hal/inc
+    ${CMAKE_SOURCE_DIR}/hal/inc_host
     ${CMAKE_SOURCE_DIR}/common/inc
     ${CMAKE_CURRENT_SOURCE_DIR}
 )
@@ -200,7 +201,7 @@ add_executable(fs_powercut_tests
 
 target_include_directories(fs_powercut_tests PRIVATE
     ${CMAKE_SOURCE_DIR}/fs/inc
-    ${CMAKE_SOURCE_DIR}/hal/inc
+    ${CMAKE_SOURCE_DIR}/hal/inc_host
     ${CMAKE_SOURCE_DIR}/common/inc
     ${CMAKE_CURRENT_SOURCE_DIR}
 )
@@ -250,7 +251,7 @@ add_executable(fs_hfsplus_tests
 
 target_include_directories(fs_hfsplus_tests PRIVATE
     ${CMAKE_SOURCE_DIR}/fs/inc
-    ${CMAKE_SOURCE_DIR}/hal/inc
+    ${CMAKE_SOURCE_DIR}/hal/inc_host
     ${CMAKE_SOURCE_DIR}/common/inc
     ${CMAKE_SOURCE_DIR}/test/hal
     ${CMAKE_SOURCE_DIR}/vendor/miniz
@@ -293,7 +294,7 @@ add_executable(fs_cli_suites_tests
 
 target_include_directories(fs_cli_suites_tests PRIVATE
     ${CMAKE_SOURCE_DIR}/fs/inc
-    ${CMAKE_SOURCE_DIR}/hal/inc
+    ${CMAKE_SOURCE_DIR}/hal/inc_host
     ${CMAKE_SOURCE_DIR}/common/inc
     ${CMAKE_SOURCE_DIR}/test/hal
     ${CMAKE_SOURCE_DIR}/app/fs-cli
