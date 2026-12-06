@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Mrunmoy <mrunmoy@gmail.com>
 /// @file vfs.hpp
-/// @brief Caller-owned, zero-allocation Virtual File System with per-volume concurrency and file sharing.
+/// @brief Caller-owned, zero-allocation Virtual File System with per-volume concurrency, safe lifecycle, and file sharing.
 
 #pragma once
 
@@ -79,7 +79,13 @@ struct mount_options
 };
 
 /// Caller-owned, zero-allocation Virtual File System coordinator.
-/// Thread-safe when `table_mutex` and per-mount `volume_mutex` are provided by the OS adapter.
+///
+/// Lock hierarchy (strictly deadlock-free):
+/// - `m_table_mtx` protects mount/handle tables and `in_flight` reference counts ONLY (never held across I/O).
+/// - `volume_mutex` protects backend calls for one mounted volume; independent volumes progress concurrently.
+/// - Every operation acquires an `in_flight` lease under `m_table_mtx` before releasing `m_table_mtx` and
+///   acquiring `volume_mutex`. `close()` and `unmount()` acquire `volume_mutex` before closing/unmounting
+///   the backend, guaranteeing backend handles and mount resources remain valid across all in-flight ops.
 template <std::size_t MaxMounts = 4U, std::size_t MaxOpenFiles = 16U, std::size_t MaxOpenDirs = 8U>
 class vfs_instance
 {
@@ -108,7 +114,7 @@ public:
             return core::error::invalid_argument;
         }
 
-        // Mount the backend under its volume mutex (outside table lock)
+        bool case_sensitive = true;
         {
             const core::scoped_lock vguard(opts.volume_mutex);
             if (!backend.is_mounted())
@@ -119,6 +125,7 @@ public:
                     return merr;
                 }
             }
+            case_sensitive = backend.capabilities().supports_case_sensitive;
         }
 
         const core::scoped_lock tguard(m_table_mtx);
@@ -132,7 +139,7 @@ public:
                     return core::error::already_mounted;
                 }
             }
-            else if (free_slot == MaxMounts)
+            else if (m_mounts[i].in_flight == 0U && free_slot == MaxMounts)
             {
                 free_slot = i;
             }
@@ -144,11 +151,14 @@ public:
 
         mount_slot& ms = m_mounts[free_slot];
         ms.active = true;
+        ms.unmounting = false;
         ms.removed = false;
         ms.read_only = opts.read_only;
+        ms.case_sensitive = case_sensitive;
         ms.backend = &backend;
         ms.volume_mtx = opts.volume_mutex;
         ms.open_count = 0U;
+        ms.in_flight = 0U;
         (void)ms.mount_point.assign(norm_mp.view());
         return core::error::ok;
     }
@@ -161,42 +171,63 @@ public:
             return core::error::invalid_argument;
         }
 
+        std::size_t idx = MaxMounts;
         fs::filesystem_backend* backend = nullptr;
         core::mutex_interface* vmtx = nullptr;
 
         {
             const core::scoped_lock tguard(m_table_mtx);
-            std::size_t idx = find_exact_mount_locked(norm_mp.view());
+            idx = find_exact_mount_locked(norm_mp.view());
             if (idx >= MaxMounts)
             {
                 return core::error::not_mounted;
             }
             mount_slot& ms = m_mounts[idx];
-            if (ms.open_count > 0U && !force)
+            if (ms.unmounting)
             {
                 return core::error::busy;
             }
+            if ((ms.open_count > 0U || ms.in_flight > 0U) && !force)
+            {
+                return core::error::busy;
+            }
+            // Mark unmounting so no new operations can enter this mount
+            ms.unmounting = true;
             if (force)
             {
                 invalidate_mount_handles_locked(idx);
             }
             backend = ms.backend;
             vmtx = ms.volume_mtx;
-            ms.active = false;
-            ms.backend = nullptr;
-            ms.volume_mtx = nullptr;
-            ms.open_count = 0U;
         }
 
+        // Acquire volume mutex so any in-flight backend call finishes before backend->unmount()
+        core::error unmount_err = core::error::ok;
         if (backend != nullptr)
         {
             const core::scoped_lock vguard(vmtx);
             if (backend->is_mounted())
             {
-                return backend->unmount();
+                unmount_err = backend->unmount();
             }
         }
-        return core::error::ok;
+
+        {
+            const core::scoped_lock tguard(m_table_mtx);
+            mount_slot& ms = m_mounts[idx];
+            if (unmount_err != core::error::ok && !force)
+            {
+                // Preserve mount if non-forced backend unmount failed
+                ms.unmounting = false;
+                return unmount_err;
+            }
+            ms.active = false;
+            ms.unmounting = false;
+            ms.backend = nullptr;
+            ms.volume_mtx = nullptr;
+            ms.open_count = 0U;
+        }
+        return unmount_err;
     }
 
     /// Mark a mounted volume as unexpectedly removed (invalidates handles cleanly without leaking).
@@ -218,6 +249,20 @@ public:
                 m_metrics->recovery_events.fetch_add(1U, std::memory_order_relaxed);
             }
         }
+    }
+
+    [[nodiscard]] std::size_t active_open_files() const noexcept
+    {
+        const core::scoped_lock tguard(m_table_mtx);
+        std::size_t cnt = 0U;
+        for (const file_slot& s : m_files)
+        {
+            if (s.active)
+            {
+                ++cnt;
+            }
+        }
+        return cnt;
     }
 
     // ── file operations ──────────────────────────────────────────
@@ -248,7 +293,6 @@ public:
                                 fs::has_flag(flags, fs::open_flags::truncate) ||
                                 fs::has_flag(flags, fs::open_flags::append);
 
-        // Reserve handle slot and check sharing rules under table lock (NO disk I/O under table lock!)
         {
             const core::scoped_lock tguard(m_table_mtx);
             mount_idx = resolve_mount_locked(norm_path.view(), rel_path);
@@ -257,6 +301,10 @@ public:
                 return core::error::not_mounted;
             }
             mount_slot& ms = m_mounts[mount_idx];
+            if (ms.unmounting)
+            {
+                return core::error::not_mounted;
+            }
             if (ms.removed)
             {
                 return core::error::device_removed;
@@ -266,11 +314,12 @@ public:
                 return core::error::read_only;
             }
 
-            // Enforce file-sharing policy against all open handles on this canonical path
+            // Enforce file-sharing policy (case-insensitive for FAT/HFS+, case-sensitive for LittleFS/HFSX)
             for (const file_slot& fs_slot : m_files)
             {
-                if (!fs_slot.active || fs_slot.mount_idx != mount_idx ||
-                    fs_slot.canonical_path != norm_path)
+                if (!fs_slot.active || fs_slot.closing || fs_slot.mount_idx != mount_idx ||
+                    !paths_equal(fs_slot.canonical_path.view(), norm_path.view(),
+                                 ms.case_sensitive))
                 {
                     continue;
                 }
@@ -294,7 +343,7 @@ public:
 
             for (uint16_t i = 0; i < MaxOpenFiles; ++i)
             {
-                if (!m_files[i].active)
+                if (!m_files[i].active && m_files[i].in_flight == 0U)
                 {
                     slot_idx = i;
                     break;
@@ -311,46 +360,93 @@ public:
 
             file_slot& slot = m_files[slot_idx];
             slot.active = true;
+            slot.closing = false;
+            slot.ready = false;
             slot.mount_idx = mount_idx;
             slot.has_read = want_read;
             slot.has_write = want_write;
             slot.sharing = sharing;
+            slot.in_flight = 1U;
             (void)slot.canonical_path.assign(norm_path.view());
             ++ms.open_count;
+            ++ms.in_flight;
             backend = ms.backend;
             vmtx = ms.volume_mtx;
         }
 
-        // Perform backend open under per-volume lock (independent volumes run concurrently!)
         core::result<fs::backend_handle> bh = core::error::internal_error;
         {
             const core::scoped_lock vguard(vmtx);
             const observability::scoped_latency ftimer(
                 m_clk, m_metrics, observability::layer_id::filesystem);
-            bh = backend->open(rel_path.view(), flags);
-        }
-
-        if (!bh.has_value())
-        {
-            const core::scoped_lock tguard(m_table_mtx);
-            m_files[slot_idx].active = false;
-            if (m_mounts[mount_idx].open_count > 0U)
+            if (!m_mounts[mount_idx].removed && !m_mounts[mount_idx].unmounting &&
+                backend->is_mounted())
             {
-                --m_mounts[mount_idx].open_count;
+                bh = backend->open(rel_path.view(), flags);
             }
-            return bh.err();
+            else
+            {
+                bh = m_mounts[mount_idx].removed ? core::error::device_removed
+                                                 : core::error::not_mounted;
+            }
         }
 
         const core::scoped_lock tguard(m_table_mtx);
-        m_files[slot_idx].backend_h = bh.value();
-        return file_handle{.slot = slot_idx, .generation = m_files[slot_idx].generation};
+        file_slot& slot = m_files[slot_idx];
+        mount_slot& ms = m_mounts[mount_idx];
+        if (slot.in_flight > 0U)
+        {
+            --slot.in_flight;
+        }
+        if (ms.in_flight > 0U)
+        {
+            --ms.in_flight;
+        }
+
+        if (!bh.has_value() || !slot.active || ms.removed || ms.unmounting)
+        {
+            if (bh.has_value() && backend->is_mounted())
+            {
+                // Device removed or force-unmounted mid-open; clean up backend handle safely
+                const fs::backend_handle leak_h = bh.value();
+                slot.active = false;
+                ++slot.generation;
+                if (ms.open_count > 0U)
+                {
+                    --ms.open_count;
+                }
+                m_table_mtx != nullptr ? m_table_mtx->unlock() : void();
+                {
+                    const core::scoped_lock vguard(vmtx);
+                    if (backend->is_mounted())
+                    {
+                        (void)backend->close(leak_h);
+                    }
+                }
+                m_table_mtx != nullptr ? m_table_mtx->lock() : void();
+                return ms.removed ? core::error::device_removed : core::error::not_mounted;
+            }
+            slot.active = false;
+            ++slot.generation;
+            if (ms.open_count > 0U)
+            {
+                --ms.open_count;
+            }
+            return bh.has_value() ? core::error::device_removed : bh.err();
+        }
+
+        slot.backend_h = bh.value();
+        slot.ready = true;
+        return file_handle{.slot = slot_idx, .generation = slot.generation};
     }
 
     [[nodiscard]] core::error close(file_handle h) noexcept
     {
+        std::size_t midx = MaxMounts;
         fs::filesystem_backend* backend = nullptr;
         core::mutex_interface* vmtx = nullptr;
         fs::backend_handle bh{};
+        bool removed = false;
 
         {
             const core::scoped_lock tguard(m_table_mtx);
@@ -359,46 +455,70 @@ public:
                 return core::error::invalid_argument;
             }
             file_slot& slot = m_files[h.slot];
-            mount_slot& ms = m_mounts[slot.mount_idx];
+            midx = slot.mount_idx;
+            mount_slot& ms = m_mounts[midx];
+            slot.closing = true;
+            ++slot.generation; // Immediately reject any future ops on stale handle `h`
             backend = ms.backend;
             vmtx = ms.volume_mtx;
             bh = slot.backend_h;
+            removed = ms.removed || ms.unmounting || !ms.active;
+            ++ms.in_flight;
+        }
+
+        core::error cerr = core::error::ok;
+        if (!removed && backend != nullptr)
+        {
+            // Acquiring vmtx serializes close AFTER any concurrent in-flight read/write on this volume
+            const core::scoped_lock vguard(vmtx);
+            if (backend->is_mounted())
+            {
+                cerr = backend->close(bh);
+            }
+        }
+
+        {
+            const core::scoped_lock tguard(m_table_mtx);
+            file_slot& slot = m_files[h.slot];
+            mount_slot& ms = m_mounts[midx];
             slot.active = false;
-            ++slot.generation;
+            slot.closing = false;
+            slot.ready = false;
             if (ms.open_count > 0U)
             {
                 --ms.open_count;
             }
-            if (ms.removed)
+            if (ms.in_flight > 0U)
             {
-                return core::error::ok;
+                --ms.in_flight;
             }
         }
-
-        const core::scoped_lock vguard(vmtx);
-        return backend->close(bh);
+        return cerr;
     }
 
     [[nodiscard]] core::result<std::size_t> read(file_handle h, std::span<uint8_t> out) noexcept
     {
         const observability::scoped_latency timer(m_clk, m_metrics, observability::layer_id::vfs);
-        fs::filesystem_backend* backend = nullptr;
-        core::mutex_interface* vmtx = nullptr;
-        fs::backend_handle bh{};
-
+        op_lease lease{};
+        const core::error lerr = acquire_file_lease(h, false, lease);
+        if (lerr != core::error::ok)
         {
-            const core::scoped_lock tguard(m_table_mtx);
-            const core::error verr = lookup_file_locked(h, backend, vmtx, bh);
-            if (verr != core::error::ok)
-            {
-                return verr;
-            }
+            return lerr;
         }
 
-        const core::scoped_lock vguard(vmtx);
-        const observability::scoped_latency ftimer(
-            m_clk, m_metrics, observability::layer_id::filesystem);
-        auto res = backend->read(bh, out);
+        core::result<std::size_t> res = core::error::device_removed;
+        {
+            const core::scoped_lock vguard(lease.vmtx);
+            const observability::scoped_latency ftimer(
+                m_clk, m_metrics, observability::layer_id::filesystem);
+            if (lease.backend->is_mounted() && !m_mounts[lease.mount_idx].removed &&
+                !m_mounts[lease.mount_idx].unmounting)
+            {
+                res = lease.backend->read(lease.bh, out);
+            }
+        }
+        release_file_lease(lease);
+
         if (res.has_value() && m_metrics != nullptr)
         {
             m_metrics->logical_reads.fetch_add(1U, std::memory_order_relaxed);
@@ -411,27 +531,26 @@ public:
                                                   std::span<const uint8_t> data) noexcept
     {
         const observability::scoped_latency timer(m_clk, m_metrics, observability::layer_id::vfs);
-        fs::filesystem_backend* backend = nullptr;
-        core::mutex_interface* vmtx = nullptr;
-        fs::backend_handle bh{};
-
+        op_lease lease{};
+        const core::error lerr = acquire_file_lease(h, true, lease);
+        if (lerr != core::error::ok)
         {
-            const core::scoped_lock tguard(m_table_mtx);
-            const core::error verr = lookup_file_locked(h, backend, vmtx, bh);
-            if (verr != core::error::ok)
-            {
-                return verr;
-            }
-            if (!m_files[h.slot].has_write)
-            {
-                return core::error::read_only;
-            }
+            return lerr;
         }
 
-        const core::scoped_lock vguard(vmtx);
-        const observability::scoped_latency ftimer(
-            m_clk, m_metrics, observability::layer_id::filesystem);
-        auto res = backend->write(bh, data);
+        core::result<std::size_t> res = core::error::device_removed;
+        {
+            const core::scoped_lock vguard(lease.vmtx);
+            const observability::scoped_latency ftimer(
+                m_clk, m_metrics, observability::layer_id::filesystem);
+            if (lease.backend->is_mounted() && !m_mounts[lease.mount_idx].removed &&
+                !m_mounts[lease.mount_idx].unmounting)
+            {
+                res = lease.backend->write(lease.bh, data);
+            }
+        }
+        release_file_lease(lease);
+
         if (res.has_value() && m_metrics != nullptr)
         {
             m_metrics->logical_writes.fetch_add(1U, std::memory_order_relaxed);
@@ -444,132 +563,168 @@ public:
                                               int64_t offset,
                                               fs::seek_origin origin) noexcept
     {
-        fs::filesystem_backend* backend = nullptr;
-        core::mutex_interface* vmtx = nullptr;
-        fs::backend_handle bh{};
+        op_lease lease{};
+        const core::error lerr = acquire_file_lease(h, false, lease);
+        if (lerr != core::error::ok)
         {
-            const core::scoped_lock tguard(m_table_mtx);
-            const core::error verr = lookup_file_locked(h, backend, vmtx, bh);
-            if (verr != core::error::ok)
+            return lerr;
+        }
+        core::result<uint64_t> res = core::error::device_removed;
+        {
+            const core::scoped_lock vguard(lease.vmtx);
+            if (lease.backend->is_mounted() && !m_mounts[lease.mount_idx].removed)
             {
-                return verr;
+                res = lease.backend->seek(lease.bh, offset, origin);
             }
         }
-        const core::scoped_lock vguard(vmtx);
-        return backend->seek(bh, offset, origin);
+        release_file_lease(lease);
+        return res;
     }
 
     [[nodiscard]] core::result<uint64_t> tell(file_handle h) noexcept
     {
-        fs::filesystem_backend* backend = nullptr;
-        core::mutex_interface* vmtx = nullptr;
-        fs::backend_handle bh{};
+        op_lease lease{};
+        const core::error lerr = acquire_file_lease(h, false, lease);
+        if (lerr != core::error::ok)
         {
-            const core::scoped_lock tguard(m_table_mtx);
-            const core::error verr = lookup_file_locked(h, backend, vmtx, bh);
-            if (verr != core::error::ok)
+            return lerr;
+        }
+        core::result<uint64_t> res = core::error::device_removed;
+        {
+            const core::scoped_lock vguard(lease.vmtx);
+            if (lease.backend->is_mounted() && !m_mounts[lease.mount_idx].removed)
             {
-                return verr;
+                res = lease.backend->tell(lease.bh);
             }
         }
-        const core::scoped_lock vguard(vmtx);
-        return backend->tell(bh);
+        release_file_lease(lease);
+        return res;
     }
 
     [[nodiscard]] core::error truncate(file_handle h, uint64_t new_size) noexcept
     {
-        fs::filesystem_backend* backend = nullptr;
-        core::mutex_interface* vmtx = nullptr;
-        fs::backend_handle bh{};
+        op_lease lease{};
+        const core::error lerr = acquire_file_lease(h, true, lease);
+        if (lerr != core::error::ok)
         {
-            const core::scoped_lock tguard(m_table_mtx);
-            const core::error verr = lookup_file_locked(h, backend, vmtx, bh);
-            if (verr != core::error::ok)
+            return lerr;
+        }
+        core::error err = core::error::device_removed;
+        {
+            const core::scoped_lock vguard(lease.vmtx);
+            if (lease.backend->is_mounted() && !m_mounts[lease.mount_idx].removed)
             {
-                return verr;
-            }
-            if (!m_files[h.slot].has_write)
-            {
-                return core::error::read_only;
+                err = lease.backend->truncate(lease.bh, new_size);
             }
         }
-        const core::scoped_lock vguard(vmtx);
-        return backend->truncate(bh, new_size);
+        release_file_lease(lease);
+        return err;
     }
 
     [[nodiscard]] core::error sync(file_handle h) noexcept
     {
-        fs::filesystem_backend* backend = nullptr;
-        core::mutex_interface* vmtx = nullptr;
-        fs::backend_handle bh{};
+        op_lease lease{};
+        const core::error lerr = acquire_file_lease(h, false, lease);
+        if (lerr != core::error::ok)
         {
-            const core::scoped_lock tguard(m_table_mtx);
-            const core::error verr = lookup_file_locked(h, backend, vmtx, bh);
-            if (verr != core::error::ok)
+            return lerr;
+        }
+        core::error err = core::error::device_removed;
+        {
+            const core::scoped_lock vguard(lease.vmtx);
+            if (lease.backend->is_mounted() && !m_mounts[lease.mount_idx].removed)
             {
-                return verr;
+                err = lease.backend->sync_file(lease.bh);
             }
         }
-        const core::scoped_lock vguard(vmtx);
-        return backend->sync_file(bh);
+        release_file_lease(lease);
+        return err;
     }
 
     // ── path & directory operations ──────────────────────────────
 
     [[nodiscard]] core::result<fs::file_status> stat(std::string_view path) noexcept
     {
+        mount_lease ml{};
         core::fixed_string<fs::k_max_path_len> rel;
-        fs::filesystem_backend* backend = nullptr;
-        core::mutex_interface* vmtx = nullptr;
-        const core::error rerr = resolve_target(path, rel, backend, vmtx, false);
+        const core::error rerr = acquire_mount_lease(path, rel, false, ml);
         if (rerr != core::error::ok)
         {
             return rerr;
         }
-        const core::scoped_lock vguard(vmtx);
-        return backend->stat(rel.view());
+        core::result<fs::file_status> res = core::error::device_removed;
+        {
+            const core::scoped_lock vguard(ml.vmtx);
+            if (ml.backend->is_mounted() && !m_mounts[ml.mount_idx].removed)
+            {
+                res = ml.backend->stat(rel.view());
+            }
+        }
+        release_mount_lease(ml.mount_idx);
+        return res;
     }
 
     [[nodiscard]] core::result<fs::space_info> statvfs(std::string_view path) noexcept
     {
+        mount_lease ml{};
         core::fixed_string<fs::k_max_path_len> rel;
-        fs::filesystem_backend* backend = nullptr;
-        core::mutex_interface* vmtx = nullptr;
-        const core::error rerr = resolve_target(path, rel, backend, vmtx, false);
+        const core::error rerr = acquire_mount_lease(path, rel, false, ml);
         if (rerr != core::error::ok)
         {
             return rerr;
         }
-        const core::scoped_lock vguard(vmtx);
-        return backend->statvfs();
+        core::result<fs::space_info> res = core::error::device_removed;
+        {
+            const core::scoped_lock vguard(ml.vmtx);
+            if (ml.backend->is_mounted() && !m_mounts[ml.mount_idx].removed)
+            {
+                res = ml.backend->statvfs();
+            }
+        }
+        release_mount_lease(ml.mount_idx);
+        return res;
     }
 
     [[nodiscard]] core::error mkdir(std::string_view path) noexcept
     {
+        mount_lease ml{};
         core::fixed_string<fs::k_max_path_len> rel;
-        fs::filesystem_backend* backend = nullptr;
-        core::mutex_interface* vmtx = nullptr;
-        const core::error rerr = resolve_target(path, rel, backend, vmtx, true);
+        const core::error rerr = acquire_mount_lease(path, rel, true, ml);
         if (rerr != core::error::ok)
         {
             return rerr;
         }
-        const core::scoped_lock vguard(vmtx);
-        return backend->mkdir(rel.view());
+        core::error err = core::error::device_removed;
+        {
+            const core::scoped_lock vguard(ml.vmtx);
+            if (ml.backend->is_mounted() && !m_mounts[ml.mount_idx].removed)
+            {
+                err = ml.backend->mkdir(rel.view());
+            }
+        }
+        release_mount_lease(ml.mount_idx);
+        return err;
     }
 
     [[nodiscard]] core::error rmdir(std::string_view path) noexcept
     {
+        mount_lease ml{};
         core::fixed_string<fs::k_max_path_len> rel;
-        fs::filesystem_backend* backend = nullptr;
-        core::mutex_interface* vmtx = nullptr;
-        const core::error rerr = resolve_target(path, rel, backend, vmtx, true);
+        const core::error rerr = acquire_mount_lease(path, rel, true, ml);
         if (rerr != core::error::ok)
         {
             return rerr;
         }
-        const core::scoped_lock vguard(vmtx);
-        return backend->rmdir(rel.view());
+        core::error err = core::error::device_removed;
+        {
+            const core::scoped_lock vguard(ml.vmtx);
+            if (ml.backend->is_mounted() && !m_mounts[ml.mount_idx].removed)
+            {
+                err = ml.backend->rmdir(rel.view());
+            }
+        }
+        release_mount_lease(ml.mount_idx);
+        return err;
     }
 
     [[nodiscard]] core::error unlink(std::string_view path) noexcept
@@ -580,12 +735,11 @@ public:
             return core::error::invalid_argument;
         }
         core::fixed_string<fs::k_max_path_len> rel;
-        fs::filesystem_backend* backend = nullptr;
-        core::mutex_interface* vmtx = nullptr;
+        mount_lease ml{};
         {
             const core::scoped_lock tguard(m_table_mtx);
             const std::size_t midx = resolve_mount_locked(norm.view(), rel);
-            if (midx >= MaxMounts)
+            if (midx >= MaxMounts || m_mounts[midx].unmounting)
             {
                 return core::error::not_mounted;
             }
@@ -601,11 +755,21 @@ public:
             {
                 return core::error::busy;
             }
-            backend = m_mounts[midx].backend;
-            vmtx = m_mounts[midx].volume_mtx;
+            ++m_mounts[midx].in_flight;
+            ml.mount_idx = midx;
+            ml.backend = m_mounts[midx].backend;
+            ml.vmtx = m_mounts[midx].volume_mtx;
         }
-        const core::scoped_lock vguard(vmtx);
-        return backend->unlink(rel.view());
+        core::error err = core::error::device_removed;
+        {
+            const core::scoped_lock vguard(ml.vmtx);
+            if (ml.backend->is_mounted() && !m_mounts[ml.mount_idx].removed)
+            {
+                err = ml.backend->unlink(rel.view());
+            }
+        }
+        release_mount_lease(ml.mount_idx);
+        return err;
     }
 
     [[nodiscard]] core::error rename(std::string_view old_path, std::string_view new_path) noexcept
@@ -620,20 +784,19 @@ public:
 
         core::fixed_string<fs::k_max_path_len> rel_old;
         core::fixed_string<fs::k_max_path_len> rel_new;
-        fs::filesystem_backend* backend = nullptr;
-        core::mutex_interface* vmtx = nullptr;
+        mount_lease ml{};
 
         {
             const core::scoped_lock tguard(m_table_mtx);
             const std::size_t m_old = resolve_mount_locked(norm_old.view(), rel_old);
             const std::size_t m_new = resolve_mount_locked(norm_new.view(), rel_new);
-            if (m_old >= MaxMounts || m_new >= MaxMounts)
+            if (m_old >= MaxMounts || m_new >= MaxMounts || m_mounts[m_old].unmounting)
             {
                 return core::error::not_mounted;
             }
             if (m_old != m_new)
             {
-                return core::error::unsupported; // Cross-mount rename
+                return core::error::unsupported;
             }
             if (m_mounts[m_old].removed)
             {
@@ -648,11 +811,21 @@ public:
             {
                 return core::error::busy;
             }
-            backend = m_mounts[m_old].backend;
-            vmtx = m_mounts[m_old].volume_mtx;
+            ++m_mounts[m_old].in_flight;
+            ml.mount_idx = m_old;
+            ml.backend = m_mounts[m_old].backend;
+            ml.vmtx = m_mounts[m_old].volume_mtx;
         }
-        const core::scoped_lock vguard(vmtx);
-        return backend->rename(rel_old.view(), rel_new.view());
+        core::error err = core::error::device_removed;
+        {
+            const core::scoped_lock vguard(ml.vmtx);
+            if (ml.backend->is_mounted() && !m_mounts[ml.mount_idx].removed)
+            {
+                err = ml.backend->rename(rel_old.view(), rel_new.view());
+            }
+        }
+        release_mount_lease(ml.mount_idx);
+        return err;
     }
 
     [[nodiscard]] core::result<dir_handle> opendir(std::string_view path) noexcept
@@ -671,7 +844,7 @@ public:
         {
             const core::scoped_lock tguard(m_table_mtx);
             midx = resolve_mount_locked(norm.view(), rel);
-            if (midx >= MaxMounts)
+            if (midx >= MaxMounts || m_mounts[midx].unmounting)
             {
                 return core::error::not_mounted;
             }
@@ -694,18 +867,26 @@ public:
             m_dirs[slot_idx].active = true;
             m_dirs[slot_idx].mount_idx = midx;
             ++m_mounts[midx].open_count;
+            ++m_mounts[midx].in_flight;
             backend = m_mounts[midx].backend;
             vmtx = m_mounts[midx].volume_mtx;
         }
 
-        core::result<fs::backend_handle> bh = core::error::internal_error;
+        core::result<fs::backend_handle> bh = core::error::device_removed;
         {
             const core::scoped_lock vguard(vmtx);
-            bh = backend->opendir(rel.view());
+            if (backend->is_mounted() && !m_mounts[midx].removed)
+            {
+                bh = backend->opendir(rel.view());
+            }
+        }
+        const core::scoped_lock tguard(m_table_mtx);
+        if (m_mounts[midx].in_flight > 0U)
+        {
+            --m_mounts[midx].in_flight;
         }
         if (!bh.has_value())
         {
-            const core::scoped_lock tguard(m_table_mtx);
             m_dirs[slot_idx].active = false;
             if (m_mounts[midx].open_count > 0U)
             {
@@ -713,13 +894,13 @@ public:
             }
             return bh.err();
         }
-        const core::scoped_lock tguard(m_table_mtx);
         m_dirs[slot_idx].backend_h = bh.value();
         return dir_handle{.slot = slot_idx, .generation = m_dirs[slot_idx].generation};
     }
 
     [[nodiscard]] core::result<bool> readdir(dir_handle h, fs::dir_entry& out) noexcept
     {
+        std::size_t midx = MaxMounts;
         fs::filesystem_backend* backend = nullptr;
         core::mutex_interface* vmtx = nullptr;
         fs::backend_handle bh{};
@@ -730,24 +911,36 @@ public:
             {
                 return core::error::invalid_argument;
             }
-            const mount_slot& ms = m_mounts[m_dirs[h.slot].mount_idx];
-            if (!ms.active || ms.removed)
+            midx = m_dirs[h.slot].mount_idx;
+            mount_slot& ms = m_mounts[midx];
+            if (!ms.active || ms.unmounting || ms.removed)
             {
                 return core::error::device_removed;
             }
+            ++ms.in_flight;
             backend = ms.backend;
             vmtx = ms.volume_mtx;
             bh = m_dirs[h.slot].backend_h;
         }
-        const core::scoped_lock vguard(vmtx);
-        return backend->readdir(bh, out);
+        core::result<bool> res = core::error::device_removed;
+        {
+            const core::scoped_lock vguard(vmtx);
+            if (backend->is_mounted() && !m_mounts[midx].removed)
+            {
+                res = backend->readdir(bh, out);
+            }
+        }
+        release_mount_lease(midx);
+        return res;
     }
 
     [[nodiscard]] core::error closedir(dir_handle h) noexcept
     {
+        std::size_t midx = MaxMounts;
         fs::filesystem_backend* backend = nullptr;
         core::mutex_interface* vmtx = nullptr;
         fs::backend_handle bh{};
+        bool removed = false;
         {
             const core::scoped_lock tguard(m_table_mtx);
             if (h.slot >= MaxOpenDirs || !m_dirs[h.slot].active ||
@@ -756,7 +949,8 @@ public:
                 return core::error::invalid_argument;
             }
             dir_slot& slot = m_dirs[h.slot];
-            mount_slot& ms = m_mounts[slot.mount_idx];
+            midx = slot.mount_idx;
+            mount_slot& ms = m_mounts[midx];
             backend = ms.backend;
             vmtx = ms.volume_mtx;
             bh = slot.backend_h;
@@ -766,37 +960,54 @@ public:
             {
                 --ms.open_count;
             }
-            if (ms.removed)
+            removed = ms.removed || ms.unmounting || !ms.active;
+            ++ms.in_flight;
+        }
+        core::error err = core::error::ok;
+        if (!removed && backend != nullptr)
+        {
+            const core::scoped_lock vguard(vmtx);
+            if (backend->is_mounted())
             {
-                return core::error::ok;
+                err = backend->closedir(bh);
             }
         }
-        const core::scoped_lock vguard(vmtx);
-        return backend->closedir(bh);
+        release_mount_lease(midx);
+        return err;
     }
 
     [[nodiscard]] core::error sync_all() noexcept
     {
-        std::array<fs::filesystem_backend*, MaxMounts> backends{};
-        std::array<core::mutex_interface*, MaxMounts> mutexes{};
+        std::array<mount_lease, MaxMounts> leases{};
         std::size_t n = 0U;
         {
             const core::scoped_lock tguard(m_table_mtx);
-            for (const mount_slot& ms : m_mounts)
+            for (std::size_t i = 0; i < MaxMounts; ++i)
             {
-                if (ms.active && !ms.removed && ms.backend != nullptr)
+                mount_slot& ms = m_mounts[i];
+                if (ms.active && !ms.unmounting && !ms.removed && ms.backend != nullptr)
                 {
-                    backends[n] = ms.backend;
-                    mutexes[n] = ms.volume_mtx;
-                    ++n;
+                    ++ms.in_flight;
+                    leases[n++] = mount_lease{
+                        .mount_idx = i,
+                        .backend = ms.backend,
+                        .vmtx = ms.volume_mtx,
+                    };
                 }
             }
         }
         core::error first_err = core::error::ok;
         for (std::size_t i = 0; i < n; ++i)
         {
-            const core::scoped_lock vguard(mutexes[i]);
-            const core::error err = backends[i]->sync_volume();
+            core::error err = core::error::ok;
+            {
+                const core::scoped_lock vguard(leases[i].vmtx);
+                if (leases[i].backend->is_mounted())
+                {
+                    err = leases[i].backend->sync_volume();
+                }
+            }
+            release_mount_lease(leases[i].mount_idx);
             if (err != core::error::ok && first_err == core::error::ok)
             {
                 first_err = err;
@@ -809,23 +1020,29 @@ private:
     struct mount_slot
     {
         bool active{false};
+        bool unmounting{false};
         bool removed{false};
         bool read_only{false};
+        bool case_sensitive{true};
         core::fixed_string<fs::k_max_path_len> mount_point{};
         fs::filesystem_backend* backend{nullptr};
         core::mutex_interface* volume_mtx{nullptr};
         std::size_t open_count{0U};
+        std::size_t in_flight{0U};
     };
 
     struct file_slot
     {
         bool active{false};
+        bool closing{false};
+        bool ready{false};
         uint16_t generation{1U};
         std::size_t mount_idx{0U};
         fs::backend_handle backend_h{};
         bool has_read{false};
         bool has_write{false};
         share_mode sharing{share_mode::read};
+        std::size_t in_flight{0U};
         core::fixed_string<fs::k_max_path_len> canonical_path{};
     };
 
@@ -836,6 +1053,49 @@ private:
         std::size_t mount_idx{0U};
         fs::backend_handle backend_h{};
     };
+
+    struct op_lease
+    {
+        uint16_t file_slot_idx{UINT16_MAX};
+        std::size_t mount_idx{MaxMounts};
+        fs::filesystem_backend* backend{nullptr};
+        core::mutex_interface* vmtx{nullptr};
+        fs::backend_handle bh{};
+    };
+
+    struct mount_lease
+    {
+        std::size_t mount_idx{MaxMounts};
+        fs::filesystem_backend* backend{nullptr};
+        core::mutex_interface* vmtx{nullptr};
+    };
+
+    [[nodiscard]] static char ascii_lower(char c) noexcept
+    {
+        return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+    }
+
+    [[nodiscard]] static bool paths_equal(std::string_view a,
+                                          std::string_view b,
+                                          bool case_sensitive) noexcept
+    {
+        if (a.size() != b.size())
+        {
+            return false;
+        }
+        if (case_sensitive)
+        {
+            return a == b;
+        }
+        for (std::size_t i = 0; i < a.size(); ++i)
+        {
+            if (ascii_lower(a[i]) != ascii_lower(b[i]))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
 
     [[nodiscard]] static core::error normalize_path(
         std::string_view in, core::fixed_string<fs::k_max_path_len>& out) noexcept
@@ -947,37 +1207,101 @@ private:
 
     [[nodiscard]] bool is_valid_file_locked(file_handle h) const noexcept
     {
-        return h.slot < MaxOpenFiles && m_files[h.slot].active &&
-               m_files[h.slot].generation == h.generation;
+        return h.slot < MaxOpenFiles && m_files[h.slot].active && !m_files[h.slot].closing &&
+               m_files[h.slot].ready && m_files[h.slot].generation == h.generation;
     }
 
-    [[nodiscard]] core::error lookup_file_locked(file_handle h,
-                                                 fs::filesystem_backend*& backend,
-                                                 core::mutex_interface*& vmtx,
-                                                 fs::backend_handle& bh) const noexcept
+    [[nodiscard]] core::error acquire_file_lease(file_handle h,
+                                                 bool require_write,
+                                                 op_lease& out) noexcept
     {
+        const core::scoped_lock tguard(m_table_mtx);
         if (!is_valid_file_locked(h))
         {
             return core::error::invalid_argument;
         }
-        const mount_slot& ms = m_mounts[m_files[h.slot].mount_idx];
-        if (!ms.active || ms.removed)
+        file_slot& slot = m_files[h.slot];
+        mount_slot& ms = m_mounts[slot.mount_idx];
+        if (!ms.active || ms.unmounting || ms.removed)
+        {
+            return ms.removed ? core::error::device_removed : core::error::not_mounted;
+        }
+        if (require_write && !slot.has_write)
+        {
+            return core::error::read_only;
+        }
+        ++slot.in_flight;
+        ++ms.in_flight;
+        out.file_slot_idx = h.slot;
+        out.mount_idx = slot.mount_idx;
+        out.backend = ms.backend;
+        out.vmtx = ms.volume_mtx;
+        out.bh = slot.backend_h;
+        return core::error::ok;
+    }
+
+    void release_file_lease(const op_lease& lease) noexcept
+    {
+        const core::scoped_lock tguard(m_table_mtx);
+        if (lease.file_slot_idx < MaxOpenFiles && m_files[lease.file_slot_idx].in_flight > 0U)
+        {
+            --m_files[lease.file_slot_idx].in_flight;
+        }
+        if (lease.mount_idx < MaxMounts && m_mounts[lease.mount_idx].in_flight > 0U)
+        {
+            --m_mounts[lease.mount_idx].in_flight;
+        }
+    }
+
+    [[nodiscard]] core::error acquire_mount_lease(
+        std::string_view path,
+        core::fixed_string<fs::k_max_path_len>& rel,
+        bool require_writable,
+        mount_lease& out) noexcept
+    {
+        core::fixed_string<fs::k_max_path_len> norm;
+        if (normalize_path(path, norm) != core::error::ok)
+        {
+            return core::error::invalid_argument;
+        }
+        const core::scoped_lock tguard(m_table_mtx);
+        const std::size_t midx = resolve_mount_locked(norm.view(), rel);
+        if (midx >= MaxMounts || m_mounts[midx].unmounting)
+        {
+            return core::error::not_mounted;
+        }
+        if (m_mounts[midx].removed)
         {
             return core::error::device_removed;
         }
-        backend = ms.backend;
-        vmtx = ms.volume_mtx;
-        bh = m_files[h.slot].backend_h;
+        if (require_writable && m_mounts[midx].read_only)
+        {
+            return core::error::read_only;
+        }
+        ++m_mounts[midx].in_flight;
+        out.mount_idx = midx;
+        out.backend = m_mounts[midx].backend;
+        out.vmtx = m_mounts[midx].volume_mtx;
         return core::error::ok;
+    }
+
+    void release_mount_lease(std::size_t mount_idx) noexcept
+    {
+        const core::scoped_lock tguard(m_table_mtx);
+        if (mount_idx < MaxMounts && m_mounts[mount_idx].in_flight > 0U)
+        {
+            --m_mounts[mount_idx].in_flight;
+        }
     }
 
     [[nodiscard]] bool has_delete_conflict_locked(std::size_t mount_idx,
                                                   std::string_view norm_path) const noexcept
     {
+        const bool cs = m_mounts[mount_idx].case_sensitive;
         for (const file_slot& slot : m_files)
         {
-            if (slot.active && slot.mount_idx == mount_idx &&
-                slot.canonical_path.view() == norm_path &&
+            if (slot.active && !slot.closing && slot.mount_idx == mount_idx &&
+                paths_equal(slot.canonical_path.view(), norm_path, cs) &&
                 !has_share(slot.sharing, share_mode::delete_ok))
             {
                 return true;
@@ -993,6 +1317,8 @@ private:
             if (slot.active && slot.mount_idx == mount_idx)
             {
                 slot.active = false;
+                slot.closing = false;
+                slot.ready = false;
                 ++slot.generation;
             }
         }
@@ -1007,37 +1333,7 @@ private:
         m_mounts[mount_idx].open_count = 0U;
     }
 
-    [[nodiscard]] core::error resolve_target(std::string_view path,
-                                             core::fixed_string<fs::k_max_path_len>& rel,
-                                             fs::filesystem_backend*& backend,
-                                             core::mutex_interface*& vmtx,
-                                             bool require_writable) noexcept
-    {
-        core::fixed_string<fs::k_max_path_len> norm;
-        if (normalize_path(path, norm) != core::error::ok)
-        {
-            return core::error::invalid_argument;
-        }
-        const core::scoped_lock tguard(m_table_mtx);
-        const std::size_t midx = resolve_mount_locked(norm.view(), rel);
-        if (midx >= MaxMounts)
-        {
-            return core::error::not_mounted;
-        }
-        if (m_mounts[midx].removed)
-        {
-            return core::error::device_removed;
-        }
-        if (require_writable && m_mounts[midx].read_only)
-        {
-            return core::error::read_only;
-        }
-        backend = m_mounts[midx].backend;
-        vmtx = m_mounts[midx].volume_mtx;
-        return core::error::ok;
-    }
-
-    core::mutex_interface* m_table_mtx{nullptr};
+    mutable core::mutex_interface* m_table_mtx{nullptr};
     observability::storage_metrics* m_metrics{nullptr};
     const core::monotonic_clock* m_clk{nullptr};
     std::array<mount_slot, MaxMounts> m_mounts{};

@@ -269,6 +269,7 @@ public:
             else
             {
                 s.state = request_state::in_flight;
+                s.result.state = request_state::in_flight;
                 read_dst = s.read_dst;
                 write_src = s.uses_bounce
                                 ? std::span<const uint8_t>(s.bounce.data(), s.byte_len)
