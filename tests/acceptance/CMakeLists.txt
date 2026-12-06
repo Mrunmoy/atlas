@@ -2,7 +2,9 @@
 # Copyright (c) 2026 Mrunmoy <mrunmoy@gmail.com>
 
 atlas_add_test_executable(test_atlas_acceptance
-    SOURCES test_chaos_acceptance.cpp
+    SOURCES
+        test_chaos_acceptance.cpp
+        test_stall_isolation.cpp
     DEPS
         atlas::adapters
         atlas::api
