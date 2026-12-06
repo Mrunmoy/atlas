@@ -6,8 +6,8 @@ add_library(atlas_vendor_lzfse STATIC
     ${CMAKE_SOURCE_DIR}/vendor/lzfse/lzfse_decode_base.c
     ${CMAKE_SOURCE_DIR}/vendor/lzfse/lzfse_fse.c
     ${CMAKE_SOURCE_DIR}/vendor/lzfse/lzvn_decode_base.c
-    ${CMAKE_SOURCE_DIR}/vendor/lzfse/MsosLzfseInflate.c
-    ${CMAKE_SOURCE_DIR}/vendor/lzfse/MsosLzvnInflate.c
+    ${CMAKE_SOURCE_DIR}/vendor/lzfse/atlas_lzfse_inflate.c
+    ${CMAKE_SOURCE_DIR}/vendor/lzfse/atlas_lzvn_inflate.c
 )
 target_include_directories(atlas_vendor_lzfse SYSTEM PUBLIC
     ${CMAKE_SOURCE_DIR}/vendor/lzfse
@@ -23,7 +23,7 @@ set_property(GLOBAL APPEND PROPERTY ATLAS_CORE_LIBRARY_TARGETS atlas_vendor_lzfs
 # Vendor miniz inflate-only subset (MIT)
 add_library(atlas_vendor_miniz STATIC
     ${CMAKE_SOURCE_DIR}/vendor/miniz/miniz.c
-    ${CMAKE_SOURCE_DIR}/vendor/miniz/MsosZlibInflate.c
+    ${CMAKE_SOURCE_DIR}/vendor/miniz/atlas_zlib_inflate.c
 )
 target_include_directories(atlas_vendor_miniz SYSTEM PUBLIC
     ${CMAKE_SOURCE_DIR}/vendor/miniz

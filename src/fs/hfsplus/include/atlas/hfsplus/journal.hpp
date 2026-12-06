@@ -40,7 +40,7 @@ static constexpr std::uint32_t k_journal_info_start_offset = 8;
 /// @brief Journal info size offset.
 static constexpr std::uint32_t k_journal_info_size_offset = 16;
 
-/// @brief Apple journal or the Elysium journal.
+/// @brief Apple journal or internal journal.
 enum class journal_mode : std::uint8_t
 {
     disabled = 0,
@@ -171,7 +171,7 @@ private:
     /// @brief Write bytes into the journal area.
     /// @return k_ok on success, or a negative error code.
     [[nodiscard]] std::int32_t write_journal_area();
-    /// @brief Replay an Elysium journal.
+    /// @brief Replay an internal journal.
     /// @return k_ok on success, or a negative error code.
     [[nodiscard]] std::int32_t replay_jnl2();
     /// @brief Replay an Apple jnl2 journal.

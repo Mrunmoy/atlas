@@ -3,18 +3,18 @@
  * Does not compile lzfse_decode.c (malloc path).
  */
 
-#include "MsosLzfseInflate.h"
+#include "atlas_lzfse_inflate.h"
 
 #include "lzfse_internal.h"
 
 #include <string.h>
 
-size_t msos_lzfse_scratch_size(void)
+size_t atlas_lzfse_scratch_size(void)
 {
     return sizeof(lzfse_decoder_state);
 }
 
-size_t msos_lzfse_inflate(const uint8_t *src, size_t srcLen, uint8_t *dst, size_t dstMax,
+size_t atlas_lzfse_inflate(const uint8_t *src, size_t srcLen, uint8_t *dst, size_t dstMax,
                           void *scratch, size_t scratchSize)
 {
     lzfse_decoder_state *s;

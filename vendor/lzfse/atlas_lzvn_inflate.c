@@ -2,13 +2,13 @@
  * Wrapper around Apple's lzvn_decode (BSD-3 from vendor/lzfse).
  */
 
-#include "MsosLzvnInflate.h"
+#include "atlas_lzvn_inflate.h"
 
 #include "lzvn_decode_base.h"
 
 #include <string.h>
 
-size_t msos_lzvn_inflate(const uint8_t *src, size_t srcLen, uint8_t *dst, size_t dstMax)
+size_t atlas_lzvn_inflate(const uint8_t *src, size_t srcLen, uint8_t *dst, size_t dstMax)
 {
     lzvn_decoder_state s;
 

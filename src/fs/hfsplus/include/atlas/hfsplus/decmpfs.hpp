@@ -49,13 +49,13 @@ static constexpr std::uint32_t k_decmpfs_chunk_size = 65536u;
 // Max logical size we expand into the volume cache (CCM / host BSS).
 // Fits in remaining .fatfs_buf after LZFSE/B-tree scratch and the Hot
 // Files node buffer (STM32F4 CCM is 64 KiB). F207 (no CCM) overrides
-// via MSOS_DECMPFS_MAX_UNCOMPRESSED.
-#ifndef MSOS_DECMPFS_MAX_UNCOMPRESSED
-#define MSOS_DECMPFS_MAX_UNCOMPRESSED 8192
+// via ATLAS_DECMPFS_MAX_UNCOMPRESSED.
+#ifndef ATLAS_DECMPFS_MAX_UNCOMPRESSED
+#define ATLAS_DECMPFS_MAX_UNCOMPRESSED 8192
 #endif
 /// @brief Decmpfs max uncompressed.
 static constexpr std::uint32_t k_decmpfs_max_uncompressed =
-    static_cast<std::uint32_t>(MSOS_DECMPFS_MAX_UNCOMPRESSED);
+    static_cast<std::uint32_t>(ATLAS_DECMPFS_MAX_UNCOMPRESSED);
 /// @brief Uf compressed.
 static constexpr std::uint8_t k_uf_compressed = 0x20;
 

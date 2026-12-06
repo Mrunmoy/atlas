@@ -5,7 +5,7 @@
 
 #include <cstring>
 
-namespace elysium::test
+namespace atlas::sd::test
 {
 
 ::atlas::sd::error
@@ -99,4 +99,4 @@ void mock_sd_host_controller::finish_transfer() noexcept {}
 
 void mock_sd_host_controller::abort_transfer() noexcept {}
 
-} // namespace elysium::test
+} // namespace atlas::sd::test

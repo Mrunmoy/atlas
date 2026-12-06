@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Mrunmoy <mrunmoy@gmail.com>
 /// @file fs_ccm_scratch.hpp
-/// @brief Caller-owned HFS+ scratch arena (replaces legacy Elysium .fatfs_buf globals).
+/// @brief Caller-owned HFS+ scratch arena.
 
 #pragma once
 

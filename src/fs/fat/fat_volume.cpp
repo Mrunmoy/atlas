@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Mrunmoy <mrunmoy@gmail.com>
-// Salvaged and refactored from Elysium fs/src/fat.cpp into caller-owned atlas::fat::fat_volume.
 
 #include "atlas/fat/fat_volume.hpp"
 

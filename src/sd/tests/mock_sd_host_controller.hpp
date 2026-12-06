@@ -9,7 +9,7 @@
 #include <cstdint>
 #include <vector>
 
-namespace elysium::test
+namespace atlas::sd::test
 {
 
 struct recorded_command
@@ -71,4 +71,4 @@ public:
     void abort_transfer() noexcept override;
 };
 
-} // namespace elysium::test
+} // namespace atlas::sd::test

@@ -1,4 +1,4 @@
-#include "MsosZlibInflate.h"
+#include "atlas_zlib_inflate.h"
 
 #define MINIZ_NO_STDIO
 #define MINIZ_NO_TIME
@@ -10,7 +10,7 @@
 /* Amalgamated implementation (inflate subset via the defines above). */
 #include "miniz.c"
 
-size_t msos_zlib_inflate(const uint8_t *src, size_t srcLen, uint8_t *dst, size_t dstMax)
+size_t atlas_zlib_inflate(const uint8_t *src, size_t srcLen, uint8_t *dst, size_t dstMax)
 {
     if (src == NULL || dst == NULL || srcLen == 0 || dstMax == 0)
     {

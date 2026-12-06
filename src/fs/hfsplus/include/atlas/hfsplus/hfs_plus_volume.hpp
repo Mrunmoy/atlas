@@ -43,7 +43,7 @@ static constexpr std::uint32_t k_format_hot_files_nodes = 2;
 
 /// @brief macOS shows this in Finder and it is the node_name of the root catalog record; TN1150
 /// requires a non-empty root name.
-static constexpr const char* k_default_volume_name = "Elysium";
+static constexpr const char* k_default_volume_name = "Atlas";
 
 /// @brief One open HFS+ file.
 struct open_slot

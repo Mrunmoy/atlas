@@ -3,9 +3,9 @@
 
 #include "atlas/hfsplus/decmpfs.hpp"
 
-#include "MsosLzfseInflate.h"
-#include "MsosLzvnInflate.h"
-#include "MsosZlibInflate.h"
+#include "atlas_lzfse_inflate.h"
+#include "atlas_lzvn_inflate.h"
+#include "atlas_zlib_inflate.h"
 #include "atlas/hfsplus/endian.hpp"
 #include "atlas/hfsplus/fs_ccm_scratch.hpp"
 
@@ -39,7 +39,7 @@ std::uint32_t read_be32(const std::uint8_t* p)
 std::int32_t inflate_zlib(const std::uint8_t* src, std::uint32_t src_len, std::uint8_t* dst,
                           std::uint32_t dst_max, std::uint32_t want)
 {
-    const size_t got = msos_zlib_inflate(src, src_len, dst, dst_max);
+    const size_t got = atlas_zlib_inflate(src, src_len, dst, dst_max);
     if (got == static_cast<size_t>(-1) || got != want)
     {
         return k_fs_err_corrupt;
@@ -50,7 +50,7 @@ std::int32_t inflate_zlib(const std::uint8_t* src, std::uint32_t src_len, std::u
 std::int32_t inflate_lzvn(const std::uint8_t* src, std::uint32_t src_len, std::uint8_t* dst,
                           std::uint32_t want)
 {
-    const size_t got = msos_lzvn_inflate(src, src_len, dst, want);
+    const size_t got = atlas_lzvn_inflate(src, src_len, dst, want);
     if (got == static_cast<size_t>(-1) || got != want)
     {
         return k_fs_err_corrupt;
@@ -62,13 +62,13 @@ std::int32_t inflate_lzfse(const std::uint8_t* src, std::uint32_t src_len, std::
                            std::uint32_t dst_max, std::uint32_t want,
                            std::uint8_t* lzfse_scratch, std::uint32_t lzfse_scratch_size)
 {
-    const size_t need_scratch = msos_lzfse_scratch_size();
+    const size_t need_scratch = atlas_lzfse_scratch_size();
     if (lzfse_scratch == nullptr || need_scratch > lzfse_scratch_size)
     {
         return k_fs_err_invalid;
     }
     const size_t got =
-        msos_lzfse_inflate(src, src_len, dst, dst_max, lzfse_scratch, need_scratch);
+        atlas_lzfse_inflate(src, src_len, dst, dst_max, lzfse_scratch, need_scratch);
     if (got == static_cast<size_t>(-1) || got != want)
     {
         return k_fs_err_corrupt;

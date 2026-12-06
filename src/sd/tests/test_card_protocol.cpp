@@ -18,7 +18,7 @@ using atlas::sd::initialize_card;
 using atlas::sd::read_block;
 using atlas::sd::response_type;
 using atlas::sd::write_block;
-using elysium::test::mock_sd_host_controller;
+using atlas::sd::test::mock_sd_host_controller;
 
 TEST(sd_card_protocol, initialize_card_runs_sd2_sequence_and_parses_csd)
 {
