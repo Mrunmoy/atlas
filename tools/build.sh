@@ -78,6 +78,19 @@ case "${cmd}" in
             run_cmd clang-format -i ${files}
         fi
         ;;
+    examples)
+        run_cmd cmake -S . -B build/host-examples -G Ninja -DCMAKE_BUILD_TYPE=Debug -DATLAS_BUILD_EXAMPLES=ON -DATLAS_BUILD_TESTS=OFF
+        run_cmd cmake --build build/host-examples
+        ./build/host-examples/examples/example_strict_bare_metal
+        ./build/host-examples/examples/example_multi_volume_concurrent
+        ./build/host-examples/examples/example_hybrid_posix_and_strict
+        ./build/host-examples/examples/example_async_scheduler
+        ;;
+    benchmarks)
+        run_cmd cmake -S . -B build/host-bench -G Ninja -DCMAKE_BUILD_TYPE=Release -DATLAS_BUILD_TESTS=OFF -DATLAS_BUILD_BENCHMARKS=ON
+        run_cmd cmake --build build/host-bench --target bench_atlas
+        ./build/host-bench/benchmarks/bench_atlas
+        ;;
     clean)
         rm -rf build dist
         ;;
@@ -87,7 +100,7 @@ case "${cmd}" in
         "$0" arm
         ;;
     *)
-        echo "Usage: $0 {all|ci|debug|sanitizers|tsan|release|arm|format|format-fix|clean}" >&2
+        echo "Usage: $0 {all|ci|debug|sanitizers|tsan|release|arm|examples|benchmarks|format|format-fix|clean}" >&2
         exit 2
         ;;
 esac

@@ -62,15 +62,30 @@ Full measurements, methodology, and honest trade-offs live in **[docs/PERFORMANC
 
 ## Quick Start
 
+Enter the reproducible Nix dev shell (provides `gcc-arm-embedded`, `cmake`, `ninja`, `clang`, `clang-tools`, `gdb`, `python3`, `dosfstools`, `gptfdisk`, `fuse3`):
+
 ```bash
-# Host Debug + zero-allocation verification + all 44 unit/interop/chaos/fuzz tests
+nix develop
+```
+
+Build and run all tests (Debug and ASan + UBSan):
+
+```bash
 cmake --preset host-debug && cmake --build --preset host-debug && ctest --preset host-debug --output-on-failure
-
-# Host ASan + UBSan (Hybrid profile)
 cmake --preset host-sanitizers && cmake --build --preset host-sanitizers && ctest --preset host-sanitizers --output-on-failure
+```
 
-# Full ARM Cortex-M0+/M4F/M7/A9 cross-compilation, no-alloc check, and footprint tables
-./tools/build.sh arm
+Or use the convenience scripts for local verification, examples, benchmarks, and releases:
+
+```bash
+./tools/build.sh                  # host-debug, host-sanitizers, ARM Cortex-M0+/M4F/M7/A9
+./tools/build.sh arm              # cross-compile all ARM targets + no-alloc + footprint tables
+./tools/build.sh examples         # build & run all examples
+./tools/build.sh benchmarks       # build & run -O3 throughput & sizeof RAM benchmarks
+./tools/build.sh format           # clang-format + static hygiene check
+./tools/release.sh next-version   # compute next SemVer tag
+./tools/release.sh package        # build & package multi-arch release tarballs + SHA256SUMS.txt into dist/
+./tools/release.sh trigger        # trigger a GitHub Release on main (auto-bumps patch SemVer)
 ```
 
 ## Documentation
