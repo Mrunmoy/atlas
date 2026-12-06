@@ -1,0 +1,70 @@
+# Atlas Mission Audit
+
+This document audits the final Atlas implementation against every engineering objective in the original Atlas mission and pre-publication continuation review.
+
+Status classifications:
+- **Implemented & Verified** — Functional implementation backed by automated build/execution evidence.
+- **Partially Implemented** — Core functionality works and is verified, with explicit documented scope limits or remaining gaps.
+- **Unsupported** — Architectural choice or deliberate non-goal documented honestly.
+- **Externally Blocked** — Requires external host packages, SDKs, or hardware not present in the validation environment.
+
+---
+
+## 1. Deployment Profiles & Standard-Library Interoperability
+
+| Requirement | Status | Concrete Evidence & Notes |
+| :--- | :--- | :--- |
+| Functional `STRICT`, `STANDARD`, `HYBRID` CMake profiles | **Implemented & Verified** | `src/api/CMakeLists.txt`, `src/api/include/atlas/api/profile.hpp`, `ApiProfilePolicy.CompileTimeProfileMatchesBuildConfiguration` verified under `host-debug` (`STRICT`, `ATLAS_ALLOW_HEAP=0`, no syscall bridge linked), `host-standard` (`STANDARD`, `ATLAS_ALLOW_HEAP=1`, `atlas_compat_syscalls` linked), and `host-hybrid-fuse` (`HYBRID`). |
+| Source-compatible API switching (`atlas::filesystem` ↔ `std::filesystem`) | **Implemented & Verified** | `ApiSourceCompatibility.SameWorkflowCompilesAndPassesOnStdAndAtlasFilesystem` in `src/api/tests/test_api.cpp`. |
+| Linux `std::filesystem`, `std::fstream`, libc `FILE*` + native Atlas on **same** Atlas volume | **Implemented & Verified** | Live FUSE3 adapter (`src/adapters/fuse/`, `test_atlas_fuse`) passed in 62 ms exercising `std::filesystem`, `std::ofstream`/`std::ifstream`, `FILE*`, and native `atlas::filesystem` concurrently on the exact same in-RAM LittleFS volume. |
+| Bare-metal ARM Cortex-M4F embedded Standard/Hybrid execution | **Implemented & Verified** (with Newlib `opendir` limit) | `examples/qemu_arm_hybrid/run_qemu.sh` builds (`arm-none-eabi-g++ 12.3.1`, `.text=403,756 B`) and executes on `qemu-system-arm -M mps2-an386`: Newlib `FILE*`, ARM `libstdc++` `std::ofstream`/`std::ifstream`, `std::filesystem::exists`/`file_size`/`create_directory`, and native `atlas::filesystem` all pass on the same LittleFS volume (`peak _sbrk_r = 6,016 B`). Documented toolchain limit: bare-metal Newlib lacks `opendir`/`readdir`/`getcwd` stubs, so `std::filesystem::directory_iterator` and relative `current_path()` are unavailable on `arm-none-eabi` (use `atlas::vfs::vfs_instance::opendir()`). |
+| Standard-profile runtime allocation, fragmentation & exhaustion profiling | **Implemented & Verified** | `tests/acceptance/test_std_alloc_profile.cpp` routes global `operator new`/`delete` through 256 KiB `bounded_heap` during live `std::filesystem` + `std::fstream` + `recursive_directory_iterator`: peak live `25,056 B`, `78/78` allocs/frees, `0` leaks, checkerboard fragmentation coalescing verified, clean `std::bad_alloc` exhaustion at `254,720 B` and full 128 KiB post-recovery allocation. |
+
+---
+
+## 2. Concurrency, Stall Isolation & Non-Blocking Execution
+
+| Requirement | Status | Concrete Evidence & Notes |
+| :--- | :--- | :--- |
+| VFS `table_lock` → `volume_lock` `in_flight` lifecycle hardening & edge-case tests | **Implemented & Verified** | `src/vfs/include/atlas/vfs/vfs.hpp` + 12 concurrency/lifecycle tests in `src/vfs/tests/test_vfs.cpp` passing under Debug, ASan+UBSan, and TSan (`setarch -R`). Covers concurrent R/W+close, forced unmount, surprise device removal, mount-slot/handle reuse, case-insensitive sharing conflicts, multi-volume shared device, cancellation/timeout, caller-buffer quiescence, failed close/sync/unmount, resource exhaustion/recovery. |
+| 2.5-second storage stall concurrent acceptance scenario | **Partially Implemented** (cross-device isolated; same-volume serialized) | `tests/acceptance/test_stall_isolation.cpp`: during a 2,500 ms stall on Device A, **Device B completes 50/50 full R/W cycles in 0.50 ms total (0.02 ms max/op)** completely unimpeded. **Honest remaining limit:** cached reads (`2,497.89 ms`) and buffered writes (`2,497.94 ms`) targeting the *same* stalled volume wait on `volume_mutex` because filesystem backends require single-threaded volume access. See `docs/NON_BLOCKING_REVIEW.md`. |
+| Genuinely resumable non-blocking bare-metal execution | **Unsupported** (queued synchronous execution only) | `atlas::scheduler::request_scheduler` provides bounded priority queuing, aging, deadlines, bounce buffering, and immediate cancellation of `queued` requests, but `step_one()` executes synchronous filesystem backends to completion. Resumable single-threaded bare-metal state machines are not implemented. See `docs/NON_BLOCKING_REVIEW.md`. |
+
+---
+
+## 3. Filesystems & Interoperability
+
+| Requirement | Status | Concrete Evidence & Notes |
+| :--- | :--- | :--- |
+| LittleFS (`atlas::littlefs`) | **Implemented & Verified** | Vendored LittleFS v2.11.2 (`LFS_NO_MALLOC`), `test_atlas_littlefs`, `fuzz_littlefs`, head-to-head benchmark vs upstream C API. |
+| FAT16/FAT32 + VFAT LFN (`atlas::fat`) | **Implemented & Verified** | `src/fs/fat/`, VFAT LFN read/write/unlink/rename, `fsck.vfat -n` clean, `fuzz_fat`, head-to-head benchmark vs ChaN FatFs R0.16 and Eclipse FileX v6.5.2. |
+| FAT12 support | **Unsupported** | Explicitly out of scope for `atlas::fat` (FAT16/FAT32 focus); users requiring FAT12 can mount ChaN FatFs R0.16 via `atlas::adapters::external_fs_backend` (verified in `integrations/fatfs/`). |
+| HFS+ (`atlas::hfsplus`) + journaled `truncate()` + restored Elysium suites | **Implemented & Verified** | 107/107 tests in `test_atlas_hfsplus` (all 8 historical Elysium suites restored + journaled `truncate()`), `fuzz_hfsplus`. |
+| Independent bidirectional HFS+ interop (`hfsprogs`) | **Partially Implemented** | `HfsPlusVolume.BidirectionalInteropWithHfsprogs` (`hfsprogs 332.25`): Atlas unjournaled → `fsck.hfsplus -f -n` passes B-trees/bitmap/hierarchy with 2 repairable reserved-field warnings; journaled reports 41-block free-count delta (unlinked journal blocks); `mkfs.hfsplus` → Atlas `mount`/`stat`/`statvfs`/`opendir` succeed, while file creation returns `k_fs_err_invalid`. See `docs/HFSPLUS_INTEROP.md`. |
+| MBR / GPT partitioning + 64-bit LBA (>4 GiB) | **Implemented & Verified** | `src/partition/`, 5 GiB sparse 64-bit LBA GPT verified clean with `sgdisk -v`, `fuzz_mbr_gpt`. |
+
+---
+
+## 4. Platform, RTOS & External Filesystem Integrations
+
+| Requirement | Status | Concrete Evidence & Notes |
+| :--- | :--- | :--- |
+| Linux / POSIX + FUSE3 | **Implemented & Verified** | `src/adapters/include/atlas/adapters/posix_linux.hpp`, `src/adapters/fuse/`, `test_atlas_fuse`. |
+| Bare-metal ARM Cortex-M4F (QEMU) | **Implemented & Verified** | `examples/qemu_arm_hybrid/` executed live on `qemu-system-arm -M mps2-an386`. |
+| FreeRTOS (`freertos_mutex` + real kernel) | **Implemented & Verified** | `integrations/freertos/test_freertos_posix.cpp` links real **FreeRTOS-Kernel V11.3.3** (`GCC_POSIX` port) via `FetchContent` and executes 2 concurrent tasks × 40 verified VFS cycles. |
+| ChaN FatFs (`external_fs_backend`) | **Implemented & Verified** | `integrations/fatfs/test_fatfs_bench.cpp` links real **ChaN FatFs R0.16** via `FetchContent`, mounts inside `atlas::vfs::vfs_instance`, and benchmarks head-to-head. |
+| Eclipse FileX (`external_fs_backend`) | **Implemented & Verified** | `integrations/filex/test_filex_bench.cpp` links real **Eclipse FileX v6.5.2** (`FX_STANDALONE_ENABLE=ON`) via `FetchContent`, mounts inside `atlas::vfs::vfs_instance`, and benchmarks head-to-head. |
+| Eclipse ThreadX Linux port execution | **Externally Blocked** | ThreadX `ports/linux/gnu` requires 32-bit x86 (`-m32`); host lacks 32-bit `libstdc++` (`g++-multilib`/`lib32stdc++-dev`) needed to link C++20 Atlas code. `atlas::adapters::threadx_mutex` is compile/unit-tested in `src/adapters/`. |
+| Zephyr `native_sim` full kernel execution | **Externally Blocked** | Requires an external `west` workspace and Zephyr SDK. `zephyr_vfs_driver`, `zephyr_mutex`, and `zephyr_disk_block_device` are implemented and contract-tested in `src/adapters/tests/`. |
+
+---
+
+## 5. Stress, Soak, Fuzzing, Benchmarks & Engineering Infrastructure
+
+| Requirement | Status | Concrete Evidence & Notes |
+| :--- | :--- | :--- |
+| Fault-injected acceptance & extended soak (`30+ min` + overnight runner) | **Implemented & Verified** | `tests/acceptance/test_chaos_acceptance.cpp`, `tests/soak/atlas_soak.cpp` (`--duration-seconds`), `tools/run_overnight_soak.sh` (8h default); executed 30+ min combined soak (`162,832,490` CRC32-verified workflows, `7,844,113` injected faults, `0` integrity violations, `0` leaked handles, `sync=ok`). |
+| Coverage-guided `libFuzzer` + ASan/UBSan campaigns | **Implemented & Verified** | 4 Clang 17 targets (`fuzz/fuzz_{mbr_gpt,fat,littlefs,hfsplus}.cpp`), >9.0M combined executions, 0 crashes/UB. |
+| Independent head-to-head benchmarks (FatFs, FileX, LittleFS) | **Implemented & Verified** | `integrations/fatfs/test_fatfs_bench.cpp` & `integrations/filex/test_filex_bench.cpp`, documented honestly in `docs/PERFORMANCE_REPORT.md`. |
+| Multi-architecture zero-allocation verification (`x86_64`, ARM, AArch64) | **Implemented & Verified** | `tools/check_no_alloc.py` + `tests/strict_no_alloc_instantiation.cpp`: 10/10 static archives verified zero-alloc, zero-exception, zero-RTTI on `x86_64`, ARM Cortex-M0+/M4F/M7/A9, and **AArch64** (`aarch64-unknown-linux-gnu-g++ 13.2.0`). |
+| Packaging, CI, Security Review, Spec Traceability | **Implemented & Verified** | Installable `find_package(atlas REQUIRED)` package (`cmake/atlasConfig.cmake.in`), `.github/workflows/ci.yml`, `docs/SECURITY_REVIEW.md`, `docs/SPEC_TRACEABILITY.md`, `tools/build.sh`, `tools/release.sh`. |
