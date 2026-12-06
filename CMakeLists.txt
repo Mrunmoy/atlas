@@ -58,6 +58,11 @@ add_subdirectory(src/fs/fat)
 add_subdirectory(src/fs/hfsplus)
 add_subdirectory(src/observability)
 add_subdirectory(src/cache)
+add_subdirectory(src/vfs)
+add_subdirectory(src/scheduler)
+if(ATLAS_BUILD_TESTS AND NOT CMAKE_CROSSCOMPILING)
+    add_subdirectory(src/vfs/tests)
+endif()
 
 # Verification targets for all zero-alloc core static archives
 get_property(_atlas_core_libs GLOBAL PROPERTY ATLAS_CORE_LIBRARY_TARGETS)
