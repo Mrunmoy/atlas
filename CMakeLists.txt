@@ -72,6 +72,23 @@ endif()
 if(ATLAS_BUILD_EXAMPLES AND NOT CMAKE_CROSSCOMPILING)
     add_subdirectory(examples)
 endif()
+if(ATLAS_ENABLE_LIBFUZZER AND NOT CMAKE_CROSSCOMPILING)
+    add_subdirectory(fuzz)
+endif()
+
+# Instantiate all header-only Strict templates into a static archive checked by atlas_verify_no_alloc
+add_library(atlas_strict_instantiation_check STATIC tests/strict_no_alloc_instantiation.cpp)
+target_link_libraries(atlas_strict_instantiation_check PRIVATE
+    atlas::adapters
+    atlas::api
+    atlas::cache
+    atlas::observability
+    atlas::scheduler
+    atlas::sim
+    atlas::vfs
+)
+target_compile_options(atlas_strict_instantiation_check PRIVATE -fno-exceptions -fno-rtti -Wall -Wextra -Werror)
+set_property(GLOBAL APPEND PROPERTY ATLAS_CORE_LIBRARY_TARGETS atlas_strict_instantiation_check)
 
 # Verification targets for all zero-alloc core static archives
 get_property(_atlas_core_libs GLOBAL PROPERTY ATLAS_CORE_LIBRARY_TARGETS)

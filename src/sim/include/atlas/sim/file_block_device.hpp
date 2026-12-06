@@ -29,7 +29,7 @@ public:
     file_block_device(const file_block_device&) = delete;
     file_block_device& operator=(const file_block_device&) = delete;
 
-    ~file_block_device() noexcept override
+    ~file_block_device() noexcept
     {
         close();
     }

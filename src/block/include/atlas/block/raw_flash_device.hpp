@@ -32,8 +32,6 @@ struct raw_flash_geometry
 class raw_flash_device
 {
 public:
-    virtual ~raw_flash_device() = default;
-
     [[nodiscard]] virtual raw_flash_geometry geometry() const noexcept = 0;
 
     [[nodiscard]] virtual core::error read(uint64_t block,
@@ -47,6 +45,9 @@ public:
     [[nodiscard]] virtual core::error erase(uint64_t block) noexcept = 0;
 
     [[nodiscard]] virtual core::error sync() noexcept = 0;
+
+protected:
+    ~raw_flash_device() = default;
 };
 
 } // namespace atlas::block

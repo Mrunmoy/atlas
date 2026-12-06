@@ -33,8 +33,6 @@ struct block_device_info
 class block_device
 {
 public:
-    virtual ~block_device() = default;
-
     [[nodiscard]] virtual block_device_info info() const noexcept = 0;
 
     [[nodiscard]] virtual bool is_present() const noexcept
@@ -60,6 +58,9 @@ public:
         (void)count;
         return core::error::unsupported;
     }
+
+protected:
+    ~block_device() = default;
 };
 
 /// Bounds-checked partition window over an underlying block_device.
