@@ -52,6 +52,8 @@ add_subdirectory(src/block)
 add_subdirectory(src/sim)
 add_subdirectory(src/partition)
 add_subdirectory(src/sd)
+add_subdirectory(src/fs/common)
+add_subdirectory(src/fs/littlefs)
 
 # Verification targets for all zero-alloc core static archives
 get_property(_atlas_core_libs GLOBAL PROPERTY ATLAS_CORE_LIBRARY_TARGETS)
