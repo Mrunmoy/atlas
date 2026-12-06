@@ -48,6 +48,9 @@ endif()
 
 # Core and subsystems
 add_subdirectory(src/core)
+add_subdirectory(src/block)
+add_subdirectory(src/sim)
+add_subdirectory(src/partition)
 
 # Verification targets for all zero-alloc core static archives
 get_property(_atlas_core_libs GLOBAL PROPERTY ATLAS_CORE_LIBRARY_TARGETS)
