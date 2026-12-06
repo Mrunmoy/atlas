@@ -25,3 +25,10 @@ target_link_libraries(atlas_soak PRIVATE
     atlas::sim
 )
 target_compile_options(atlas_soak PRIVATE -Wall -Wextra -Werror)
+if(ATLAS_ENABLE_SANITIZERS AND NOT CMAKE_CROSSCOMPILING)
+    target_compile_options(atlas_soak PRIVATE -fsanitize=address,undefined -fno-sanitize=vptr -fno-omit-frame-pointer)
+    target_link_options(atlas_soak PRIVATE -fsanitize=address,undefined -fno-sanitize=vptr)
+elseif(ATLAS_ENABLE_TSAN AND NOT CMAKE_CROSSCOMPILING)
+    target_compile_options(atlas_soak PRIVATE -fsanitize=thread -fno-omit-frame-pointer)
+    target_link_options(atlas_soak PRIVATE -fsanitize=thread)
+endif()

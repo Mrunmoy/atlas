@@ -23,5 +23,7 @@ add_library(atlas_compat_syscalls STATIC newlib_syscalls.cpp)
 add_library(atlas::compat_syscalls ALIAS atlas_compat_syscalls)
 target_link_libraries(atlas_compat_syscalls PUBLIC atlas::api)
 target_compile_options(atlas_compat_syscalls PRIVATE -fno-exceptions -fno-rtti -Wall -Wextra -Werror)
+set_target_properties(atlas_compat_syscalls PROPERTIES EXPORT_NAME compat_syscalls)
+set_property(GLOBAL APPEND PROPERTY ATLAS_INSTALL_TARGETS atlas_compat_syscalls)
 
 atlas_add_tests(api)

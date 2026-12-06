@@ -54,7 +54,11 @@ function(atlas_add_module name)
     if(ARG_INTERFACE)
         add_library(${name} INTERFACE)
         if(_has_inc)
-            target_include_directories(${name} INTERFACE "${_inc_dir}")
+            target_include_directories(${name} INTERFACE
+                $<BUILD_INTERFACE:${_inc_dir}>
+                $<INSTALL_INTERFACE:include>
+            )
+            install(DIRECTORY "${_inc_dir}/" DESTINATION include)
         endif()
         target_compile_features(${name} INTERFACE cxx_std_20)
         if(ARG_PUBLIC_DEPS)
@@ -63,7 +67,11 @@ function(atlas_add_module name)
     else()
         add_library(${name} STATIC ${ARG_SOURCES})
         if(_has_inc)
-            target_include_directories(${name} PUBLIC "${_inc_dir}")
+            target_include_directories(${name} PUBLIC
+                $<BUILD_INTERFACE:${_inc_dir}>
+                $<INSTALL_INTERFACE:include>
+            )
+            install(DIRECTORY "${_inc_dir}/" DESTINATION include)
         endif()
         target_compile_features(${name} PUBLIC cxx_std_20)
         if(NOT ARG_NO_WARNINGS)
@@ -89,6 +97,10 @@ function(atlas_add_module name)
         endif()
         set_property(GLOBAL APPEND PROPERTY ATLAS_ALL_LIBRARY_TARGETS ${name})
     endif()
+
+    string(REGEX REPLACE "^atlas::" "" _export_name "${ARG_ALIAS}")
+    set_target_properties(${name} PROPERTIES EXPORT_NAME "${_export_name}")
+    set_property(GLOBAL APPEND PROPERTY ATLAS_INSTALL_TARGETS ${name})
 
     add_library(${ARG_ALIAS} ALIAS ${name})
 endfunction()

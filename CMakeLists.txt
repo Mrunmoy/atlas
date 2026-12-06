@@ -142,3 +142,42 @@ if(_atlas_core_libs)
         endif()
     endif()
 endif()
+
+# Installable CMake package (find_package(atlas REQUIRED))
+include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
+
+get_property(_atlas_install_targets GLOBAL PROPERTY ATLAS_INSTALL_TARGETS)
+if(_atlas_install_targets)
+    install(TARGETS ${_atlas_install_targets}
+        EXPORT atlasTargets
+        ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+        LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+        RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
+        INCLUDES DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
+    )
+
+    install(EXPORT atlasTargets
+        FILE atlasTargets.cmake
+        NAMESPACE atlas::
+        DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/atlas"
+    )
+
+    configure_package_config_file(
+        "${CMAKE_CURRENT_SOURCE_DIR}/cmake/atlasConfig.cmake.in"
+        "${CMAKE_CURRENT_BINARY_DIR}/atlasConfig.cmake"
+        INSTALL_DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/atlas"
+    )
+
+    write_basic_package_version_file(
+        "${CMAKE_CURRENT_BINARY_DIR}/atlasConfigVersion.cmake"
+        VERSION "${PROJECT_VERSION}"
+        COMPATIBILITY SameMajorVersion
+    )
+
+    install(FILES
+        "${CMAKE_CURRENT_BINARY_DIR}/atlasConfig.cmake"
+        "${CMAKE_CURRENT_BINARY_DIR}/atlasConfigVersion.cmake"
+        DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/atlas"
+    )
+endif()

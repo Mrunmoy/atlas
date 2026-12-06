@@ -48,12 +48,12 @@ constexpr std::uint32_t k_token_retries = 200000;
         }
     }
 
-    host.transfer(static_cast<std::uint8_t>(0x40u | cmd));
-    host.transfer(static_cast<std::uint8_t>((arg >> 24) & 0xFF));
-    host.transfer(static_cast<std::uint8_t>((arg >> 16) & 0xFF));
-    host.transfer(static_cast<std::uint8_t>((arg >> 8) & 0xFF));
-    host.transfer(static_cast<std::uint8_t>(arg & 0xFF));
-    host.transfer(crc);
+    (void)host.transfer(static_cast<std::uint8_t>(0x40u | cmd));
+    (void)host.transfer(static_cast<std::uint8_t>((arg >> 24) & 0xFF));
+    (void)host.transfer(static_cast<std::uint8_t>((arg >> 16) & 0xFF));
+    (void)host.transfer(static_cast<std::uint8_t>((arg >> 8) & 0xFF));
+    (void)host.transfer(static_cast<std::uint8_t>(arg & 0xFF));
+    (void)host.transfer(crc);
 
     for (std::uint32_t i = 0; i < 16; ++i)
     {
@@ -335,13 +335,13 @@ error spi_write_block(spi_host& host, const spi_card_state& state, const std::ui
         return error::write_error;
     }
 
-    host.transfer(k_token_data);
+    (void)host.transfer(k_token_data);
     for (std::uint32_t i = 0; i < 512; ++i)
     {
-        host.transfer(buf[i]);
+        (void)host.transfer(buf[i]);
     }
-    host.transfer(0xFF);
-    host.transfer(0xFF);
+    (void)host.transfer(0xFF);
+    (void)host.transfer(0xFF);
 
     const std::uint8_t resp = host.transfer(0xFF);
     if ((resp & 0x1Fu) != 0x05u)

@@ -7,8 +7,15 @@ add_library(atlas_vendor_littlefs STATIC
     ${CMAKE_SOURCE_DIR}/vendor/littlefs/lfs_util.c
 )
 target_include_directories(atlas_vendor_littlefs SYSTEM PUBLIC
-    ${CMAKE_SOURCE_DIR}/vendor/littlefs
+    $<BUILD_INTERFACE:${CMAKE_SOURCE_DIR}/vendor/littlefs>
+    $<INSTALL_INTERFACE:include/atlas_vendor/littlefs>
 )
+install(FILES
+    ${CMAKE_SOURCE_DIR}/vendor/littlefs/lfs.h
+    ${CMAKE_SOURCE_DIR}/vendor/littlefs/lfs_util.h
+    DESTINATION include/atlas_vendor/littlefs
+)
+set_property(GLOBAL APPEND PROPERTY ATLAS_INSTALL_TARGETS atlas_vendor_littlefs)
 target_compile_definitions(atlas_vendor_littlefs PUBLIC
     LFS_NO_MALLOC
     LFS_NO_DEBUG
