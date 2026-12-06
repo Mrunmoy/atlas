@@ -56,6 +56,8 @@ add_subdirectory(src/fs/common)
 add_subdirectory(src/fs/littlefs)
 add_subdirectory(src/fs/fat)
 add_subdirectory(src/fs/hfsplus)
+add_subdirectory(src/observability)
+add_subdirectory(src/cache)
 
 # Verification targets for all zero-alloc core static archives
 get_property(_atlas_core_libs GLOBAL PROPERTY ATLAS_CORE_LIBRARY_TARGETS)
