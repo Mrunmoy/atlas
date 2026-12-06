@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Mrunmoy <mrunmoy@gmail.com>
 
+#include "atlas/api/profile.hpp"
 #include "atlas/compat/bounded_heap.hpp"
 #include "atlas/filesystem.hpp"
 #include "atlas/littlefs/littlefs_volume.hpp"
@@ -150,6 +151,32 @@ TEST(CompatBoundedHeap, AllocationCoalescingAndExplicitExhaustion)
     ASSERT_NE(p3, nullptr);
     heap.deallocate(p3);
     EXPECT_EQ(heap.stats().used_bytes, 0U);
+}
+
+TEST(ApiProfilePolicy, CompileTimeProfileMatchesBuildConfiguration)
+{
+#if defined(ATLAS_PROFILE_HYBRID)
+    EXPECT_EQ(atlas::k_active_profile, atlas::profile_kind::hybrid);
+    EXPECT_TRUE(atlas::k_profile_has_native_api);
+    EXPECT_TRUE(atlas::k_profile_has_standard_bridge);
+    EXPECT_TRUE(atlas::k_profile_allows_heap);
+    EXPECT_EQ(ATLAS_ALLOW_HEAP, 1);
+    EXPECT_STREQ(atlas::active_profile_name(), "HYBRID");
+#elif defined(ATLAS_PROFILE_STANDARD)
+    EXPECT_EQ(atlas::k_active_profile, atlas::profile_kind::standard);
+    EXPECT_TRUE(atlas::k_profile_has_native_api);
+    EXPECT_TRUE(atlas::k_profile_has_standard_bridge);
+    EXPECT_TRUE(atlas::k_profile_allows_heap);
+    EXPECT_EQ(ATLAS_ALLOW_HEAP, 1);
+    EXPECT_STREQ(atlas::active_profile_name(), "STANDARD");
+#else
+    EXPECT_EQ(atlas::k_active_profile, atlas::profile_kind::strict);
+    EXPECT_TRUE(atlas::k_profile_has_native_api);
+    EXPECT_FALSE(atlas::k_profile_has_standard_bridge);
+    EXPECT_FALSE(atlas::k_profile_allows_heap);
+    EXPECT_EQ(ATLAS_ALLOW_HEAP, 0);
+    EXPECT_STREQ(atlas::active_profile_name(), "STRICT");
+#endif
 }
 
 } // namespace

@@ -114,9 +114,17 @@ void register_syscall_bridge(const vfs_bridge* bridge,
     {
         s.in_use = false;
     }
-    g_sbrk_base = sbrk_arena_base;
-    g_sbrk_size = sbrk_arena_bytes;
-    g_sbrk_pos = 0U;
+    if (sbrk_arena_base != nullptr)
+    {
+        g_sbrk_base = sbrk_arena_base;
+        g_sbrk_size = sbrk_arena_bytes;
+        g_sbrk_pos = 0U;
+    }
+}
+
+std::size_t sbrk_used_bytes() noexcept
+{
+    return g_sbrk_pos;
 }
 
 int atlas_sys_open(const char* path, int oflags, int* out_errno) noexcept

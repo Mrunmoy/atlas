@@ -116,6 +116,9 @@ void register_syscall_bridge(const vfs_bridge* bridge,
                              uint8_t* sbrk_arena_base = nullptr,
                              std::size_t sbrk_arena_bytes = 0U) noexcept;
 
+/// Returns total bytes claimed from the caller-registered `_sbrk_r` arena (for runtime heap profiling).
+[[nodiscard]] std::size_t sbrk_used_bytes() noexcept;
+
 /// Portable POSIX-style syscall entrypoints backed by the registered `vfs_bridge`.
 /// On Newlib targets (`__NEWLIB__`), `_open_r`, `_close_r`, `_read_r`, `_write_r`, `_lseek_r`,
 /// `_fstat_r`, `_stat_r`, `_unlink_r`, `_rename_r`, `_sbrk_r`, `mkdir`, and `rmdir` delegate here.

@@ -33,14 +33,17 @@ enum class profile_kind : uint8_t
 inline constexpr profile_kind k_active_profile = profile_kind::hybrid;
 inline constexpr bool k_profile_has_native_api = true;
 inline constexpr bool k_profile_has_standard_bridge = true;
+inline constexpr bool k_profile_allows_heap = true;
 #elif defined(ATLAS_PROFILE_STANDARD)
 inline constexpr profile_kind k_active_profile = profile_kind::standard;
 inline constexpr bool k_profile_has_native_api = true;
 inline constexpr bool k_profile_has_standard_bridge = true;
+inline constexpr bool k_profile_allows_heap = true;
 #else
 inline constexpr profile_kind k_active_profile = profile_kind::strict;
 inline constexpr bool k_profile_has_native_api = true;
 inline constexpr bool k_profile_has_standard_bridge = false;
+inline constexpr bool k_profile_allows_heap = false;
 #endif
 
 [[nodiscard]] constexpr const char* active_profile_name() noexcept
