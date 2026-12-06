@@ -64,6 +64,10 @@ add_subdirectory(src/api)
 add_subdirectory(src/adapters)
 if(ATLAS_BUILD_TESTS AND NOT CMAKE_CROSSCOMPILING)
     add_subdirectory(src/vfs/tests)
+    add_subdirectory(tests/acceptance)
+endif()
+if(ATLAS_BUILD_BENCHMARKS AND NOT CMAKE_CROSSCOMPILING)
+    add_subdirectory(benchmarks)
 endif()
 
 # Verification targets for all zero-alloc core static archives

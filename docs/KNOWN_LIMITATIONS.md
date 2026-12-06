@@ -1,0 +1,8 @@
+# Atlas Known Limitations & Scope Boundaries
+
+1. **FAT16/32 Long File Names (LFN) & FAT12:** `atlas::fat` supports standard 8.3 filenames on FAT16 and FAT32 (matching salvaged Elysium scope). VFAT LFN entries are safely skipped during `readdir()`/`find_in_dir()`, and FAT12 volumes return `core::error::unsupported`.
+2. **HFS+ `truncate()`:** `atlas::hfsplus::hfsplus_backend` honestly declares `capabilities().supports_truncate = false` and returns `core::error::unsupported` until fork truncation is added to the salvaged `hfs_plus_volume`.
+3. **Backend Concurrency Granularity:** LittleFS, FAT16/32, and HFS+ currently declare `concurrency_mode::volume_serialized`. Independent mounted volumes/devices execute concurrently via per-mount `volume_mutex`, while operations targeting the same mounted volume serialize at the volume mutex.
+4. **Blocking Filesystems Behind `request_scheduler`:** Placing a blocking filesystem backend behind `atlas::scheduler::request_scheduler` with a worker thread offloads caller threads and provides priority/aging/deadlines/backpressure, but does not convert the underlying filesystem into a resumable non-blocking state machine.
+5. **Cross-Mount `rename()`:** `atlas::vfs::vfs_instance::rename()` requires source and destination to reside on the same mount point; cross-mount rename returns `core::error::unsupported` (matching POSIX `EXDEV`).
+6. **Physical Hardware & Optional FUSE Daemon:** All milestones are validated hardware-free on host and cross-compiled for ARM Cortex-M0+/M4F/M7/A9; on-board physical SD/flash silicon validation and a standalone FUSE3 CLI mount binary are subsequent milestones.

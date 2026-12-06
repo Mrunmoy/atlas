@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Mrunmoy <mrunmoy@gmail.com>
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  host-and-arm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Host Debug + Strict Zero-Alloc Check
+        run: |
+          cmake --preset host-debug
+          cmake --build --preset host-debug
+          ctest --preset host-debug --output-on-failure
+
+      - name: Host ASan + UBSan (Hybrid Profile)
+        run: |
+          cmake --preset host-sanitizers
+          cmake --build --preset host-sanitizers
+          ctest --preset host-sanitizers --output-on-failure
+
+      - name: Static Hygiene Check
+        run: |
+          if grep -rn '#include.*\.\.' src/ tests/; then
+            echo "Relative includes are forbidden"
+            exit 1
+          fi
