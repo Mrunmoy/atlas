@@ -6,11 +6,11 @@
 /// @brief Narrow SD host-controller operations for the portable card protocol.
 /// @note No MMIO, no HAL, no kernel. Implemented by board HAL (e.g. F407 SDIO).
 
-#include "elysium/sd/types.hpp"
+#include "atlas/sd/types.hpp"
 
 #include <cstdint>
 
-namespace elysium::sd
+namespace atlas::sd
 {
 
 /// @brief Expected command response shape (SD PLS simplified spec response types).
@@ -63,4 +63,4 @@ protected:
     ~host_controller() noexcept = default;
 };
 
-} // namespace elysium::sd
+} // namespace atlas::sd

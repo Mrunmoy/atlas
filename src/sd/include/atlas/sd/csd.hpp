@@ -7,7 +7,7 @@
 
 #include <cstdint>
 
-namespace elysium::sd
+namespace atlas::sd
 {
 
 /// @brief Parse card capacity from a long CSD response.
@@ -20,4 +20,4 @@ namespace elysium::sd
 [[nodiscard]] bool parse_csd_capacity(const std::uint32_t csd[4], bool high_capacity,
                                       std::uint32_t* block_count) noexcept;
 
-} // namespace elysium::sd
+} // namespace atlas::sd

@@ -5,12 +5,12 @@
 /// @file card.hpp
 /// @brief Portable SD card protocol over @ref host_controller.
 
-#include "elysium/sd/host_controller.hpp"
-#include "elysium/sd/types.hpp"
+#include "atlas/sd/host_controller.hpp"
+#include "atlas/sd/types.hpp"
 
 #include <cstdint>
 
-namespace elysium::sd
+namespace atlas::sd
 {
 
 /// @brief Runtime card identity filled by @ref initialize_card.
@@ -40,4 +40,4 @@ struct card_state
 [[nodiscard]] error write_blocks(host_controller& host, const card_state& state, std::uint32_t block,
                                  const std::uint8_t* buf, std::uint32_t count) noexcept;
 
-} // namespace elysium::sd
+} // namespace atlas::sd

@@ -2,9 +2,9 @@
 // Copyright (c) 2026 Mrunmoy <mrunmoy@gmail.com>
 
 /// @file test_card_protocol.cpp
-/// @brief Exercises production elysium::sd::card_protocol against a mock host.
+/// @brief Exercises production atlas::sd::card_protocol against a mock host.
 
-#include "elysium/sd/card.hpp"
+#include "atlas/sd/card.hpp"
 #include "mock_sd_host_controller.hpp"
 
 #include <gtest/gtest.h>
@@ -12,12 +12,12 @@
 #include <array>
 #include <cstdint>
 
-using elysium::sd::card_state;
-using elysium::sd::error;
-using elysium::sd::initialize_card;
-using elysium::sd::read_block;
-using elysium::sd::response_type;
-using elysium::sd::write_block;
+using atlas::sd::card_state;
+using atlas::sd::error;
+using atlas::sd::initialize_card;
+using atlas::sd::read_block;
+using atlas::sd::response_type;
+using atlas::sd::write_block;
 using elysium::test::mock_sd_host_controller;
 
 TEST(sd_card_protocol, initialize_card_runs_sd2_sequence_and_parses_csd)

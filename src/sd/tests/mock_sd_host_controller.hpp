@@ -3,7 +3,7 @@
 
 #pragma once
 
-#include "elysium/sd/host_controller.hpp"
+#include "atlas/sd/host_controller.hpp"
 
 #include <array>
 #include <cstdint>
@@ -16,11 +16,11 @@ struct recorded_command
 {
     std::uint8_t index = 0;
     std::uint32_t arg = 0;
-    ::elysium::sd::response_type resp = ::elysium::sd::response_type::none;
+    ::atlas::sd::response_type resp = ::atlas::sd::response_type::none;
 };
 
 /// @brief Scriptable host_controller for production protocol tests.
-class mock_sd_host_controller final : public ::elysium::sd::host_controller
+class mock_sd_host_controller final : public ::atlas::sd::host_controller
 {
 public:
     std::vector<recorded_command> commands;
@@ -30,8 +30,8 @@ public:
     std::uint32_t complete_read_blocks = 0;
     std::uint32_t complete_write_blocks = 0;
     std::array<std::uint32_t, 4> response_words{};
-    ::elysium::sd::error next_command_error = ::elysium::sd::error::ok;
-    ::elysium::sd::error next_data_error = ::elysium::sd::error::ok;
+    ::atlas::sd::error next_command_error = ::atlas::sd::error::ok;
+    ::atlas::sd::error next_data_error = ::atlas::sd::error::ok;
 
     /// @brief OCR values returned for successive ACMD41 (index 41) commands.
     std::vector<std::uint32_t> acmd41_ocr_sequence;
@@ -50,21 +50,21 @@ public:
         short_response_valid[cmd] = true;
     }
 
-    [[nodiscard]] ::elysium::sd::error send_command(std::uint8_t index, std::uint32_t arg,
-                                                    ::elysium::sd::response_type resp) noexcept override;
+    [[nodiscard]] ::atlas::sd::error send_command(std::uint8_t index, std::uint32_t arg,
+                                                    ::atlas::sd::response_type resp) noexcept override;
 
     [[nodiscard]] std::uint32_t response(std::uint8_t word_index) const noexcept override;
 
-    [[nodiscard]] ::elysium::sd::error set_data_clock() noexcept override;
+    [[nodiscard]] ::atlas::sd::error set_data_clock() noexcept override;
 
-    [[nodiscard]] ::elysium::sd::error begin_read_transfer(std::uint32_t byte_count) noexcept override;
+    [[nodiscard]] ::atlas::sd::error begin_read_transfer(std::uint32_t byte_count) noexcept override;
 
-    [[nodiscard]] ::elysium::sd::error complete_read_transfer(std::uint8_t* buf,
+    [[nodiscard]] ::atlas::sd::error complete_read_transfer(std::uint8_t* buf,
                                                               std::uint32_t block_count) noexcept override;
 
-    [[nodiscard]] ::elysium::sd::error begin_write_transfer(std::uint32_t byte_count) noexcept override;
+    [[nodiscard]] ::atlas::sd::error begin_write_transfer(std::uint32_t byte_count) noexcept override;
 
-    [[nodiscard]] ::elysium::sd::error
+    [[nodiscard]] ::atlas::sd::error
     complete_write_transfer(const std::uint8_t* buf, std::uint32_t block_count) noexcept override;
 
     void finish_transfer() noexcept override;

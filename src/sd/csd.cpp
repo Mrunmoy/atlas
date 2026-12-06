@@ -4,9 +4,9 @@
 /// @file csd.cpp
 /// @brief CSD v1.0 / v2.0 capacity decode (SD Physical Layer Simplified Spec v2.0).
 
-#include "elysium/sd/csd.hpp"
+#include "atlas/sd/csd.hpp"
 
-namespace elysium::sd
+namespace atlas::sd
 {
 
 bool parse_csd_capacity(const std::uint32_t csd[4], const bool high_capacity,
@@ -66,4 +66,4 @@ bool parse_csd_capacity(const std::uint32_t csd[4], const bool high_capacity,
     return true;
 }
 
-} // namespace elysium::sd
+} // namespace atlas::sd

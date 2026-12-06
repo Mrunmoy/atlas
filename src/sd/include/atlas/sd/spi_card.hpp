@@ -5,12 +5,12 @@
 /// @file spi_card.hpp
 /// @brief SPI-mode SD card protocol over @ref spi_host.
 
-#include "elysium/sd/spi_host.hpp"
-#include "elysium/sd/types.hpp"
+#include "atlas/sd/spi_host.hpp"
+#include "atlas/sd/types.hpp"
 
 #include <cstdint>
 
-namespace elysium::sd
+namespace atlas::sd
 {
 
 /// @brief Runtime state for an SPI-mode SD card.
@@ -36,4 +36,4 @@ struct spi_card_state
 [[nodiscard]] error spi_write_blocks(spi_host& host, const spi_card_state& state, std::uint32_t block,
                                      const std::uint8_t* buf, std::uint32_t count) noexcept;
 
-} // namespace elysium::sd
+} // namespace atlas::sd

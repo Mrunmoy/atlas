@@ -4,9 +4,9 @@
 /// @file spi_card_protocol.cpp
 /// @brief SPI-mode SD init and single-block R/W (extracted from F407/F207 HAL).
 
-#include "elysium/sd/spi_card.hpp"
+#include "atlas/sd/spi_card.hpp"
 
-namespace elysium::sd
+namespace atlas::sd
 {
 namespace
 {
@@ -407,4 +407,4 @@ error spi_write_blocks(spi_host& host, const spi_card_state& state, const std::u
     return error::ok;
 }
 
-} // namespace elysium::sd
+} // namespace atlas::sd

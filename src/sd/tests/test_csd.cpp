@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Mrunmoy <mrunmoy@gmail.com>
 
-#include "elysium/sd/csd.hpp"
+#include "atlas/sd/csd.hpp"
 
 #include <gtest/gtest.h>
 
-using elysium::sd::parse_csd_capacity;
+using atlas::sd::parse_csd_capacity;
 
 TEST(sd_csd, sdhc_v2_capacity)
 {

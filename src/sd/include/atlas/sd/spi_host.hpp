@@ -5,11 +5,11 @@
 /// @file spi_host.hpp
 /// @brief Narrow SPI byte-pipe for SPI-mode SD card protocol (no MMIO).
 
-#include "elysium/sd/types.hpp"
+#include "atlas/sd/types.hpp"
 
 #include <cstdint>
 
-namespace elysium::sd
+namespace atlas::sd
 {
 
 /// @brief SPI master + CS mechanisms used by SPI-mode card protocol.
@@ -42,4 +42,4 @@ protected:
     ~spi_host() noexcept = default;
 };
 
-} // namespace elysium::sd
+} // namespace atlas::sd

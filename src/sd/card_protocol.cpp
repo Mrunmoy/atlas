@@ -4,11 +4,11 @@
 /// @file card_protocol.cpp
 /// @brief SD 2.0 card init and block I/O sequencing (SD Physical Layer Simplified Spec v2.0).
 
-#include "elysium/sd/card.hpp"
+#include "atlas/sd/card.hpp"
 
-#include "elysium/sd/csd.hpp"
+#include "atlas/sd/csd.hpp"
 
-namespace elysium::sd
+namespace atlas::sd
 {
 namespace
 {
@@ -323,4 +323,4 @@ error write_blocks(host_controller& host, const card_state& state, const std::ui
     return wait_card_ready(host, state);
 }
 
-} // namespace elysium::sd
+} // namespace atlas::sd

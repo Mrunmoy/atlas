@@ -7,7 +7,7 @@
 
 #include <cstdint>
 
-namespace elysium::sd
+namespace atlas::sd
 {
 
 /// @brief Protocol / transfer status (numeric values match historical HAL sdio_error).
@@ -32,4 +32,4 @@ struct card_info
     bool high_capacity = false;
 };
 
-} // namespace elysium::sd
+} // namespace atlas::sd
