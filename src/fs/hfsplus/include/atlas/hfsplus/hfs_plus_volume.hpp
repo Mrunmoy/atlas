@@ -136,6 +136,11 @@ public:
     /// @param whence Seek origin.
     /// @return k_ok on success, or a negative error code.
     [[nodiscard]] std::int32_t seek(std::int32_t handle, std::int32_t offset, std::uint32_t whence);
+    /// @brief Resize an open writable file to new_size bytes (shrinking frees tail extents; extending zero-fills).
+    /// @param handle Open handle.
+    /// @param new_size Target logical size in bytes.
+    /// @return k_fs_ok on success, or a negative error code.
+    [[nodiscard]] std::int32_t truncate(std::int32_t handle, std::uint64_t new_size);
     /// @brief Read file status. The path is absolute.
     /// @param path Absolute path.
     /// @param out Result written on success.

@@ -80,7 +80,7 @@ fs::backend_capabilities hfsplus_backend::capabilities() const noexcept
         .max_file_size = 0xFFFFFFFFULL,
         .max_name_len = 255U,
         .supports_rename = true,
-        .supports_truncate = false,
+        .supports_truncate = true,
         .supports_case_sensitive = m_case_sensitive,
     };
 }
@@ -334,7 +334,7 @@ core::result<uint64_t> hfsplus_backend::tell(fs::backend_handle h) noexcept
     return seek(h, 0, fs::seek_origin::cur);
 }
 
-core::error hfsplus_backend::truncate(fs::backend_handle h, uint64_t /*new_size*/) noexcept
+core::error hfsplus_backend::truncate(fs::backend_handle h, uint64_t new_size) noexcept
 {
     if (!m_vol.is_mounted())
     {
@@ -344,8 +344,11 @@ core::error hfsplus_backend::truncate(fs::backend_handle h, uint64_t /*new_size*
     {
         return core::error::read_only;
     }
-    (void)h;
-    return core::error::unsupported;
+    if (!h.valid())
+    {
+        return core::error::invalid_argument;
+    }
+    return map_hfs_error(m_vol.truncate(static_cast<std::int32_t>(h.id), new_size));
 }
 
 core::error hfsplus_backend::sync_file(fs::backend_handle /*h*/) noexcept

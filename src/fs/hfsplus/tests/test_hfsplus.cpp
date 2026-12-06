@@ -56,7 +56,7 @@ TEST(HfsPlusVolume, TwoIndependentCallerOwnedVolumesHfsPlusAndHfsx)
                              std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(msg.data()),
                                                       msg.size()))
                     .has_value());
-    EXPECT_EQ(vol_a->truncate(h.value(), 10U), core::error::unsupported);
+    EXPECT_TRUE(vol_a->capabilities().supports_truncate);
     ASSERT_EQ(vol_a->close(h.value()), core::error::ok);
 
     ASSERT_EQ(vol_a->rename("/Documents/Report.txt", "/Documents/Final.txt"), core::error::ok);
@@ -82,6 +82,74 @@ TEST(HfsPlusVolume, TwoIndependentCallerOwnedVolumesHfsPlusAndHfsx)
 
     ASSERT_EQ(vol_a->unmount(), core::error::ok);
     ASSERT_EQ(vol_b->unmount(), core::error::ok);
+}
+
+TEST(HfsPlusVolume, TruncateShrinkExtendAndReclaimBlocks)
+{
+    std::vector<uint8_t> disk_mem(8192U * 512U, 0U);
+    sim::span_ram_block_device dev(disk_mem);
+    auto arena = std::make_unique<hfsplus_arena>();
+    auto vol = std::make_unique<hfsplus_backend>(dev, *arena, false);
+    ASSERT_EQ(vol->format(partition::destructive_authorization::authorize()), core::error::ok);
+    ASSERT_EQ(vol->mount(), core::error::ok);
+
+    const uint64_t free_initial = vol->statvfs().value().free_bytes;
+
+    auto h = vol->open("/resize.bin",
+                       fs::open_flags::read | fs::open_flags::write | fs::open_flags::create);
+    ASSERT_TRUE(h.has_value());
+
+    // Write 16 KiB (4 allocation blocks of 4 KiB)
+    std::vector<uint8_t> data(16384U);
+    for (std::size_t i = 0; i < data.size(); ++i)
+    {
+        data[i] = static_cast<uint8_t>((i * 29U + 7U) & 0xFFU);
+    }
+    ASSERT_EQ(vol->write(h.value(), data).value(), data.size());
+
+    // Shrink to 5000 bytes (2 blocks kept, 2 blocks freed)
+    ASSERT_EQ(vol->truncate(h.value(), 5000U), core::error::ok);
+    auto st1 = vol->stat("/resize.bin");
+    ASSERT_TRUE(st1.has_value());
+    EXPECT_EQ(st1.value().size, 5000U);
+
+    const uint64_t free_after_shrink = vol->statvfs().value().free_bytes;
+    EXPECT_GT(free_after_shrink, free_initial - 16384U);
+
+    // Verify prefix bytes intact
+    ASSERT_TRUE(vol->seek(h.value(), 0, fs::seek_origin::set).has_value());
+    std::vector<uint8_t> read_back(5000U, 0U);
+    ASSERT_EQ(vol->read(h.value(), read_back).value(), 5000U);
+    EXPECT_EQ(std::memcmp(read_back.data(), data.data(), 5000U), 0);
+
+    // Extend to 9000 bytes: [5000, 9000) must be zero-filled
+    ASSERT_EQ(vol->truncate(h.value(), 9000U), core::error::ok);
+    auto st2 = vol->stat("/resize.bin");
+    ASSERT_TRUE(st2.has_value());
+    EXPECT_EQ(st2.value().size, 9000U);
+
+    ASSERT_TRUE(vol->seek(h.value(), 0, fs::seek_origin::set).has_value());
+    std::vector<uint8_t> extended(9000U, 0xAAU);
+    ASSERT_EQ(vol->read(h.value(), extended).value(), 9000U);
+    EXPECT_EQ(std::memcmp(extended.data(), data.data(), 5000U), 0);
+    for (std::size_t i = 5000U; i < 9000U; ++i)
+    {
+        ASSERT_EQ(extended[i], 0U) << "non-zero byte at offset " << i;
+    }
+
+    // Truncate to 0 frees all blocks
+    ASSERT_EQ(vol->truncate(h.value(), 0U), core::error::ok);
+    auto st3 = vol->stat("/resize.bin");
+    ASSERT_TRUE(st3.has_value());
+    EXPECT_EQ(st3.value().size, 0U);
+    EXPECT_EQ(vol->statvfs().value().free_bytes, free_initial);
+
+    ASSERT_EQ(vol->close(h.value()), core::error::ok);
+
+    uint32_t fsck_errors = 99U;
+    EXPECT_EQ(vol->raw_volume().check(fsck_errors), k_fs_ok);
+    EXPECT_EQ(fsck_errors, 0U);
+    ASSERT_EQ(vol->unmount(), core::error::ok);
 }
 
 TEST(HfsPlusMacTime, WallClockInjectionAndCalendarConversion)

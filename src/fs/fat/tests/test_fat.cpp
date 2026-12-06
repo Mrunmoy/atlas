@@ -149,6 +149,77 @@ TEST(FatVolume, BidirectionalInteropWithLinuxMkfsAndFsckVfat)
     EXPECT_EQ(fsck32_rc, 0) << "fsck.vfat reported errors after Atlas wrote to Linux FAT32 image";
 }
 
+TEST(FatVolume, VfatLongFileNamesAndFsckVfatValidation)
+{
+    const char* lfn_img = "/tmp/atlas_vfat_lfn_test.img";
+    std::remove(lfn_img);
+    {
+        sim::file_block_device dev;
+        ASSERT_EQ(dev.open_or_create(lfn_img, 16384U, 512U, false), core::error::ok);
+        fat_volume vol(dev);
+        ASSERT_EQ(vol.format(partition::destructive_authorization::authorize()), core::error::ok);
+        ASSERT_EQ(vol.mount(), core::error::ok);
+        EXPECT_GE(vol.capabilities().max_name_len, 63U);
+
+        ASSERT_EQ(vol.mkdir("/Telemetry Archive 2026"), core::error::ok);
+
+        const std::string_view f1 = "/Telemetry Archive 2026/sensor_reading_alpha.v1.json";
+        const std::string_view f2 = "/Telemetry Archive 2026/sensor_reading_beta.v2.json";
+        const std::string_view f3 = "/Telemetry Archive 2026/sensor_reading_gamma.v3.json";
+
+        for (std::string_view p : {f1, f2, f3})
+        {
+            auto h = vol.open(p, fs::open_flags::read | fs::open_flags::write |
+                                     fs::open_flags::create);
+            ASSERT_TRUE(h.has_value()) << "Failed to create " << p;
+            ASSERT_TRUE(vol.write(h.value(),
+                                  std::span<const uint8_t>(
+                                      reinterpret_cast<const uint8_t*>(p.data()), p.size()))
+                            .has_value());
+            ASSERT_EQ(vol.close(h.value()), core::error::ok);
+        }
+
+        // Case-insensitive lookup of long filename
+        auto st = vol.stat("/telemetry archive 2026/SENSOR_READING_ALPHA.V1.JSON");
+        ASSERT_TRUE(st.has_value());
+        EXPECT_EQ(st.value().size, f1.size());
+
+        // Rename long name -> different long name, and unlink another (must not leave orphan LFN slots)
+        ASSERT_EQ(vol.rename(f2, "/Telemetry Archive 2026/renamed_sensor_beta_final.json"),
+                  core::error::ok);
+        ASSERT_EQ(vol.unlink(f3), core::error::ok);
+
+        // Verify readdir returns exact case-preserved long names
+        auto dh = vol.opendir("/Telemetry Archive 2026");
+        ASSERT_TRUE(dh.has_value());
+        std::vector<std::string> names;
+        fs::dir_entry ent{};
+        while (true)
+        {
+            auto r = vol.readdir(dh.value(), ent);
+            ASSERT_TRUE(r.has_value());
+            if (!r.value())
+            {
+                break;
+            }
+            names.emplace_back(ent.name.view());
+        }
+        ASSERT_EQ(vol.closedir(dh.value()), core::error::ok);
+        ASSERT_EQ(names.size(), 2U);
+        EXPECT_EQ(names[0], "sensor_reading_alpha.v1.json");
+        EXPECT_EQ(names[1], "renamed_sensor_beta_final.json");
+
+        ASSERT_EQ(vol.unmount(), core::error::ok);
+    }
+
+    if (std::system("command -v fsck.vfat >/dev/null 2>&1") == 0)
+    {
+        const int fsck_rc = std::system("fsck.vfat -n /tmp/atlas_vfat_lfn_test.img");
+        EXPECT_EQ(fsck_rc, 0) << "fsck.vfat reported LFN errors on Atlas VFAT image";
+    }
+    std::remove(lfn_img);
+}
+
 } // namespace
 
 } // namespace atlas::fat

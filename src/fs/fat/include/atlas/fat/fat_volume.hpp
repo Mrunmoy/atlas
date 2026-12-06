@@ -90,6 +90,31 @@ private:
         bool is_dir{false};
     };
 
+    struct lfn_state
+    {
+        bool active{false};
+        uint8_t expected_ord{0U};
+        uint8_t checksum{0U};
+        uint8_t slot_count{0U};
+        std::array<char, fs::k_max_name_len + 1U> buf{};
+        std::size_t max_len{0U};
+    };
+
+    struct dir_slot_loc
+    {
+        uint32_t sector{0U};
+        uint32_t offset{0U};
+    };
+
+    struct dir_match
+    {
+        uint32_t sector{0U};
+        uint32_t offset{0U};
+        uint8_t entry[32]{};
+        uint8_t lfn_count{0U};
+        std::array<dir_slot_loc, 20U> lfn_slots{};
+    };
+
     struct dir_handle
     {
         bool in_use{false};
@@ -99,6 +124,7 @@ private:
         uint32_t current_cluster{0U};
         uint32_t sector_in_cluster{0U};
         uint32_t entry_offset{0U};
+        lfn_state lfn{};
     };
 
     struct state
@@ -143,6 +169,24 @@ private:
                                           uint32_t& out_sector,
                                           uint32_t& out_offset,
                                           uint8_t* out_entry) noexcept;
+    [[nodiscard]] core::error find_in_dir_name(uint32_t cluster,
+                                               std::string_view name,
+                                               dir_match& out) noexcept;
+    [[nodiscard]] core::error find_free_slots(uint32_t cluster,
+                                              uint32_t count,
+                                              std::span<dir_slot_loc> out_slots) noexcept;
+    [[nodiscard]] core::error generate_short_alias(uint32_t cluster,
+                                                   std::string_view name,
+                                                   uint8_t out_short[11]) noexcept;
+    [[nodiscard]] core::error create_dir_entry(uint32_t cluster,
+                                               std::string_view name,
+                                               uint8_t attr,
+                                               uint32_t first_cluster,
+                                               uint32_t file_size,
+                                               uint32_t& out_sector,
+                                               uint32_t& out_offset,
+                                               uint8_t* out_short_entry = nullptr) noexcept;
+    [[nodiscard]] core::error delete_dir_match(const dir_match& match) noexcept;
     [[nodiscard]] core::error find_free_entry(uint32_t cluster,
                                               uint32_t& out_sector,
                                               uint32_t& out_offset) noexcept;

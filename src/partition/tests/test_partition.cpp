@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Mrunmoy <mrunmoy@gmail.com>
 
+#include "atlas/block/block_device.hpp"
 #include "atlas/core/byte_order.hpp"
 #include "atlas/partition/gpt.hpp"
 #include "atlas/partition/mbr.hpp"
@@ -135,6 +136,65 @@ TEST(PartitionGpt, InteropWithSgdiskVerify)
     const int rc = std::system("sgdisk -v /tmp/atlas_gpt_sgdisk_interop.img >/dev/null 2>&1");
     std::remove(img_path);
     EXPECT_EQ(rc, 0) << "sgdisk -v reported GPT validation errors";
+}
+
+TEST(PartitionGpt, LargeVolumeAbove4GiB64BitLbaOffset)
+{
+    const char* img_path = "/tmp/atlas_gpt_large_5gib.img";
+    std::remove(img_path);
+
+    // 5 GiB sparse disk (10,485,760 sectors of 512 bytes)
+    constexpr uint64_t k_5gib_sectors = 10485760ULL;
+    // Partition starting past the 4 GiB byte boundary (LBA 8,500,000 = byte 4,352,000,000 > UINT32_MAX)
+    constexpr uint64_t k_high_lba = 8500000ULL;
+    constexpr uint64_t k_part_sectors = 16384ULL;
+
+    {
+        sim::file_block_device img;
+        ASSERT_EQ(img.open_or_create(img_path, k_5gib_sectors, 512U, false), core::error::ok);
+        gpt_single_partition_spec spec{};
+        spec.type_guid = k_guid_basic_data;
+        spec.first_lba = k_high_lba;
+        spec.sector_count = k_part_sectors;
+        spec.name = "AtlasHigh64";
+        ASSERT_EQ(write_single_partition_gpt(img, spec, destructive_authorization::authorize()),
+                  core::error::ok);
+
+        std::array<gpt_partition_entry, 4> entries{};
+        bool used_backup = false;
+        auto cnt = read_gpt_partitions(img, entries, &used_backup);
+        ASSERT_TRUE(cnt.has_value());
+        EXPECT_EQ(cnt.value(), 1U);
+        EXPECT_FALSE(used_backup);
+        EXPECT_EQ(entries[0].first_lba, k_high_lba);
+        EXPECT_EQ(entries[0].sector_count(), k_part_sectors);
+
+        // Read/write through partition_block_device past 4 GiB byte offset
+        block::partition_block_device part(img, entries[0].first_lba, entries[0].sector_count());
+        std::array<uint8_t, 512> wbuf{};
+        for (std::size_t i = 0; i < wbuf.size(); ++i)
+        {
+            wbuf[i] = static_cast<uint8_t>((i * 19U + 5U) & 0xFFU);
+        }
+        ASSERT_EQ(part.write_sectors(123U, 1U, wbuf), core::error::ok);
+        ASSERT_EQ(part.sync(), core::error::ok);
+
+        std::array<uint8_t, 512> rbuf{};
+        ASSERT_EQ(part.read_sectors(123U, 1U, rbuf), core::error::ok);
+        EXPECT_EQ(rbuf, wbuf);
+
+        // Verify LBA 123 on raw disk was NOT overwritten (no 32-bit wraparound)
+        std::array<uint8_t, 512> low_buf{};
+        ASSERT_EQ(img.read_sectors(123U, 1U, low_buf), core::error::ok);
+        EXPECT_NE(low_buf, wbuf);
+    }
+
+    if (std::system("command -v sgdisk >/dev/null 2>&1") == 0)
+    {
+        const int rc = std::system("sgdisk -v /tmp/atlas_gpt_large_5gib.img >/dev/null 2>&1");
+        EXPECT_EQ(rc, 0) << "sgdisk -v reported errors on 5 GiB GPT image";
+    }
+    std::remove(img_path);
 }
 
 } // namespace
