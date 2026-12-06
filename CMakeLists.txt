@@ -69,6 +69,9 @@ endif()
 if(ATLAS_BUILD_BENCHMARKS AND NOT CMAKE_CROSSCOMPILING)
     add_subdirectory(benchmarks)
 endif()
+if(ATLAS_BUILD_EXAMPLES AND NOT CMAKE_CROSSCOMPILING)
+    add_subdirectory(examples)
+endif()
 
 # Verification targets for all zero-alloc core static archives
 get_property(_atlas_core_libs GLOBAL PROPERTY ATLAS_CORE_LIBRARY_TARGETS)
