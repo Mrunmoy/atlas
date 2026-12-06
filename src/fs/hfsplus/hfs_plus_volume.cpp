@@ -599,6 +599,46 @@ std::int32_t hfs_plus_volume::format(bool case_sensitive, bool journaled,
         ++m_vh.file_count;
     }
 
+    // Apple TN1150 / hfsprogs journaled volumes must expose ".journal_info_block" and
+    // ".journal" in the root catalog so fsck.hfsplus accounts for all reserved journal blocks.
+    if (journaled)
+    {
+        std::uint32_t jib_id = 0;
+        const std::int32_t ajib = allocate_catalog_id(jib_id);
+        if (ajib != k_fs_ok)
+        {
+            return ajib;
+        }
+        fork_data jib_fork{};
+        set_single_extent(jib_fork, abn_journal_info, 1U);
+        jib_fork.logical_size = k_default_block_size;
+        const std::int32_t cjib =
+            m_catalog.create_file(k_cn_root_folder, ".journal_info_block", jib_id, jib_fork);
+        if (cjib != k_fs_ok)
+        {
+            return cjib;
+        }
+        ++m_vh.file_count;
+
+        std::uint32_t jnl_id = 0;
+        const std::int32_t ajnl = allocate_catalog_id(jnl_id);
+        if (ajnl != k_fs_ok)
+        {
+            return ajnl;
+        }
+        fork_data jnl_fork{};
+        set_single_extent(jnl_fork, abn_journal_start, k_format_journal_blocks);
+        jnl_fork.logical_size =
+            static_cast<std::uint64_t>(k_format_journal_blocks) * k_default_block_size;
+        const std::int32_t cjnl =
+            m_catalog.create_file(k_cn_root_folder, ".journal", jnl_id, jnl_fork);
+        if (cjnl != k_fs_ok)
+        {
+            return cjnl;
+        }
+        ++m_vh.file_count;
+    }
+
     // Commit volume header only after catalog root is consistent (Linux create order).
     const std::int32_t wh = write_volume_header();
     if (wh != k_fs_ok)

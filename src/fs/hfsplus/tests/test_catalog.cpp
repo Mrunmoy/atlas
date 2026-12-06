@@ -193,13 +193,14 @@ TEST_F(catalog_test, rename_across_folders_keeps_fork_contents)
 TEST_F(catalog_test, folder_valence_tracks_immediate_children)
 {
     // fsck_hfs treats a stale valence as a repairable error, so every create,
-    // delete and move has to keep it in step. Format seeds ".hotfiles.btree".
-    EXPECT_EQ(folder_valence_on_disk(atlas::hfsplus::k_cn_root_folder), 1);
+    // delete and move has to keep it in step. Journaled format seeds ".hotfiles.btree",
+    // ".journal_info_block", and ".journal".
+    EXPECT_EQ(folder_valence_on_disk(atlas::hfsplus::k_cn_root_folder), 3);
 
     ASSERT_EQ(m_vol.mkdir("/docs"), atlas::hfsplus::k_fs_ok);
     std::uint32_t docs_cnid = 0;
     ASSERT_EQ(m_vol.get_catalog().resolve_path("/docs", docs_cnid), atlas::hfsplus::k_fs_ok);
-    EXPECT_EQ(folder_valence_on_disk(atlas::hfsplus::k_cn_root_folder), 2);
+    EXPECT_EQ(folder_valence_on_disk(atlas::hfsplus::k_cn_root_folder), 4);
     EXPECT_EQ(folder_valence_on_disk(docs_cnid), 0);
 
     for (int i = 0; i < 3; ++i)
@@ -211,12 +212,12 @@ TEST_F(catalog_test, folder_valence_tracks_immediate_children)
         ASSERT_EQ(m_vol.close(h), atlas::hfsplus::k_fs_ok);
     }
     EXPECT_EQ(folder_valence_on_disk(docs_cnid), 3);
-    EXPECT_EQ(folder_valence_on_disk(atlas::hfsplus::k_cn_root_folder), 2);
+    EXPECT_EQ(folder_valence_on_disk(atlas::hfsplus::k_cn_root_folder), 4);
 
     // Nested folders count once in their parent, not in the grandparent.
     ASSERT_EQ(m_vol.mkdir("/docs/sub"), atlas::hfsplus::k_fs_ok);
     EXPECT_EQ(folder_valence_on_disk(docs_cnid), 4);
-    EXPECT_EQ(folder_valence_on_disk(atlas::hfsplus::k_cn_root_folder), 2);
+    EXPECT_EQ(folder_valence_on_disk(atlas::hfsplus::k_cn_root_folder), 4);
 
     ASSERT_EQ(m_vol.remove("/docs/f1.bin"), atlas::hfsplus::k_fs_ok);
     EXPECT_EQ(folder_valence_on_disk(docs_cnid), 3);
@@ -224,11 +225,11 @@ TEST_F(catalog_test, folder_valence_tracks_immediate_children)
     // A move must decrement the old parent and increment the new one.
     ASSERT_EQ(m_vol.rename("/docs/f0.bin", "/moved.bin"), atlas::hfsplus::k_fs_ok);
     EXPECT_EQ(folder_valence_on_disk(docs_cnid), 2);
-    EXPECT_EQ(folder_valence_on_disk(atlas::hfsplus::k_cn_root_folder), 3);
+    EXPECT_EQ(folder_valence_on_disk(atlas::hfsplus::k_cn_root_folder), 5);
 
     // Renaming in place leaves the count alone.
     ASSERT_EQ(m_vol.rename("/moved.bin", "/still-here.bin"), atlas::hfsplus::k_fs_ok);
-    EXPECT_EQ(folder_valence_on_disk(atlas::hfsplus::k_cn_root_folder), 3);
+    EXPECT_EQ(folder_valence_on_disk(atlas::hfsplus::k_cn_root_folder), 5);
 
     ASSERT_EQ(m_vol.remove("/docs/sub"), atlas::hfsplus::k_fs_ok);
     EXPECT_EQ(folder_valence_on_disk(docs_cnid), 1);
@@ -247,8 +248,8 @@ TEST_F(catalog_test, valence_survives_remount)
     ASSERT_EQ(m_vol.unmount(), atlas::hfsplus::k_fs_ok);
     ASSERT_EQ(m_vol.mount(), atlas::hfsplus::k_fs_ok);
 
-    // Root already contains ".hotfiles.btree" from format.
-    EXPECT_EQ(folder_valence_on_disk(atlas::hfsplus::k_cn_root_folder), 2);
+    // Root already contains ".hotfiles.btree", ".journal_info_block", and ".journal" from format.
+    EXPECT_EQ(folder_valence_on_disk(atlas::hfsplus::k_cn_root_folder), 4);
     EXPECT_EQ(folder_valence_on_disk(keep_cnid), 1);
 }
 

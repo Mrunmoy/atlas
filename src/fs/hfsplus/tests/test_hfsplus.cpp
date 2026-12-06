@@ -207,6 +207,36 @@ TEST(HfsPlusVolume, BidirectionalInteropWithHfsprogs)
     std::remove("/tmp/atlas_hfs_fsck.log");
     std::remove(atlas_img);
 
+    // Direction 1b: Atlas formats JOURNALED HFS+ image (with .journal_info_block & .journal)
+    // -> fsck.hfsplus -f -n must report zero free-block count mismatches!
+    const char* atlas_jnl_img = "/tmp/atlas_hfsplus_jnl_out.img";
+    std::remove(atlas_jnl_img);
+    {
+        sim::file_block_device dev;
+        ASSERT_EQ(dev.open_or_create(atlas_jnl_img, 8192U, 512U, false), core::error::ok);
+        auto arena = std::make_unique<hfsplus_arena>();
+        auto vol = std::make_unique<hfsplus_backend>(dev, *arena, false);
+        ASSERT_EQ(vol->raw_volume().format(false, true), k_fs_ok);
+        ASSERT_EQ(vol->mount(), core::error::ok);
+        auto h = vol->open("/Journaled.txt",
+                           fs::open_flags::read | fs::open_flags::write | fs::open_flags::create);
+        ASSERT_TRUE(h.has_value());
+        const std::string_view payload = "Journaled HFS+ fsck verification!\n";
+        ASSERT_TRUE(vol->write(h.value(),
+                               std::span<const uint8_t>(
+                                   reinterpret_cast<const uint8_t*>(payload.data()), payload.size()))
+                        .has_value());
+        ASSERT_EQ(vol->close(h.value()), core::error::ok);
+        ASSERT_EQ(vol->unmount(), core::error::ok);
+    }
+    (void)std::system(
+        "fsck.hfsplus -f -n /tmp/atlas_hfsplus_jnl_out.img > /tmp/atlas_hfs_jnl_fsck.log 2>&1");
+    EXPECT_EQ(std::system("grep -q 'Checking volume bitmap' /tmp/atlas_hfs_jnl_fsck.log"), 0);
+    EXPECT_NE(std::system("grep -q 'Invalid volume free block count' /tmp/atlas_hfs_jnl_fsck.log"), 0)
+        << "Volume bitmap / free block count mismatch on journaled Atlas HFS+ image";
+    std::remove("/tmp/atlas_hfs_jnl_fsck.log");
+    std::remove(atlas_jnl_img);
+
     // Direction 2: independent mkfs.hfsplus formats HFS+ image -> Atlas mounts, stats, and lists root
     const char* ext_img = "/tmp/atlas_hfsplus_ext_in.img";
     std::remove(ext_img);

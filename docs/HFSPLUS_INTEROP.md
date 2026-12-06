@@ -11,7 +11,7 @@ Executed via `HfsPlusVolume.BidirectionalInteropWithHfsprogs` in `src/fs/hfsplus
 | Mode | Volume Operations | `fsck.hfsplus -f -n` Findings |
 | :--- | :--- | :--- |
 | **Unjournaled** (`format(false, false)`) | Format 4 MiB image, create `/hello.txt` + `/docs/readme.txt`, write data, `unmount()` | **Passes** Extents Overflow B-tree, Catalog hierarchy, Extended Attributes, Volume Bitmap, and Volume Information (0 free-block errors, 0 catalog linkage errors). Reports 2 repairable warnings: `Reserved fields in the catalog record have incorrect data (4, 1)` (exit code 0). |
-| **Journaled** (`format(false, true)`) | Format 4 MiB journaled image, create files, `unmount()` | Passes Catalog hierarchy and B-tree structure, and reports `Invalid volume free block count (It should be 858 instead of 817)` because the 41 journal blocks (`1` info block + `40` journal buffer blocks) are marked allocated in the allocation bitmap without corresponding `.journal_info_block` / `.journal` catalog file records. |
+| **Journaled** (`format(false, true)`) | Format 4 MiB journaled image (seeds `.hotfiles.btree`, `.journal_info_block`, `.journal`), create `/Journaled.txt`, `unmount()` | **Passes** Extents Overflow B-tree, Catalog hierarchy, Extended Attributes, Volume Bitmap, and Volume Information with **0 free-block count errors** (all 41 journal blocks accounted for by `.journal_info_block` and `.journal`). Reports the same 2 repairable catalog reserved-field warnings as unjournaled mode. |
 
 > **Note on `fsck.hfsplus` flags:** Without `-f`, `fsck.hfsplus -n` skips checking journaled volumes (`Volume appears to be OK` without inspecting structures). All Atlas validation runs pass `-f -n` to force full read-only structural verification.
 

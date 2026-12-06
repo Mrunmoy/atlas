@@ -2415,24 +2415,68 @@ core::error fat_volume::rename(std::string_view old_path, std::string_view new_p
         return ferr;
     }
 
-    // If destination exists, remove it first if it's a different entry (POSIX rename semantics)
+    const uint32_t clus = entry_start_cluster(old_match.entry, m_fs.type == fat_type::fat32);
+    const uint32_t fsize = core::read_le32_unchecked(old_match.entry + k_dir_file_size);
+    const uint8_t attr = old_match.entry[k_dir_attr];
+    const bool is_dir = (attr & k_attr_directory) != 0U;
+
+    // Prevent moving a directory into itself or any of its descendants (cycle / orphan subtree).
+    if (is_dir && clus >= 2U && old_parent != new_parent)
+    {
+        uint32_t walk = new_parent;
+        for (uint32_t depth = 0U; depth < 64U && walk >= 2U; ++depth)
+        {
+            if (walk == clus)
+            {
+                return core::error::invalid_argument;
+            }
+            if (m_fs.type == fat_type::fat32 && walk == m_fs.root_cluster)
+            {
+                break;
+            }
+            std::array<uint8_t, k_sector_size> sec{};
+            if (read_sector(cluster_to_sector(walk), sec.data()) != core::error::ok)
+            {
+                return core::error::io_error;
+            }
+            if (sec[32] != '.' || sec[33] != '.')
+            {
+                break;
+            }
+            walk = entry_start_cluster(sec.data() + 32U, m_fs.type == fat_type::fat32);
+        }
+    }
+
+    // If destination exists:
+    // - Same entry with identical casing -> no-op.
+    // - Same entry with different casing (case-only rename) -> fall through to rewrite casing.
+    // - Different entry -> reject file/dir type mismatch, otherwise remove destination first.
     dir_match dst_match{};
+    bool case_only_same_entry = false;
     if (find_in_dir_name(new_parent, new_leaf, dst_match) == core::error::ok)
     {
         if (dst_match.sector == old_match.sector && dst_match.offset == old_match.offset)
         {
-            return core::error::ok;
+            if (old_leaf == new_leaf)
+            {
+                return core::error::ok;
+            }
+            case_only_same_entry = true;
         }
-        const core::error uerr = unlink(new_path);
-        if (uerr != core::error::ok)
+        else
         {
-            return uerr;
+            const bool dst_is_dir = (dst_match.entry[k_dir_attr] & k_attr_directory) != 0U;
+            if (is_dir != dst_is_dir)
+            {
+                return is_dir ? core::error::not_a_directory : core::error::is_a_directory;
+            }
+            const core::error uerr = unlink(new_path);
+            if (uerr != core::error::ok)
+            {
+                return uerr;
+            }
         }
     }
-
-    const uint32_t clus = entry_start_cluster(old_match.entry, m_fs.type == fat_type::fat32);
-    const uint32_t fsize = core::read_le32_unchecked(old_match.entry + k_dir_file_size);
-    const uint8_t attr = old_match.entry[k_dir_attr];
 
     uint32_t new_sec = 0U;
     uint32_t new_off = 0U;
@@ -2442,6 +2486,36 @@ core::error fat_volume::rename(std::string_view old_path, std::string_view new_p
     {
         return cerr;
     }
+
+    // Update ".." parent pointer when moving a directory to a different parent folder.
+    if (is_dir && clus >= 2U && old_parent != new_parent)
+    {
+        const uint32_t dir_sec_lba = cluster_to_sector(clus);
+        std::array<uint8_t, k_sector_size> sec{};
+        if (read_sector(dir_sec_lba, sec.data()) == core::error::ok && sec[32] == '.' &&
+            sec[33] == '.')
+        {
+            const uint32_t dotdot_clus =
+                (m_fs.type == fat_type::fat32 && new_parent == m_fs.root_cluster) ? 0U : new_parent;
+            sec[32U + k_dir_fst_clus_hi] = static_cast<uint8_t>((dotdot_clus >> 16U) & 0xFFU);
+            sec[32U + k_dir_fst_clus_hi + 1U] = static_cast<uint8_t>((dotdot_clus >> 24U) & 0xFFU);
+            sec[32U + k_dir_fst_clus_lo] = static_cast<uint8_t>(dotdot_clus & 0xFFU);
+            sec[32U + k_dir_fst_clus_lo + 1U] = static_cast<uint8_t>((dotdot_clus >> 8U) & 0xFFU);
+            (void)write_sector(dir_sec_lba, sec.data());
+        }
+    }
+
+    // Refresh any open file handles that cached old_match's directory entry location.
+    for (uint32_t i = 0U; i < k_max_open_files; ++i)
+    {
+        if (m_fs.files[i].in_use && m_fs.files[i].dir_sector == old_match.sector &&
+            m_fs.files[i].dir_offset == old_match.offset)
+        {
+            m_fs.files[i].dir_sector = new_sec;
+            m_fs.files[i].dir_offset = new_off;
+        }
+    }
+    (void)case_only_same_entry;
     return delete_dir_match(old_match);
 }
 

@@ -220,6 +220,77 @@ TEST(FatVolume, VfatLongFileNamesAndFsckVfatValidation)
     std::remove(lfn_img);
 }
 
+TEST(FatVolume, RenameCaseOnlyCrossDirDotDotAndCycleGuard)
+{
+    const char* img = "/tmp/atlas_vfat_rename_test.img";
+    std::remove(img);
+    {
+        sim::file_block_device dev;
+        ASSERT_EQ(dev.open_or_create(img, 16384U, 512U, false), core::error::ok);
+        fat_volume vol(dev);
+        ASSERT_EQ(vol.format(partition::destructive_authorization::authorize()), core::error::ok);
+        ASSERT_EQ(vol.mount(), core::error::ok);
+
+        // 1. Case-only rename updates on-disk LFN casing
+        {
+            auto h = vol.open("/ReportData.txt",
+                              fs::open_flags::write | fs::open_flags::create |
+                                  fs::open_flags::truncate);
+            ASSERT_TRUE(h.has_value());
+            const std::array<uint8_t, 4> d = {'t', 'e', 's', 't'};
+            ASSERT_TRUE(vol.write(h.value(), d).has_value());
+            ASSERT_EQ(vol.close(h.value()), core::error::ok);
+        }
+        ASSERT_EQ(vol.rename("/ReportData.txt", "/reportdata.txt"), core::error::ok);
+        {
+            auto dh = vol.opendir("/");
+            ASSERT_TRUE(dh.has_value());
+            bool found_lower = false;
+            fs::dir_entry ent{};
+            for (;;)
+            {
+                auto r = vol.readdir(dh.value(), ent);
+                ASSERT_TRUE(r.has_value());
+                if (!r.value())
+                {
+                    break;
+                }
+                if (ent.name.view() == "reportdata.txt")
+                {
+                    found_lower = true;
+                }
+            }
+            ASSERT_EQ(vol.closedir(dh.value()), core::error::ok);
+            EXPECT_TRUE(found_lower);
+        }
+
+        // 2. Cross-directory move updates ".." and rejects ancestor cycle & type mismatch
+        ASSERT_EQ(vol.mkdir("/dirA"), core::error::ok);
+        ASSERT_EQ(vol.mkdir("/dirA/sub"), core::error::ok);
+        ASSERT_EQ(vol.mkdir("/dirB"), core::error::ok);
+
+        // Moving /dirA into its own descendant /dirA/sub/cycle must fail with invalid_argument
+        EXPECT_EQ(vol.rename("/dirA", "/dirA/sub/cycle"), core::error::invalid_argument);
+        // Replacing a file with a directory (or vice versa) must fail
+        EXPECT_EQ(vol.rename("/dirB", "/reportdata.txt"), core::error::not_a_directory);
+        EXPECT_EQ(vol.rename("/reportdata.txt", "/dirB"), core::error::is_a_directory);
+
+        // Valid cross-directory move: /dirA/sub -> /dirB/sub
+        ASSERT_EQ(vol.rename("/dirA/sub", "/dirB/sub"), core::error::ok);
+        EXPECT_FALSE(vol.stat("/dirA/sub").has_value());
+        ASSERT_TRUE(vol.stat("/dirB/sub").has_value());
+
+        ASSERT_EQ(vol.unmount(), core::error::ok);
+    }
+
+    if (std::system("command -v fsck.vfat >/dev/null 2>&1") == 0)
+    {
+        const int fsck_rc = std::system("fsck.vfat -n /tmp/atlas_vfat_rename_test.img");
+        EXPECT_EQ(fsck_rc, 0) << "fsck.vfat reported errors after cross-dir rename / case-only rename";
+    }
+    std::remove(img);
+}
+
 } // namespace
 
 } // namespace atlas::fat

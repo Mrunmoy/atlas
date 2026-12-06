@@ -227,7 +227,7 @@ TEST_F(b_tree_test, leaf_records_have_no_data_length_field)
     read_raw_node(1, node);
 
     ASSERT_EQ(node[8], atlas::hfsplus::k_node_leaf);
-    ASSERT_EQ(atlas::hfsplus::load_be16(node.data() + 10), 4u);
+    ASSERT_EQ(atlas::hfsplus::load_be16(node.data() + 10), 8u);
 
     const std::uint16_t rec0 = raw_record_offset(node, 0);
     EXPECT_EQ(rec0, atlas::hfsplus::k_bt_node_desc_size);
