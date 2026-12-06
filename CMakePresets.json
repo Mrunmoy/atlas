@@ -1,0 +1,176 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 20,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "host-debug",
+      "displayName": "Host Debug (Strict)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/host-debug",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "ATLAS_PROFILE": "STRICT",
+        "ATLAS_BUILD_TESTS": "ON"
+      }
+    },
+    {
+      "name": "host-sanitizers",
+      "displayName": "Host ASan + UBSan",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/host-sanitizers",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "ATLAS_PROFILE": "HYBRID",
+        "ATLAS_BUILD_TESTS": "ON",
+        "ATLAS_ENABLE_SANITIZERS": "ON"
+      }
+    },
+    {
+      "name": "host-tsan",
+      "displayName": "Host ThreadSanitizer",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/host-tsan",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "ATLAS_PROFILE": "HYBRID",
+        "ATLAS_BUILD_TESTS": "ON",
+        "ATLAS_ENABLE_TSAN": "ON"
+      }
+    },
+    {
+      "name": "host-release",
+      "displayName": "Host Release (Strict)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/host-release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "ATLAS_PROFILE": "STRICT",
+        "ATLAS_BUILD_TESTS": "ON"
+      }
+    },
+    {
+      "name": "host-standard",
+      "displayName": "Host Debug (Standard Profile)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/host-standard",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "ATLAS_PROFILE": "STANDARD",
+        "ATLAS_BUILD_TESTS": "ON"
+      }
+    },
+    {
+      "name": "host-hybrid",
+      "displayName": "Host Debug (Hybrid Profile)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/host-hybrid",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "ATLAS_PROFILE": "HYBRID",
+        "ATLAS_BUILD_TESTS": "ON"
+      }
+    },
+    {
+      "name": "arm-cortex-m0plus",
+      "displayName": "ARM Cortex-M0+ (MinSizeRel)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/arm-cortex-m0plus",
+      "toolchainFile": "${sourceDir}/cmake/toolchains/arm-cortex-m0plus.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "MinSizeRel",
+        "ATLAS_PROFILE": "STRICT",
+        "ATLAS_BUILD_TESTS": "OFF",
+        "ATLAS_BUILD_EXAMPLES": "OFF"
+      }
+    },
+    {
+      "name": "arm-cortex-m4",
+      "displayName": "ARM Cortex-M4F (MinSizeRel)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/arm-cortex-m4",
+      "toolchainFile": "${sourceDir}/cmake/toolchains/arm-cortex-m4.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "MinSizeRel",
+        "ATLAS_PROFILE": "STRICT",
+        "ATLAS_BUILD_TESTS": "OFF",
+        "ATLAS_BUILD_EXAMPLES": "OFF"
+      }
+    },
+    {
+      "name": "arm-cortex-m7",
+      "displayName": "ARM Cortex-M7 (MinSizeRel)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/arm-cortex-m7",
+      "toolchainFile": "${sourceDir}/cmake/toolchains/arm-cortex-m7.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "MinSizeRel",
+        "ATLAS_PROFILE": "STRICT",
+        "ATLAS_BUILD_TESTS": "OFF",
+        "ATLAS_BUILD_EXAMPLES": "OFF"
+      }
+    },
+    {
+      "name": "arm-cortex-a9",
+      "displayName": "ARM Cortex-A9 (MinSizeRel)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/arm-cortex-a9",
+      "toolchainFile": "${sourceDir}/cmake/toolchains/arm-cortex-a9.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "MinSizeRel",
+        "ATLAS_PROFILE": "STRICT",
+        "ATLAS_BUILD_TESTS": "OFF",
+        "ATLAS_BUILD_EXAMPLES": "OFF"
+      }
+    }
+  ],
+  "buildPresets": [
+    { "name": "host-debug", "configurePreset": "host-debug" },
+    { "name": "host-sanitizers", "configurePreset": "host-sanitizers" },
+    { "name": "host-tsan", "configurePreset": "host-tsan" },
+    { "name": "host-release", "configurePreset": "host-release" },
+    { "name": "host-standard", "configurePreset": "host-standard" },
+    { "name": "host-hybrid", "configurePreset": "host-hybrid" },
+    { "name": "arm-cortex-m0plus", "configurePreset": "arm-cortex-m0plus" },
+    { "name": "arm-cortex-m4", "configurePreset": "arm-cortex-m4" },
+    { "name": "arm-cortex-m7", "configurePreset": "arm-cortex-m7" },
+    { "name": "arm-cortex-a9", "configurePreset": "arm-cortex-a9" }
+  ],
+  "testPresets": [
+    {
+      "name": "host-debug",
+      "configurePreset": "host-debug",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "host-sanitizers",
+      "configurePreset": "host-sanitizers",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "host-tsan",
+      "configurePreset": "host-tsan",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "host-release",
+      "configurePreset": "host-release",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "host-standard",
+      "configurePreset": "host-standard",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "host-hybrid",
+      "configurePreset": "host-hybrid",
+      "output": { "outputOnFailure": true }
+    }
+  ]
+}

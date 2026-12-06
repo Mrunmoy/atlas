@@ -1,0 +1,29 @@
+# Build outputs
+build/
+dist/
+*.o
+*.a
+*.so
+*.elf
+*.bin
+*.hex
+*.map
+
+# IDE / editor
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+compile_commands.json
+
+# Downloaded specification corpora (restricted/copyrighted docs stay local)
+references/specs/
+references/archives/
+references/manifest.json
+
+# Fuzz corpora & crash artifacts
+fuzz/corpus/
+crash-*
+leak-*
+timeout-*

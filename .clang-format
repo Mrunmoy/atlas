@@ -1,0 +1,48 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Mrunmoy <mrunmoy@gmail.com>
+#
+# Formatting rules matching Charon/Iris coding standard.
+---
+Language: Cpp
+BasedOnStyle: LLVM
+Standard: c++20
+ColumnLimit: 100
+IndentWidth: 4
+TabWidth: 4
+UseTab: Never
+ContinuationIndentWidth: 4
+AccessModifierOffset: -4
+BreakBeforeBraces: Allman
+NamespaceIndentation: None
+FixNamespaceComments: true
+CompactNamespaces: false
+AllowShortFunctionsOnASingleLine: Empty
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+AllowShortBlocksOnASingleLine: Never
+AllowShortCaseLabelsOnASingleLine: true
+AllowShortEnumsOnASingleLine: false
+AlwaysBreakTemplateDeclarations: Yes
+BreakConstructorInitializers: BeforeComma
+PackConstructorInitializers: Never
+PointerAlignment: Left
+ReferenceAlignment: Left
+SpaceAfterCStyleCast: false
+SpaceBeforeParens: ControlStatements
+IndentCaseLabels: true
+AlignConsecutiveAssignments: None
+AlignTrailingComments: true
+SortIncludes: CaseSensitive
+IncludeBlocks: Regroup
+IncludeCategories:
+  # Atlas internal headers
+  - Regex: '^"'
+    Priority: 1
+  # External / platform headers
+  - Regex: '^<(gtest|gmock|linux|sys|arpa|net|netinet|unistd|fcntl|poll|pthread|fuse3|FreeRTOS|tx_api|zephyr)[/.>]'
+    Priority: 2
+  # Standard library
+  - Regex: '^<'
+    Priority: 3
+IncludeIsMainRegex: '$'
+...

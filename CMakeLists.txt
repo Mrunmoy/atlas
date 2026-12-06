@@ -1,0 +1,103 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Mrunmoy <mrunmoy@gmail.com>
+
+cmake_minimum_required(VERSION 3.20)
+
+project(atlas
+    VERSION 0.1.0
+    DESCRIPTION "Modular OS-independent C++20 embedded storage subsystem"
+    LANGUAGES C CXX
+)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+# Deployment profile: STRICT (zero-alloc freestanding), STANDARD (POSIX/libc/std::filesystem), HYBRID (both)
+set(ATLAS_PROFILE "STRICT" CACHE STRING "Deployment profile: STRICT, STANDARD, or HYBRID")
+set_property(CACHE ATLAS_PROFILE PROPERTY STRINGS STRICT STANDARD HYBRID)
+
+option(ATLAS_BUILD_TESTS "Build Atlas unit, conformance, and integration tests" ON)
+option(ATLAS_BUILD_EXAMPLES "Build Atlas examples" OFF)
+option(ATLAS_BUILD_BENCHMARKS "Build Atlas benchmarks" OFF)
+option(ATLAS_ENABLE_SANITIZERS "Enable ASan + UBSan on host builds" OFF)
+option(ATLAS_ENABLE_TSAN "Enable ThreadSanitizer on host builds" OFF)
+option(ATLAS_ENABLE_LIBFUZZER "Build Clang libFuzzer targets" OFF)
+option(ATLAS_ENABLE_FUSE "Build optional Linux FUSE adapter" OFF)
+
+list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
+include(atlas)
+
+if(ATLAS_BUILD_TESTS AND NOT CMAKE_CROSSCOMPILING)
+    enable_testing()
+    include(GoogleTest)
+    find_package(GTest QUIET)
+    if(NOT GTest_FOUND)
+        include(FetchContent)
+        FetchContent_Declare(
+            googletest
+            GIT_REPOSITORY https://github.com/google/googletest.git
+            GIT_TAG v1.14.0
+            GIT_SHALLOW TRUE
+        )
+        set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
+        set(BUILD_GMOCK ON CACHE BOOL "" FORCE)
+        FetchContent_MakeAvailable(googletest)
+    endif()
+endif()
+
+# Core and subsystems
+add_subdirectory(src/core)
+
+# Verification targets for all zero-alloc core static archives
+get_property(_atlas_core_libs GLOBAL PROPERTY ATLAS_CORE_LIBRARY_TARGETS)
+if(_atlas_core_libs)
+    set(_atlas_core_files "")
+    foreach(_lib IN LISTS _atlas_core_libs)
+        list(APPEND _atlas_core_files "$<TARGET_FILE:${_lib}>")
+    endforeach()
+
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    if(Python3_FOUND)
+        set(_nm_tool "${CMAKE_NM}")
+        if(NOT _nm_tool)
+            set(_nm_tool "nm")
+        endif()
+
+        set(_size_tool "${CMAKE_SIZE}")
+        if(NOT _size_tool)
+            set(_size_tool "size")
+        endif()
+
+        if(CMAKE_CROSSCOMPILING)
+            add_custom_target(atlas_verify_no_alloc ALL
+                COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_no_alloc.py"
+                        --nm "${_nm_tool}" ${_atlas_core_files}
+                DEPENDS ${_atlas_core_libs}
+                COMMENT "Verifying zero dynamic allocation / exception / RTTI symbols in Atlas core archives"
+            )
+        else()
+            add_custom_target(atlas_verify_no_alloc
+                COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_no_alloc.py"
+                        --nm "${_nm_tool}" ${_atlas_core_files}
+                DEPENDS ${_atlas_core_libs}
+                COMMENT "Verifying zero dynamic allocation / exception / RTTI symbols in Atlas core archives"
+            )
+        endif()
+
+        add_custom_target(atlas_report_footprint
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/report_footprint.py"
+                    --size "${_size_tool}" --arch "${CMAKE_SYSTEM_PROCESSOR}" ${_atlas_core_files}
+            DEPENDS ${_atlas_core_libs}
+            COMMENT "Reporting Atlas static Flash and RAM footprint"
+        )
+
+        if(ATLAS_BUILD_TESTS AND NOT CMAKE_CROSSCOMPILING)
+            add_test(
+                NAME atlas_no_dynamic_allocation
+                COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_no_alloc.py"
+                        --nm "${_nm_tool}" ${_atlas_core_files}
+            )
+        endif()
+    endif()
+endif()

@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Mrunmoy <mrunmoy@gmail.com>
+#
+# Naming and correctness rules from docs/CODING_STANDARD.md sections 2 and 6.
+# Requires clang-tidy >= 15 for misc-const-correctness (provided by flake.nix).
+---
+Checks: >
+  -*,
+  readability-identifier-naming,
+  readability-const-return-type,
+  readability-make-member-function-const,
+  misc-const-correctness,
+  modernize-use-nodiscard,
+  modernize-use-override,
+  cppcoreguidelines-avoid-non-const-global-variables,
+  bugprone-*,
+  -bugprone-easily-swappable-parameters
+WarningsAsErrors: 'readability-identifier-naming'
+HeaderFilterRegex: '.*/src/.*'
+CheckOptions:
+  - { key: readability-identifier-naming.NamespaceCase,            value: lower_case }
+  - { key: readability-identifier-naming.ClassCase,                value: lower_case }
+  - { key: readability-identifier-naming.StructCase,               value: lower_case }
+  - { key: readability-identifier-naming.UnionCase,                value: lower_case }
+  - { key: readability-identifier-naming.EnumCase,                 value: lower_case }
+  - { key: readability-identifier-naming.EnumConstantCase,         value: lower_case }
+  - { key: readability-identifier-naming.TypeAliasCase,            value: lower_case }
+  - { key: readability-identifier-naming.TypedefCase,              value: lower_case }
+  - { key: readability-identifier-naming.FunctionCase,             value: lower_case }
+  - { key: readability-identifier-naming.MethodCase,               value: lower_case }
+  - { key: readability-identifier-naming.VariableCase,             value: lower_case }
+  - { key: readability-identifier-naming.ParameterCase,            value: lower_case }
+  - { key: readability-identifier-naming.PublicMemberCase,         value: lower_case }
+  - { key: readability-identifier-naming.PrivateMemberCase,        value: lower_case }
+  - { key: readability-identifier-naming.PrivateMemberPrefix,      value: m_ }
+  - { key: readability-identifier-naming.ProtectedMemberCase,      value: lower_case }
+  - { key: readability-identifier-naming.ProtectedMemberPrefix,    value: m_ }
+  - { key: readability-identifier-naming.ConstexprVariableCase,    value: lower_case }
+  - { key: readability-identifier-naming.ConstexprVariablePrefix,  value: k_ }
+  - { key: readability-identifier-naming.GlobalConstantCase,       value: lower_case }
+  - { key: readability-identifier-naming.GlobalConstantPrefix,     value: k_ }
+  - { key: readability-identifier-naming.StaticConstantCase,       value: lower_case }
+  - { key: readability-identifier-naming.StaticConstantPrefix,     value: k_ }
+  - { key: readability-identifier-naming.ClassConstantCase,        value: lower_case }
+  - { key: readability-identifier-naming.ClassConstantPrefix,      value: k_ }
+  - { key: readability-identifier-naming.TemplateParameterCase,    value: CamelCase }
+  - { key: readability-identifier-naming.TypeTemplateParameterCase, value: CamelCase }
+  - { key: readability-identifier-naming.ValueTemplateParameterCase, value: CamelCase }
+  - { key: readability-identifier-naming.MacroDefinitionCase,      value: UPPER_CASE }
+  - { key: misc-const-correctness.AnalyzeValues,                   value: true }
+  - { key: misc-const-correctness.WarnPointersAsValues,            value: false }
+...
