@@ -1545,6 +1545,10 @@ std::int32_t hfs_plus_volume::truncate(std::int32_t handle, std::uint64_t new_si
     {
         return k_fs_err_read_only;
     }
+    if (new_size > 0xFFFFFFFFULL)
+    {
+        return k_fs_err_invalid;
+    }
 
     const std::uint64_t old_size = s->fork.logical_size;
     if (new_size == old_size)
@@ -1589,6 +1593,18 @@ std::int32_t hfs_plus_volume::truncate(std::int32_t handle, std::uint64_t new_si
             s->resource_fork ? k_fork_type_resource : k_fork_type_data;
         const std::uint32_t cnid = s->cnid;
 
+        const auto saved_fork = s->fork;
+        const std::uint64_t saved_pos = s->position;
+        const std::uint32_t saved_free = m_vh.free_blocks;
+        auto rollback_shrink = [&]() noexcept
+        {
+            (void)m_journal.abort();
+            m_alloc.discard_window();
+            s->fork = saved_fork;
+            s->position = saved_pos;
+            m_vh.free_blocks = saved_free;
+        };
+
         const std::int32_t jb = m_journal.begin();
         if (jb != k_fs_ok)
         {
@@ -1600,7 +1616,7 @@ std::int32_t hfs_plus_volume::truncate(std::int32_t handle, std::uint64_t new_si
             const std::int32_t ff = free_fork_extents(cnid, fork_type, s->fork);
             if (ff != k_fs_ok)
             {
-                (void)m_journal.abort();
+                rollback_shrink();
                 return ff;
             }
             s->fork.logical_size = 0U;
@@ -1625,13 +1641,13 @@ std::int32_t hfs_plus_volume::truncate(std::int32_t handle, std::uint64_t new_si
                 {
                     if (ext.start_block < first_user_abn())
                     {
-                        (void)m_journal.abort();
+                        rollback_shrink();
                         return k_fs_err_corrupt;
                     }
                     const std::int32_t cr = m_alloc.clear_range(ext.start_block, ext.block_count);
                     if (cr != k_fs_ok)
                     {
-                        (void)m_journal.abort();
+                        rollback_shrink();
                         return cr;
                     }
                     m_vh.free_blocks += ext.block_count;
@@ -1644,13 +1660,13 @@ std::int32_t hfs_plus_volume::truncate(std::int32_t handle, std::uint64_t new_si
                     const std::uint32_t drop = ext.block_count - keep;
                     if (ext.start_block + keep < first_user_abn())
                     {
-                        (void)m_journal.abort();
+                        rollback_shrink();
                         return k_fs_err_corrupt;
                     }
                     const std::int32_t cr = m_alloc.clear_range(ext.start_block + keep, drop);
                     if (cr != k_fs_ok)
                     {
-                        (void)m_journal.abort();
+                        rollback_shrink();
                         return cr;
                     }
                     m_vh.free_blocks += drop;
@@ -1663,8 +1679,16 @@ std::int32_t hfs_plus_volume::truncate(std::int32_t handle, std::uint64_t new_si
                 }
             }
 
+            // Shrinking to a target that still spans into the Extents Overflow B-tree is not
+            // supported; roll back cleanly rather than leaking tail overflow extents.
+            if (seen_blocks < keep_blocks)
+            {
+                rollback_shrink();
+                return k_fs_err_invalid;
+            }
+
             // If all kept blocks fit within inline extents, release any overflow extents too
-            if (seen_blocks == keep_blocks && s->fork.total_blocks > seen_blocks)
+            if (s->fork.total_blocks > seen_blocks)
             {
                 struct overflow_ctx
                 {
@@ -1695,21 +1719,17 @@ std::int32_t hfs_plus_volume::truncate(std::int32_t handle, std::uint64_t new_si
                     m_extent_map.for_each_overflow_extent(cnid, fork_type, visit, &walk);
                 if (walk.rc != k_fs_ok || fo != k_fs_ok)
                 {
-                    (void)m_journal.abort();
+                    rollback_shrink();
                     return (walk.rc != k_fs_ok) ? walk.rc : fo;
                 }
                 const std::int32_t ro = m_extent_map.remove_overflow_for_file(cnid, fork_type);
                 if (ro != k_fs_ok)
                 {
-                    (void)m_journal.abort();
+                    rollback_shrink();
                     return ro;
                 }
-                s->fork.total_blocks = keep_blocks;
             }
-            else if (seen_blocks == keep_blocks)
-            {
-                s->fork.total_blocks = keep_blocks;
-            }
+            s->fork.total_blocks = keep_blocks;
             s->fork.logical_size = new_size;
         }
 
@@ -1727,25 +1747,25 @@ std::int32_t hfs_plus_volume::truncate(std::int32_t handle, std::uint64_t new_si
                                     : m_catalog.update_file_fork(upd_parent, upd_name, s->fork);
         if (up != k_fs_ok)
         {
-            (void)m_journal.abort();
+            rollback_shrink();
             return up;
         }
         const std::int32_t af = m_alloc.flush();
         if (af != k_fs_ok)
         {
-            (void)m_journal.abort();
+            rollback_shrink();
             return af;
         }
         const std::int32_t wh = write_volume_header();
         if (wh != k_fs_ok)
         {
-            (void)m_journal.abort();
+            rollback_shrink();
             return wh;
         }
         const std::int32_t jc = m_journal.commit();
         if (jc != k_fs_ok)
         {
-            (void)m_journal.abort();
+            rollback_shrink();
             return jc;
         }
         s->dirty = false;

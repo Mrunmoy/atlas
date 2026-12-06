@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: MIT */
+/* Copyright (c) 2026 Mrunmoy <mrunmoy@gmail.com> */
 /* Minimal FreeRTOS-Kernel V11.3.3 POSIX-port config for Atlas RTOS integration validation. */
 
 #ifndef FREERTOS_CONFIG_H

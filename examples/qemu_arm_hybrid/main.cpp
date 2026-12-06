@@ -29,11 +29,6 @@ atlas::sim::static_ram_block_device<64U> g_ram_disk;
 atlas::littlefs::littlefs_volume g_lfs(g_ram_disk);
 atlas::vfs::vfs_instance<2U, 8U, 4U> g_vfs;
 
-extern "C" void atlas_init_early_heap() noexcept
-{
-    atlas::compat::register_syscall_bridge(nullptr, g_sbrk_arena, sizeof(g_sbrk_arena));
-}
-
 void log_line(const char* tag, std::size_t val)
 {
     char buf[96]{};
@@ -42,6 +37,11 @@ void log_line(const char* tag, std::size_t val)
 }
 
 } // namespace
+
+extern "C" void atlas_init_early_heap() noexcept
+{
+    atlas::compat::register_syscall_bridge(nullptr, g_sbrk_arena, sizeof(g_sbrk_arena));
+}
 
 int main()
 {

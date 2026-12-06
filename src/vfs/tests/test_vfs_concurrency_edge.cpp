@@ -500,6 +500,83 @@ TEST(VfsEdgeCases, HandleAndRequestExhaustionRecovery)
     ASSERT_EQ(vfs.close(recovered.value()), core::error::ok);
 }
 
+TEST(VfsEdgeCases, ConcurrentCloseAndHandleReuseNeverCorruptsNewFile)
+{
+    sim::static_ram_block_device<128U> disk;
+    littlefs::littlefs_volume lfs(disk);
+    ASSERT_EQ(lfs.format(partition::destructive_authorization::authorize()), core::error::ok);
+
+    adapters::posix_mutex tbl_mtx;
+    adapters::posix_mutex vol_mtx;
+    vfs_instance<2U, 8U, 4U> vfs(&tbl_mtx);
+    ASSERT_EQ(vfs.mount("/", lfs, mount_options{.volume_mutex = &vol_mtx}), core::error::ok);
+
+    // Seed /b.bin with all 'B' bytes; any stale write from /a.bin hitting a reused backend
+    // handle would overwrite /b.bin with 'A' bytes!
+    std::array<uint8_t, 256> b_pattern{};
+    b_pattern.fill('B');
+    {
+        auto fb = vfs.open("/b.bin", fs::open_flags::write | fs::open_flags::create |
+                                         fs::open_flags::truncate);
+        ASSERT_TRUE(fb.has_value());
+        ASSERT_TRUE(vfs.write(fb.value(), b_pattern).has_value());
+        ASSERT_EQ(vfs.close(fb.value()), core::error::ok);
+    }
+
+    std::atomic<bool> stop{false};
+    std::atomic<int> b_corruptions{0};
+    std::array<uint8_t, 256> a_pattern{};
+    a_pattern.fill('A');
+
+    // Thread C aggressively opens/reads/closes /b.bin to trigger backend handle slot reuse
+    std::thread b_checker([&]() {
+        std::array<uint8_t, 256> rbuf{};
+        while (!stop.load(std::memory_order_acquire))
+        {
+            auto fb = vfs.open("/b.bin", fs::open_flags::read, share_mode::read_write);
+            if (!fb.has_value())
+            {
+                continue;
+            }
+            auto nr = vfs.read(fb.value(), rbuf);
+            (void)vfs.close(fb.value());
+            if (nr.has_value() && nr.value() == b_pattern.size())
+            {
+                for (uint8_t byte : rbuf)
+                {
+                    if (byte != 'B')
+                    {
+                        b_corruptions.fetch_add(1, std::memory_order_relaxed);
+                        break;
+                    }
+                }
+            }
+        }
+    });
+
+    // Race concurrent write(h_a) against close(h_a) for 150 rounds while Thread C reuses handles
+    for (int round = 0; round < 150; ++round)
+    {
+        auto fa = vfs.open("/a.bin",
+                           fs::open_flags::write | fs::open_flags::create |
+                               fs::open_flags::truncate,
+                           share_mode::read_write);
+        ASSERT_TRUE(fa.has_value());
+        const file_handle h = fa.value();
+
+        std::thread writer([&]() { (void)vfs.write(h, a_pattern); });
+        std::thread closer([&]() { (void)vfs.close(h); });
+        writer.join();
+        closer.join();
+    }
+
+    stop.store(true, std::memory_order_release);
+    b_checker.join();
+
+    EXPECT_EQ(b_corruptions.load(), 0);
+    EXPECT_EQ(vfs.active_open_files(), 0U);
+}
+
 } // namespace
 
 } // namespace atlas::vfs

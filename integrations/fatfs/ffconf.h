@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: MIT */
+/* Copyright (c) 2026 Mrunmoy <mrunmoy@gmail.com> */
 /* Minimal ChaN FatFs R0.16 configuration for Atlas integration and head-to-head benchmarking. */
 
 #define FFCONF_DEF 80386

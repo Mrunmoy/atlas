@@ -23,7 +23,7 @@ nix develop --command ./examples/qemu_arm_hybrid/run_qemu.sh
 | :--- | ---: |
 | `.text` (Flash) | 403,756 bytes (includes `libstdc++` `<fstream>` + `<filesystem>`) |
 | `.data` | 8,552 bytes |
-| `.bss` | 179,488 bytes (includes 64 KiB RAM disk + 64 KiB bounded `_sbrk_r` arena) |
+| `.bss` | 179,488 bytes (includes 32 KiB RAM disk + 128 KiB bounded `_sbrk_r` arena) |
 | `_sbrk_r` heap during CRT init (`__libc_init_array`) | 6,016 bytes |
 | Additional `_sbrk_r` heap during `FILE*` / `std::fstream` / `std::filesystem` | 0 bytes (reused initial Newlib pool) |
 | Peak `_sbrk_r` heap | 6,016 bytes |

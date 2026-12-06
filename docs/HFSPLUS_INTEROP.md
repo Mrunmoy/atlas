@@ -23,15 +23,16 @@ Executed via `HfsPlusVolume.BidirectionalInteropWithHfsprogs` in `src/fs/hfsplus
 
 ## 2. Preserved Historical Elysium HFS+ Test Evidence
 
-During extraction from Elysium, all 8 historical standalone HFS+ test suites were restored and verified under GCC Debug, GCC ASan+UBSan, and Clang 17 (`test_atlas_hfsplus`, **107/107 tests passing**):
+During extraction from Elysium, all 8 historical standalone HFS+ test suites were restored alongside `test_hfsplus.cpp` (**108 total tests** in `test_atlas_hfsplus`: 107 core unit/conformance tests passing on all hosts + `BidirectionalInteropWithHfsprogs` passing inside `nix develop` with `hfsprogs`, verified under GCC Debug, GCC ASan+UBSan, and Clang 17):
 
-1. `test_hfsplus_types.cpp` — Endianness helpers, HFS+ epoch timestamp conversion, UTF-16BE / FastUnicodeCompare case-folding.
-2. `test_hfsplus_btree.cpp` — B-tree header/map/index/leaf node traversal, binary search, node split, record insert/delete.
-3. `test_hfsplus_catalog.cpp` — Catalog file/folder/thread records, CNID allocation, parent-child path resolution, rename, unlink, rmdir.
-4. `test_hfsplus_allocation.cpp` — Allocation bitmap block search, multi-block extent allocation, release, free-block accounting.
-5. `test_hfsplus_extents.cpp` — Inline 8-extent fork descriptors and Extents Overflow B-tree multi-extent chaining.
-6. `test_hfsplus_journal.cpp` — Journal Info Block, Journal Header, transaction commit, checksum validation, crash replay recovery.
-7. `test_hfsplus_volume.cpp` — End-to-end mount, format, CRUD, permissions, symlink/hardlink edge cases, and newly added journaled `truncate()` (shrink with tail extent release + zero-fill extend).
-8. `test_hfsplus_compressed.cpp` — DECMPFS / LZFSE / zlib (`miniz`) transparent compressed-file read support.
+1. `test_endian.cpp` — Endianness helpers and HFS+ on-disk integer encoding.
+2. `test_unicode.cpp` — UTF-16BE / FastUnicodeCompare case-folding and comparison.
+3. `test_b_tree.cpp` — B-tree header/map/index/leaf node traversal, binary search, node split, record insert/delete.
+4. `test_catalog.cpp` — Catalog file/folder/thread records, CNID allocation, parent-child path resolution, rename, unlink, rmdir.
+5. `test_allocation.cpp` — Allocation bitmap block search, multi-block extent allocation, release, free-block accounting.
+6. `test_extents.cpp` — Inline 8-extent fork descriptors and Extents Overflow B-tree multi-extent chaining.
+7. `test_journal.cpp` — Journal Info Block, Journal Header, transaction commit, checksum validation, crash replay recovery.
+8. `test_tn1150_conformance.cpp` — Apple Technical Note TN1150 format, HFSX case-sensitivity, and B-tree extension conformance checks.
+9. `test_hfsplus.cpp` — End-to-end mount, format, CRUD, journaled `truncate()` (shrink with rollback + zero-fill extend), and `hfsprogs` bidirectional interop.
 
-All restored suites run automatically in CTest (`test_atlas_hfsplus`) and are backed by the Clang `libFuzzer` + ASan/UBSan target `fuzz/fuzz_hfsplus.cpp` (>2.3M fuzzing executions, 0 crashes/UB).
+All restored suites run automatically in CTest (`test_atlas_hfsplus`) and are backed by the Clang `libFuzzer` + ASan/UBSan target `fuzz/fuzz_hfsplus.cpp` (>2.3M fuzzing executions, 0 crashes/UB). Note: while DECMPFS/LZFSE/miniz decompression code is preserved in `src/fs/hfsplus/`, no standalone compressed-file unit test is currently included in `test_atlas_hfsplus`.

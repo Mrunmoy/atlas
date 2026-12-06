@@ -4,15 +4,34 @@
 #include "atlas/compat/newlib_syscalls.hpp"
 
 #include <array>
+#include <atomic>
 #include <cerrno>
 #include <cstring>
 #include <fcntl.h>
+#include <limits>
 #include <sys/stat.h>
 #include <unistd.h>
 
 #if defined(__NEWLIB__)
 #include <reent.h>
 #endif
+
+extern "C"
+{
+__attribute__((weak)) std::ptrdiff_t atlas_console_write(int /*fd*/,
+                                                         const void* /*buf*/,
+                                                         std::size_t count) noexcept
+{
+    return static_cast<std::ptrdiff_t>(count);
+}
+
+__attribute__((weak)) std::ptrdiff_t atlas_console_read(int /*fd*/,
+                                                        void* /*buf*/,
+                                                        std::size_t /*count*/) noexcept
+{
+    return 0;
+}
+}
 
 namespace atlas::compat
 {
@@ -28,6 +47,19 @@ struct sys_fd_slot
     bool in_use{false};
     vfs::file_handle vh{};
     core::fixed_string<fs::k_max_path_len> path{};
+};
+
+std::atomic_flag g_sys_lock = ATOMIC_FLAG_INIT;
+
+struct scoped_sys_lock
+{
+    scoped_sys_lock() noexcept
+    {
+        while (g_sys_lock.test_and_set(std::memory_order_acquire))
+        {
+        }
+    }
+    ~scoped_sys_lock() noexcept { g_sys_lock.clear(std::memory_order_release); }
 };
 
 const vfs_bridge* g_bridge = nullptr;
@@ -49,10 +81,15 @@ std::size_t g_sbrk_pos = 0U;
         case core::error::no_space: return ENOSPC;
         case core::error::read_only: return EROFS;
         case core::error::invalid_argument: return EINVAL;
+        case core::error::path_too_long: return ENAMETOOLONG;
+        case core::error::out_of_range: return ERANGE;
         case core::error::handle_exhausted: return EMFILE;
         case core::error::busy:
         case core::error::sharing_violation: return EBUSY;
         case core::error::unsupported: return ENOSYS;
+        case core::error::not_mounted: return ENODEV;
+        case core::error::timeout: return ETIMEDOUT;
+        case core::error::cancelled: return ECANCELED;
         case core::error::io_error:
         case core::error::device_removed:
         case core::error::corrupt_metadata: return EIO;
@@ -109,38 +146,71 @@ void register_syscall_bridge(const vfs_bridge* bridge,
                              uint8_t* sbrk_arena_base,
                              std::size_t sbrk_arena_bytes) noexcept
 {
-    g_bridge = bridge;
-    for (auto& s : g_fds)
+    const vfs_bridge* prev_bridge = nullptr;
+    std::array<vfs::file_handle, k_max_sys_fds> to_close{};
+    std::size_t close_cnt = 0U;
     {
-        s.in_use = false;
+        const scoped_sys_lock guard;
+        prev_bridge = g_bridge;
+        for (auto& s : g_fds)
+        {
+            if (s.in_use)
+            {
+                to_close[close_cnt++] = s.vh;
+                s.in_use = false;
+                s.path.clear();
+            }
+        }
+        g_bridge = bridge;
+        if (sbrk_arena_base != nullptr)
+        {
+            g_sbrk_base = sbrk_arena_base;
+            g_sbrk_size = sbrk_arena_bytes;
+            g_sbrk_pos = 0U;
+        }
     }
-    if (sbrk_arena_base != nullptr)
+    if (prev_bridge != nullptr && prev_bridge->valid())
     {
-        g_sbrk_base = sbrk_arena_base;
-        g_sbrk_size = sbrk_arena_bytes;
-        g_sbrk_pos = 0U;
+        for (std::size_t i = 0U; i < close_cnt; ++i)
+        {
+            (void)prev_bridge->close_fn(prev_bridge->ctx, to_close[i]);
+        }
     }
 }
 
 std::size_t sbrk_used_bytes() noexcept
 {
+    const scoped_sys_lock guard;
     return g_sbrk_pos;
 }
 
 int atlas_sys_open(const char* path, int oflags, int* out_errno) noexcept
 {
-    if (g_bridge == nullptr || !g_bridge->valid() || path == nullptr)
+    if (path == nullptr)
     {
-        set_err(out_errno, ENODEV);
+        set_err(out_errno, EINVAL);
         return -1;
     }
+    const vfs_bridge* bridge = nullptr;
     std::size_t slot = k_max_sys_fds;
-    for (std::size_t i = 0U; i < k_max_sys_fds; ++i)
     {
-        if (!g_fds[i].in_use)
+        const scoped_sys_lock guard;
+        bridge = g_bridge;
+        if (bridge == nullptr || !bridge->valid())
         {
-            slot = i;
-            break;
+            set_err(out_errno, ENODEV);
+            return -1;
+        }
+        for (std::size_t i = 0U; i < k_max_sys_fds; ++i)
+        {
+            if (!g_fds[i].in_use)
+            {
+                slot = i;
+                g_fds[i].in_use = true; // Reserve atomically under lock
+                g_fds[i].vh = vfs::file_handle{};
+                g_fds[i].path.clear();
+                break;
+            }
         }
     }
     if (slot == k_max_sys_fds)
@@ -148,34 +218,51 @@ int atlas_sys_open(const char* path, int oflags, int* out_errno) noexcept
         set_err(out_errno, EMFILE);
         return -1;
     }
-    auto res = g_bridge->open_fn(g_bridge->ctx, path, decode_oflags(oflags));
+    auto res = bridge->open_fn(bridge->ctx, path, decode_oflags(oflags));
     if (!res.has_value())
     {
+        const scoped_sys_lock guard;
+        g_fds[slot].in_use = false;
         set_err(out_errno, map_error_to_errno(res.err()));
         return -1;
     }
-    g_fds[slot].in_use = true;
-    g_fds[slot].vh = res.value();
-    (void)g_fds[slot].path.assign(path);
+    {
+        const scoped_sys_lock guard;
+        g_fds[slot].vh = res.value();
+        (void)g_fds[slot].path.assign(path);
+    }
     return k_fd_base + static_cast<int>(slot);
 }
 
 int atlas_sys_close(int fd, int* out_errno) noexcept
 {
-    if (g_bridge == nullptr || !g_bridge->valid())
+    if (fd >= 0 && fd < k_fd_base)
     {
-        set_err(out_errno, ENODEV);
-        return -1;
+        return 0;
     }
-    const int idx = fd - k_fd_base;
-    if (idx < 0 || static_cast<std::size_t>(idx) >= k_max_sys_fds || !g_fds[static_cast<std::size_t>(idx)].in_use)
+    const vfs_bridge* bridge = nullptr;
+    vfs::file_handle vh{};
     {
-        set_err(out_errno, EBADF);
-        return -1;
+        const scoped_sys_lock guard;
+        bridge = g_bridge;
+        if (bridge == nullptr || !bridge->valid())
+        {
+            set_err(out_errno, ENODEV);
+            return -1;
+        }
+        const int idx = fd - k_fd_base;
+        if (idx < 0 || static_cast<std::size_t>(idx) >= k_max_sys_fds ||
+            !g_fds[static_cast<std::size_t>(idx)].in_use)
+        {
+            set_err(out_errno, EBADF);
+            return -1;
+        }
+        auto& slot = g_fds[static_cast<std::size_t>(idx)];
+        vh = slot.vh;
+        slot.in_use = false;
+        slot.path.clear();
     }
-    auto& slot = g_fds[static_cast<std::size_t>(idx)];
-    const core::error err = g_bridge->close_fn(g_bridge->ctx, slot.vh);
-    slot.in_use = false;
+    const core::error err = bridge->close_fn(bridge->ctx, vh);
     if (err != core::error::ok)
     {
         set_err(out_errno, map_error_to_errno(err));
@@ -186,20 +273,36 @@ int atlas_sys_close(int fd, int* out_errno) noexcept
 
 std::ptrdiff_t atlas_sys_read(int fd, void* buf, std::size_t count, int* out_errno) noexcept
 {
-    if (g_bridge == nullptr || !g_bridge->valid())
+    if (buf == nullptr && count > 0U)
     {
-        set_err(out_errno, ENODEV);
+        set_err(out_errno, EINVAL);
         return -1;
     }
-    const int idx = fd - k_fd_base;
-    if (idx < 0 || static_cast<std::size_t>(idx) >= k_max_sys_fds || !g_fds[static_cast<std::size_t>(idx)].in_use)
+    if (fd >= 0 && fd < k_fd_base)
     {
-        set_err(out_errno, EBADF);
-        return -1;
+        return atlas_console_read(fd, buf, count);
     }
-    auto res = g_bridge->read_fn(
-        g_bridge->ctx, g_fds[static_cast<std::size_t>(idx)].vh,
-        std::span<uint8_t>(static_cast<uint8_t*>(buf), count));
+    const vfs_bridge* bridge = nullptr;
+    vfs::file_handle vh{};
+    {
+        const scoped_sys_lock guard;
+        bridge = g_bridge;
+        if (bridge == nullptr || !bridge->valid() || bridge->read_fn == nullptr)
+        {
+            set_err(out_errno, ENODEV);
+            return -1;
+        }
+        const int idx = fd - k_fd_base;
+        if (idx < 0 || static_cast<std::size_t>(idx) >= k_max_sys_fds ||
+            !g_fds[static_cast<std::size_t>(idx)].in_use)
+        {
+            set_err(out_errno, EBADF);
+            return -1;
+        }
+        vh = g_fds[static_cast<std::size_t>(idx)].vh;
+    }
+    auto res = bridge->read_fn(bridge->ctx, vh,
+                               std::span<uint8_t>(static_cast<uint8_t*>(buf), count));
     if (!res.has_value())
     {
         set_err(out_errno, map_error_to_errno(res.err()));
@@ -210,20 +313,36 @@ std::ptrdiff_t atlas_sys_read(int fd, void* buf, std::size_t count, int* out_err
 
 std::ptrdiff_t atlas_sys_write(int fd, const void* buf, std::size_t count, int* out_errno) noexcept
 {
-    if (g_bridge == nullptr || !g_bridge->valid())
+    if (buf == nullptr && count > 0U)
     {
-        set_err(out_errno, ENODEV);
+        set_err(out_errno, EINVAL);
         return -1;
     }
-    const int idx = fd - k_fd_base;
-    if (idx < 0 || static_cast<std::size_t>(idx) >= k_max_sys_fds || !g_fds[static_cast<std::size_t>(idx)].in_use)
+    if (fd >= 0 && fd < k_fd_base)
     {
-        set_err(out_errno, EBADF);
-        return -1;
+        return atlas_console_write(fd, buf, count);
     }
-    auto res = g_bridge->write_fn(
-        g_bridge->ctx, g_fds[static_cast<std::size_t>(idx)].vh,
-        std::span<const uint8_t>(static_cast<const uint8_t*>(buf), count));
+    const vfs_bridge* bridge = nullptr;
+    vfs::file_handle vh{};
+    {
+        const scoped_sys_lock guard;
+        bridge = g_bridge;
+        if (bridge == nullptr || !bridge->valid() || bridge->write_fn == nullptr)
+        {
+            set_err(out_errno, ENODEV);
+            return -1;
+        }
+        const int idx = fd - k_fd_base;
+        if (idx < 0 || static_cast<std::size_t>(idx) >= k_max_sys_fds ||
+            !g_fds[static_cast<std::size_t>(idx)].in_use)
+        {
+            set_err(out_errno, EBADF);
+            return -1;
+        }
+        vh = g_fds[static_cast<std::size_t>(idx)].vh;
+    }
+    auto res = bridge->write_fn(bridge->ctx, vh,
+                                std::span<const uint8_t>(static_cast<const uint8_t*>(buf), count));
     if (!res.has_value())
     {
         set_err(out_errno, map_error_to_errno(res.err()));
@@ -234,19 +353,12 @@ std::ptrdiff_t atlas_sys_write(int fd, const void* buf, std::size_t count, int* 
 
 int64_t atlas_sys_lseek(int fd, int64_t offset, int whence, int* out_errno) noexcept
 {
-    if (g_bridge == nullptr || !g_bridge->valid())
-    {
-        set_err(out_errno, ENODEV);
-        return -1;
-    }
-    const int idx = fd - k_fd_base;
-    if (idx < 0 || static_cast<std::size_t>(idx) >= k_max_sys_fds || !g_fds[static_cast<std::size_t>(idx)].in_use)
-    {
-        set_err(out_errno, EBADF);
-        return -1;
-    }
     fs::seek_origin orig = fs::seek_origin::set;
-    if (whence == SEEK_CUR)
+    if (whence == SEEK_SET)
+    {
+        orig = fs::seek_origin::set;
+    }
+    else if (whence == SEEK_CUR)
     {
         orig = fs::seek_origin::cur;
     }
@@ -254,7 +366,31 @@ int64_t atlas_sys_lseek(int fd, int64_t offset, int whence, int* out_errno) noex
     {
         orig = fs::seek_origin::end;
     }
-    auto res = g_bridge->seek_fn(g_bridge->ctx, g_fds[static_cast<std::size_t>(idx)].vh, offset, orig);
+    else
+    {
+        set_err(out_errno, EINVAL);
+        return -1;
+    }
+    const vfs_bridge* bridge = nullptr;
+    vfs::file_handle vh{};
+    {
+        const scoped_sys_lock guard;
+        bridge = g_bridge;
+        if (bridge == nullptr || !bridge->valid() || bridge->seek_fn == nullptr)
+        {
+            set_err(out_errno, ENODEV);
+            return -1;
+        }
+        const int idx = fd - k_fd_base;
+        if (idx < 0 || static_cast<std::size_t>(idx) >= k_max_sys_fds ||
+            !g_fds[static_cast<std::size_t>(idx)].in_use)
+        {
+            set_err(out_errno, EBADF);
+            return -1;
+        }
+        vh = g_fds[static_cast<std::size_t>(idx)].vh;
+    }
+    auto res = bridge->seek_fn(bridge->ctx, vh, offset, orig);
     if (!res.has_value())
     {
         set_err(out_errno, map_error_to_errno(res.err()));
@@ -389,7 +525,17 @@ _ssize_t _write_r(struct _reent* r, int fd, const void* buf, size_t count)
 
 _off_t _lseek_r(struct _reent* r, int fd, _off_t offset, int whence)
 {
-    return static_cast<_off_t>(atlas::compat::atlas_sys_lseek(fd, offset, whence, &r->_errno));
+    const int64_t pos = atlas::compat::atlas_sys_lseek(fd, offset, whence, &r->_errno);
+    if (pos < 0)
+    {
+        return static_cast<_off_t>(-1);
+    }
+    if (pos > static_cast<int64_t>(std::numeric_limits<_off_t>::max()))
+    {
+        r->_errno = EOVERFLOW;
+        return static_cast<_off_t>(-1);
+    }
+    return static_cast<_off_t>(pos);
 }
 
 int _fstat_r(struct _reent* r, int fd, struct stat* st)
@@ -450,8 +596,9 @@ int _isatty_r(struct _reent* /*r*/, int fd)
 
 void* _sbrk_r(struct _reent* r, ptrdiff_t incr)
 {
+    const atlas::compat::scoped_sys_lock guard;
     if (atlas::compat::g_sbrk_base == nullptr || incr < 0 ||
-        atlas::compat::g_sbrk_pos + static_cast<std::size_t>(incr) > atlas::compat::g_sbrk_size)
+        static_cast<std::size_t>(incr) > atlas::compat::g_sbrk_size - atlas::compat::g_sbrk_pos)
     {
         r->_errno = ENOMEM;
         return reinterpret_cast<void*>(-1);

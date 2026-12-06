@@ -27,7 +27,7 @@ All 10 core static archives (including `libatlas_strict_instantiation_check.a` c
 | HFS+ (direct) | 991.8 µs (252.06 MiB/s) | 3,113.4 µs (80.30 MiB/s) |
 | HFS+ + `block_cache<32>` | 1,833.2 µs (136.38 MiB/s) | 7,553.5 µs (33.10 MiB/s) |
 
-> **Honest observation:** On a zero-latency RAM disk, adding `block_cache<32>` adds sector-copy and LRU bookkeeping overhead, making sequential RAM throughput 35–55% slower than direct access. `block_cache` is designed for real non-volatile media (SD/eMMC/NOR flash) where physical sector latency dominates CPU copy cost.
+> **Honest observation:** On a zero-latency RAM disk, adding `block_cache<32>` adds sector-copy and LRU bookkeeping overhead, making sequential RAM throughput 36–66% slower than direct access. `block_cache` is designed for real non-volatile media (SD/eMMC/NOR flash) where physical sector latency dominates CPU copy cost.
 
 ## 3. Realistic Simulated SD/Flash Hot-File Workload (150 µs Read / 600 µs Write per Sector)
 
@@ -58,28 +58,26 @@ Workload: **32 files × 4 KiB write + explicit per-file `sync()`/`f_sync()`/`fx_
 > 1. **`atlas::fat` without cache loses badly to FatFs and FileX** (`5.12×` write amplification, `1,629.70 ms` simulated SD time) because `atlas::fat` issues unbuffered single-sector FAT and directory updates directly to `block_device`.
 > 2. **Pairing `atlas::fat` with `block_cache<32>` (write-back)** eliminates that penalty: write amplification drops from `5.12×` to **`1.38×`** (354 vs. FatFs's 352 sectors), reads drop to 4 sectors, and simulated SD time (`325.00 ms`) comes within **7.3%** of ChaN FatFs R0.16 (`302.80 ms`) at identical durability.
 > 3. **Eclipse FileX v6.5.2 (`126.10 ms`)** outperforms both FatFs and `atlas::fat + block_cache<32>` on this workload because FileX issues contiguous multi-sector cluster writes in single `FX_DRIVER_WRITE` calls (paying one 800 µs media latency per 4 KiB cluster rather than per 512 B sector). Adding multi-sector write coalescing to `block_cache::sync()` is a clear future optimization.
-> 4. **`atlas::littlefs` vs. Upstream LittleFS C API:** Host CPU overhead of the Atlas wrapper is ~8% (`8.62 ms` vs. `7.95 ms`), while `atlas::littlefs`'s default block/cache geometry reduces read-sector traffic (`1,409` vs. `6,136`) at the cost of higher write amplification (`2.77×` vs. `1.28×`).
+> 4. **`atlas::littlefs` vs. Upstream LittleFS C API:** Host CPU time is `8.62 ms` vs. `7.95 ms`; note the two configurations differ in default block/cache geometry (`1,409` vs. `6,136` read sectors; `2.77×` vs. `1.28×` write amplification).
 
 ## 5. Standard-Profile Runtime Allocation & Embedded ARM QEMU Footprint
 
-### Host Standard-Profile Runtime Allocation Profiler (`test_atlas_std_alloc_profile`)
-Global `operator new` / `operator delete` routed through a 256 KiB `atlas::compat::bounded_heap` (`262,112 B` usable) during live `std::filesystem::create_directories`, `std::ofstream` (16 KiB), `std::filesystem::file_size`, `std::ifstream` (16 KiB), and `std::filesystem::recursive_directory_iterator`:
+### Host C++ Standard-Library `bounded_heap` Profiler (`test_atlas_std_alloc_profile`)
+Global `operator new` / `operator delete` routed through a 256 KiB `atlas::compat::bounded_heap` (`262,112 B` usable) during host `libstdc++` `std::filesystem::create_directories`, `std::ofstream` (16 KiB), `std::filesystem::file_size`, `std::ifstream` (16 KiB), and `std::filesystem::recursive_directory_iterator` against `/tmp` (note: measures C++ `operator new` allocations; glibc internal `malloc` calls are separate; for live `libstdc++` + Newlib allocations against an actual Atlas volume, see the ARM QEMU measurements below):
 
-- **Phase 1 (Real C++ Standard-Library I/O):** `peak_live_bytes = 25,056 B`, `total_allocs / frees = 78 / 78`, `after_scope_live_bytes = 0 B` (zero leaks).
-- **Phase 2 (Checkerboard Fragmentation & Coalescing):** `mid_churn_used = 72,704 B`, `fragmented_used = 66,560 B`, 64 KiB contiguous allocation under fragmentation `yes`, post-free coalesced `used = 0 B`.
+- **Phase 1 (C++ `operator new` under `libstdc++` I/O):** `peak_live_bytes = 25,056 B`, `total_allocs / frees = 78 / 78`, `after_scope_live_bytes = 0 B` (zero leaks).
+- **Phase 2 (Checkerboard Fragmentation & Coalescing):** `mid_churn_used = 72,704 B`, `fragmented_used = 66,560 B`, 64 KiB contiguous allocation `yes`, post-free coalesced `used = 0 B`.
 - **Phase 3 (Exhaustion & `std::bad_alloc` Recovery):** Exhausted cleanly at `254,720 B` (97.2% utilization), `caught_std_bad_alloc = yes`, `failed_alloc_count = 1`, post-recovery `used = 0 B`, 128 KiB post-recovery contiguous allocation `yes`.
 
 ### Bare-Metal ARM Cortex-M4F QEMU Hybrid Firmware (`examples/qemu_arm_hybrid`)
 Built with `arm-none-eabi-g++ 12.3.1` (`-Os -mcpu=cortex-m4 -mfloat-abi=hard`) and executed on `qemu-system-arm -M mps2-an386`:
 
-- **ELF size:** `.text = 403,756 B` (includes `libstdc++` `<fstream>` + `<filesystem>`), `.data = 8,552 B`, `.bss = 179,488 B` (includes 64 KiB RAM disk + 64 KiB bounded `_sbrk_r` arena).
+- **ELF size:** `.text = 403,756 B` (includes `libstdc++` `<fstream>` + `<filesystem>`), `.data = 8,552 B`, `.bss = 179,488 B` (includes **32 KiB** RAM disk + **128 KiB** bounded `_sbrk_r` arena).
 - **Measured `_sbrk_r` heap:** `6,016 B` during `__libc_init_array()` CRT startup; **0 additional `_sbrk_r` bytes** during Newlib `FILE*`, `std::ofstream`/`std::ifstream`, and `std::filesystem` (`exists`/`file_size`/`create_directory`) on the shared LittleFS volume (`peak = 6,016 B`).
 
 ## 6. Fault-Injected Stress & Extended Soak Runs (`atlas_soak`)
 
 - **Short CI Regression (`--seed 0x2026 --threads 4 --ops 500 --fault-every 37`):** `completed=1772`, `errors_handled=228`, `injected_storage_faults=270`, `integrity_violations=0`, `leaked_handles=0`, `sync=ok`, `elapsed_ms=83.81`.
-- **Extended Stress Soak (Release `-O3`, 4 threads, `--seed 0xA71A52026`, `--fault-every 53`):**
-  - Run 1 (`DURATION_SECONDS=1800`, sustained through `+1500 s` / 25m52s before host environment restart): `completed=139,926,007`, `errors_handled=6,291,766`, `injected_storage_faults=6,752,197`, `integrity_violations=0`.
-  - Run 2 (`DURATION_SECONDS=300`, clean exit-0 teardown): `completed=22,906,483`, `errors_handled=1,024,442`, `injected_storage_faults=1,091,916`, `integrity_violations=0`, `leaked_handles=0`, `elapsed_ms=300029.49`, `sync=ok`.
-  - **Combined:** **30+ minutes**, **162,832,490 CRC32-verified workflows**, **7,844,113 injected storage faults**, **0 integrity violations**, **0 leaked handles**.
-- **Overnight Soak Runner:** `tools/run_overnight_soak.sh` defaults to 8 hours (`28800 s`) with periodic progress logging and reproducible seed.
+- **Single Continuous 30-Minute Extended Soak (`DURATION_SECONDS=1800`, Release `-O3`, 4 threads, `--fault-every 53`, LittleFS fault-injected + FAT concurrent un-faulted, `build/soak_20261207_002148.log`):**
+  - `completed=162,777,601`, `errors_handled=7,299,581`, `injected_storage_faults=7,830,184`, `integrity_violations=0`, `leaked_handles=0`, `elapsed_ms=1,800,158.35` (30.00 min), `sync=ok` (exit code 0).
+- **Overnight Soak Runner:** `tools/run_overnight_soak.sh` defaults to 8 hours (`28800 s`) with periodic progress logging.

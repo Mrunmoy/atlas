@@ -297,6 +297,10 @@ int main(int argc, char** argv)
                     {
                         integrity_violations.fetch_add(1U, std::memory_order_relaxed);
                     }
+                    else
+                    {
+                        completed.fetch_add(1U, std::memory_order_relaxed);
+                    }
                 }
                 else
                 {
@@ -304,7 +308,6 @@ int main(int argc, char** argv)
                 }
 
                 (void)vfs.unlink(p2);
-                completed.fetch_add(1U, std::memory_order_relaxed);
             }
         });
     }

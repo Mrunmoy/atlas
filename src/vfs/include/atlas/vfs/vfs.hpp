@@ -14,6 +14,7 @@
 #include "atlas/observability/metrics.hpp"
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <string_view>
@@ -114,52 +115,68 @@ public:
             return core::error::invalid_argument;
         }
 
+        std::size_t free_slot = MaxMounts;
+        {
+            const core::scoped_lock tguard(m_table_mtx);
+            for (std::size_t i = 0; i < MaxMounts; ++i)
+            {
+                if (m_mounts[i].active)
+                {
+                    if (m_mounts[i].mount_point == norm_mp || m_mounts[i].backend == &backend)
+                    {
+                        return core::error::already_mounted;
+                    }
+                }
+                else if (m_mounts[i].in_flight == 0U && free_slot == MaxMounts)
+                {
+                    free_slot = i;
+                }
+            }
+            if (free_slot == MaxMounts)
+            {
+                return core::error::pool_exhausted;
+            }
+            // Reserve slot before calling backend.mount() so validation failures never leave
+            // the backend mounted, and concurrent ops cannot enter until mounting completes.
+            mount_slot& ms = m_mounts[free_slot];
+            ms.active = true;
+            ms.unmounting.store(true, std::memory_order_release);
+            ms.removed.store(false, std::memory_order_release);
+            ms.read_only = opts.read_only;
+            ms.case_sensitive = true;
+            ms.backend = &backend;
+            ms.volume_mtx = opts.volume_mutex;
+            ms.open_count = 0U;
+            ms.in_flight = 0U;
+            (void)ms.mount_point.assign(norm_mp.view());
+        }
+
+        core::error merr = core::error::ok;
         bool case_sensitive = true;
         {
             const core::scoped_lock vguard(opts.volume_mutex);
             if (!backend.is_mounted())
             {
-                const core::error merr = backend.mount(opts.read_only);
-                if (merr != core::error::ok)
-                {
-                    return merr;
-                }
+                merr = backend.mount(opts.read_only);
             }
-            case_sensitive = backend.capabilities().supports_case_sensitive;
+            if (merr == core::error::ok)
+            {
+                case_sensitive = backend.capabilities().supports_case_sensitive;
+            }
         }
 
         const core::scoped_lock tguard(m_table_mtx);
-        std::size_t free_slot = MaxMounts;
-        for (std::size_t i = 0; i < MaxMounts; ++i)
-        {
-            if (m_mounts[i].active)
-            {
-                if (m_mounts[i].mount_point == norm_mp)
-                {
-                    return core::error::already_mounted;
-                }
-            }
-            else if (m_mounts[i].in_flight == 0U && free_slot == MaxMounts)
-            {
-                free_slot = i;
-            }
-        }
-        if (free_slot == MaxMounts)
-        {
-            return core::error::pool_exhausted;
-        }
-
         mount_slot& ms = m_mounts[free_slot];
-        ms.active = true;
-        ms.unmounting = false;
-        ms.removed = false;
-        ms.read_only = opts.read_only;
+        if (merr != core::error::ok)
+        {
+            ms.active = false;
+            ms.unmounting.store(false, std::memory_order_release);
+            ms.backend = nullptr;
+            ms.volume_mtx = nullptr;
+            return merr;
+        }
         ms.case_sensitive = case_sensitive;
-        ms.backend = &backend;
-        ms.volume_mtx = opts.volume_mutex;
-        ms.open_count = 0U;
-        ms.in_flight = 0U;
-        (void)ms.mount_point.assign(norm_mp.view());
+        ms.unmounting.store(false, std::memory_order_release);
         return core::error::ok;
     }
 
@@ -183,7 +200,7 @@ public:
                 return core::error::not_mounted;
             }
             mount_slot& ms = m_mounts[idx];
-            if (ms.unmounting)
+            if (ms.unmounting.load(std::memory_order_acquire))
             {
                 return core::error::busy;
             }
@@ -192,22 +209,76 @@ public:
                 return core::error::busy;
             }
             // Mark unmounting so no new operations can enter this mount
-            ms.unmounting = true;
-            if (force)
-            {
-                invalidate_mount_handles_locked(idx);
-            }
+            ms.unmounting.store(true, std::memory_order_release);
             backend = ms.backend;
             vmtx = ms.volume_mtx;
         }
 
-        // Acquire volume mutex so any in-flight backend call finishes before backend->unmount()
+        // Wait for any already-in-flight operations on this mount to release their leases
+        // before unmounting or returning to the caller (prevents use-after-free on teardown).
+        for (;;)
+        {
+            const core::scoped_lock tguard(m_table_mtx);
+            if (m_mounts[idx].in_flight == 0U)
+            {
+                break;
+            }
+        }
+
+        // Collect any remaining open backend handles under table lock and invalidate VFS slots.
+        std::array<fs::backend_handle, MaxOpenFiles> open_files{};
+        std::size_t open_file_cnt = 0U;
+        std::array<fs::backend_handle, MaxOpenDirs> open_dirs{};
+        std::size_t open_dir_cnt = 0U;
+        if (force)
+        {
+            const core::scoped_lock tguard(m_table_mtx);
+            for (file_slot& slot : m_files)
+            {
+                if (slot.active && slot.mount_idx == idx)
+                {
+                    if (slot.ready && open_file_cnt < MaxOpenFiles)
+                    {
+                        open_files[open_file_cnt++] = slot.backend_h;
+                    }
+                    slot.active = false;
+                    slot.closing = false;
+                    slot.ready = false;
+                    ++slot.generation;
+                }
+            }
+            for (dir_slot& slot : m_dirs)
+            {
+                if (slot.active && slot.mount_idx == idx)
+                {
+                    if (slot.ready && open_dir_cnt < MaxOpenDirs)
+                    {
+                        open_dirs[open_dir_cnt++] = slot.backend_h;
+                    }
+                    slot.active = false;
+                    slot.closing = false;
+                    slot.ready = false;
+                    ++slot.generation;
+                }
+            }
+            m_mounts[idx].open_count = 0U;
+        }
+
+        // Close collected backend handles and unmount under volume mutex.
         core::error unmount_err = core::error::ok;
         if (backend != nullptr)
         {
             const core::scoped_lock vguard(vmtx);
             if (backend->is_mounted())
             {
+                for (std::size_t i = 0; i < open_file_cnt; ++i)
+                {
+                    (void)backend->close(open_files[i]);
+                }
+                for (std::size_t i = 0; i < open_dir_cnt; ++i)
+                {
+                    (void)backend->closedir(open_dirs[i]);
+                }
                 unmount_err = backend->unmount();
             }
         }
@@ -217,12 +288,11 @@ public:
             mount_slot& ms = m_mounts[idx];
             if (unmount_err != core::error::ok && !force)
             {
-                // Preserve mount if non-forced backend unmount failed
-                ms.unmounting = false;
+                ms.unmounting.store(false, std::memory_order_release);
                 return unmount_err;
             }
             ms.active = false;
-            ms.unmounting = false;
+            ms.unmounting.store(false, std::memory_order_release);
             ms.backend = nullptr;
             ms.volume_mtx = nullptr;
             ms.open_count = 0U;
@@ -230,7 +300,8 @@ public:
         return unmount_err;
     }
 
-    /// Mark a mounted volume as unexpectedly removed (invalidates handles cleanly without leaking).
+    /// Mark a mounted volume as unexpectedly removed (rejects new I/O and invalidates VFS handles;
+    /// callers should subsequently call `unmount(mount_point, true)` to drain and release backend state).
     void notify_device_removed(std::string_view mount_point) noexcept
     {
         core::fixed_string<fs::k_max_path_len> norm_mp;
@@ -242,7 +313,7 @@ public:
         const std::size_t idx = find_exact_mount_locked(norm_mp.view());
         if (idx < MaxMounts)
         {
-            m_mounts[idx].removed = true;
+            m_mounts[idx].removed.store(true, std::memory_order_release);
             invalidate_mount_handles_locked(idx);
             if (m_metrics != nullptr)
             {
@@ -379,65 +450,89 @@ public:
             const core::scoped_lock vguard(vmtx);
             const observability::scoped_latency ftimer(
                 m_clk, m_metrics, observability::layer_id::filesystem);
-            if (!m_mounts[mount_idx].removed && !m_mounts[mount_idx].unmounting &&
+            if (!m_mounts[mount_idx].removed.load(std::memory_order_acquire) &&
+                !m_mounts[mount_idx].unmounting.load(std::memory_order_acquire) &&
                 backend->is_mounted())
             {
                 bh = backend->open(rel_path.view(), flags);
             }
             else
             {
-                bh = m_mounts[mount_idx].removed ? core::error::device_removed
-                                                 : core::error::not_mounted;
+                bh = m_mounts[mount_idx].removed.load(std::memory_order_acquire)
+                         ? core::error::device_removed
+                         : core::error::not_mounted;
             }
         }
 
-        const core::scoped_lock tguard(m_table_mtx);
-        file_slot& slot = m_files[slot_idx];
-        mount_slot& ms = m_mounts[mount_idx];
-        if (slot.in_flight > 0U)
+        bool need_cleanup_close = false;
+        fs::backend_handle leak_h{};
+        core::error fail_err = core::error::ok;
         {
-            --slot.in_flight;
-        }
-        if (ms.in_flight > 0U)
-        {
-            --ms.in_flight;
-        }
-
-        if (!bh.has_value() || !slot.active || ms.removed || ms.unmounting)
-        {
-            if (bh.has_value() && backend->is_mounted())
+            const core::scoped_lock tguard(m_table_mtx);
+            file_slot& slot = m_files[slot_idx];
+            mount_slot& ms = m_mounts[mount_idx];
+            if (!bh.has_value() || !slot.active ||
+                ms.removed.load(std::memory_order_acquire) ||
+                ms.unmounting.load(std::memory_order_acquire))
             {
-                // Device removed or force-unmounted mid-open; clean up backend handle safely
-                const fs::backend_handle leak_h = bh.value();
+                if (bh.has_value())
+                {
+                    // Keep ms.in_flight pinned across cleanup close so unmount cannot race teardown.
+                    need_cleanup_close = true;
+                    leak_h = bh.value();
+                    fail_err = ms.removed.load(std::memory_order_acquire)
+                                   ? core::error::device_removed
+                                   : core::error::not_mounted;
+                }
+                else
+                {
+                    fail_err = bh.err();
+                }
+                if (slot.in_flight > 0U)
+                {
+                    --slot.in_flight;
+                }
+                if (!need_cleanup_close && ms.in_flight > 0U)
+                {
+                    --ms.in_flight;
+                }
                 slot.active = false;
+                slot.closing = false;
+                slot.ready = false;
                 ++slot.generation;
                 if (ms.open_count > 0U)
                 {
                     --ms.open_count;
                 }
-                m_table_mtx != nullptr ? m_table_mtx->unlock() : void();
-                {
-                    const core::scoped_lock vguard(vmtx);
-                    if (backend->is_mounted())
-                    {
-                        (void)backend->close(leak_h);
-                    }
-                }
-                m_table_mtx != nullptr ? m_table_mtx->lock() : void();
-                return ms.removed ? core::error::device_removed : core::error::not_mounted;
             }
-            slot.active = false;
-            ++slot.generation;
-            if (ms.open_count > 0U)
+            else
             {
-                --ms.open_count;
+                if (slot.in_flight > 0U)
+                {
+                    --slot.in_flight;
+                }
+                if (ms.in_flight > 0U)
+                {
+                    --ms.in_flight;
+                }
+                slot.backend_h = bh.value();
+                slot.ready = true;
+                return file_handle{.slot = slot_idx, .generation = slot.generation};
             }
-            return bh.has_value() ? core::error::device_removed : bh.err();
         }
 
-        slot.backend_h = bh.value();
-        slot.ready = true;
-        return file_handle{.slot = slot_idx, .generation = slot.generation};
+        if (need_cleanup_close)
+        {
+            {
+                const core::scoped_lock vguard(vmtx);
+                if (backend->is_mounted())
+                {
+                    (void)backend->close(leak_h);
+                }
+            }
+            release_mount_lease(mount_idx);
+        }
+        return fail_err;
     }
 
     [[nodiscard]] core::error close(file_handle h) noexcept
@@ -448,6 +543,7 @@ public:
         fs::backend_handle bh{};
         bool removed = false;
 
+        // Phase 1: mark slot closing + bump generation so no new op can enter on `h`.
         {
             const core::scoped_lock tguard(m_table_mtx);
             if (!is_valid_file_locked(h))
@@ -459,17 +555,33 @@ public:
             mount_slot& ms = m_mounts[midx];
             slot.closing = true;
             ++slot.generation; // Immediately reject any future ops on stale handle `h`
-            backend = ms.backend;
-            vmtx = ms.volume_mtx;
-            bh = slot.backend_h;
-            removed = ms.removed || ms.unmounting || !ms.active;
-            ++ms.in_flight;
+            ++ms.in_flight;    // Pin mount until close finishes
+        }
+
+        // Phase 2: drain all already-in-flight read/write/seek/truncate/sync ops on this slot
+        // BEFORE calling backend->close(bh) so a stale op can never hit a reused backend handle.
+        for (;;)
+        {
+            const core::scoped_lock tguard(m_table_mtx);
+            file_slot& slot = m_files[h.slot];
+            if (slot.in_flight == 0U)
+            {
+                // Pin slot.in_flight while backend->close() runs so invalidate/reuse cannot steal it.
+                ++slot.in_flight;
+                mount_slot& ms = m_mounts[midx];
+                backend = ms.backend;
+                vmtx = ms.volume_mtx;
+                bh = slot.backend_h;
+                removed = !slot.active || !slot.ready ||
+                          ms.removed.load(std::memory_order_acquire) ||
+                          ms.unmounting.load(std::memory_order_acquire) || !ms.active;
+                break;
+            }
         }
 
         core::error cerr = core::error::ok;
         if (!removed && backend != nullptr)
         {
-            // Acquiring vmtx serializes close AFTER any concurrent in-flight read/write on this volume
             const core::scoped_lock vguard(vmtx);
             if (backend->is_mounted())
             {
@@ -481,13 +593,20 @@ public:
             const core::scoped_lock tguard(m_table_mtx);
             file_slot& slot = m_files[h.slot];
             mount_slot& ms = m_mounts[midx];
-            slot.active = false;
+            if (slot.in_flight > 0U)
+            {
+                --slot.in_flight;
+            }
+            if (slot.active)
+            {
+                slot.active = false;
+                if (ms.open_count > 0U)
+                {
+                    --ms.open_count;
+                }
+            }
             slot.closing = false;
             slot.ready = false;
-            if (ms.open_count > 0U)
-            {
-                --ms.open_count;
-            }
             if (ms.in_flight > 0U)
             {
                 --ms.in_flight;
@@ -854,7 +973,7 @@ public:
             }
             for (uint16_t i = 0; i < MaxOpenDirs; ++i)
             {
-                if (!m_dirs[i].active)
+                if (!m_dirs[i].active && m_dirs[i].in_flight == 0U)
                 {
                     slot_idx = i;
                     break;
@@ -864,8 +983,12 @@ public:
             {
                 return core::error::handle_exhausted;
             }
-            m_dirs[slot_idx].active = true;
-            m_dirs[slot_idx].mount_idx = midx;
+            dir_slot& dslot = m_dirs[slot_idx];
+            dslot.active = true;
+            dslot.closing = false;
+            dslot.ready = false;
+            dslot.in_flight = 1U;
+            dslot.mount_idx = midx;
             ++m_mounts[midx].open_count;
             ++m_mounts[midx].in_flight;
             backend = m_mounts[midx].backend;
@@ -875,27 +998,81 @@ public:
         core::result<fs::backend_handle> bh = core::error::device_removed;
         {
             const core::scoped_lock vguard(vmtx);
-            if (backend->is_mounted() && !m_mounts[midx].removed)
+            if (backend->is_mounted() && !m_mounts[midx].removed.load(std::memory_order_acquire) &&
+                !m_mounts[midx].unmounting.load(std::memory_order_acquire))
             {
                 bh = backend->opendir(rel.view());
             }
         }
-        const core::scoped_lock tguard(m_table_mtx);
-        if (m_mounts[midx].in_flight > 0U)
+
+        bool need_cleanup_close = false;
+        fs::backend_handle leak_h{};
+        core::error fail_err = core::error::ok;
         {
-            --m_mounts[midx].in_flight;
-        }
-        if (!bh.has_value())
-        {
-            m_dirs[slot_idx].active = false;
-            if (m_mounts[midx].open_count > 0U)
+            const core::scoped_lock tguard(m_table_mtx);
+            dir_slot& dslot = m_dirs[slot_idx];
+            mount_slot& ms = m_mounts[midx];
+            if (!bh.has_value() || !dslot.active ||
+                ms.removed.load(std::memory_order_acquire) ||
+                ms.unmounting.load(std::memory_order_acquire))
             {
-                --m_mounts[midx].open_count;
+                if (bh.has_value())
+                {
+                    need_cleanup_close = true;
+                    leak_h = bh.value();
+                    fail_err = ms.removed.load(std::memory_order_acquire)
+                                   ? core::error::device_removed
+                                   : core::error::not_mounted;
+                }
+                else
+                {
+                    fail_err = bh.err();
+                }
+                if (dslot.in_flight > 0U)
+                {
+                    --dslot.in_flight;
+                }
+                if (!need_cleanup_close && ms.in_flight > 0U)
+                {
+                    --ms.in_flight;
+                }
+                dslot.active = false;
+                dslot.closing = false;
+                dslot.ready = false;
+                ++dslot.generation;
+                if (ms.open_count > 0U)
+                {
+                    --ms.open_count;
+                }
             }
-            return bh.err();
+            else
+            {
+                if (dslot.in_flight > 0U)
+                {
+                    --dslot.in_flight;
+                }
+                if (ms.in_flight > 0U)
+                {
+                    --ms.in_flight;
+                }
+                dslot.backend_h = bh.value();
+                dslot.ready = true;
+                return dir_handle{.slot = slot_idx, .generation = dslot.generation};
+            }
         }
-        m_dirs[slot_idx].backend_h = bh.value();
-        return dir_handle{.slot = slot_idx, .generation = m_dirs[slot_idx].generation};
+
+        if (need_cleanup_close)
+        {
+            {
+                const core::scoped_lock vguard(vmtx);
+                if (backend->is_mounted())
+                {
+                    (void)backend->closedir(leak_h);
+                }
+            }
+            release_mount_lease(midx);
+        }
+        return fail_err;
     }
 
     [[nodiscard]] core::result<bool> readdir(dir_handle h, fs::dir_entry& out) noexcept
@@ -906,17 +1083,19 @@ public:
         fs::backend_handle bh{};
         {
             const core::scoped_lock tguard(m_table_mtx);
-            if (h.slot >= MaxOpenDirs || !m_dirs[h.slot].active ||
-                m_dirs[h.slot].generation != h.generation)
+            if (h.slot >= MaxOpenDirs || !m_dirs[h.slot].active || m_dirs[h.slot].closing ||
+                !m_dirs[h.slot].ready || m_dirs[h.slot].generation != h.generation)
             {
                 return core::error::invalid_argument;
             }
             midx = m_dirs[h.slot].mount_idx;
             mount_slot& ms = m_mounts[midx];
-            if (!ms.active || ms.unmounting || ms.removed)
+            if (!ms.active || ms.unmounting.load(std::memory_order_acquire) ||
+                ms.removed.load(std::memory_order_acquire))
             {
                 return core::error::device_removed;
             }
+            ++m_dirs[h.slot].in_flight;
             ++ms.in_flight;
             backend = ms.backend;
             vmtx = ms.volume_mtx;
@@ -925,12 +1104,23 @@ public:
         core::result<bool> res = core::error::device_removed;
         {
             const core::scoped_lock vguard(vmtx);
-            if (backend->is_mounted() && !m_mounts[midx].removed)
+            if (backend->is_mounted() && !m_mounts[midx].removed.load(std::memory_order_acquire) &&
+                !m_mounts[midx].unmounting.load(std::memory_order_acquire))
             {
                 res = backend->readdir(bh, out);
             }
         }
-        release_mount_lease(midx);
+        {
+            const core::scoped_lock tguard(m_table_mtx);
+            if (m_dirs[h.slot].in_flight > 0U)
+            {
+                --m_dirs[h.slot].in_flight;
+            }
+            if (m_mounts[midx].in_flight > 0U)
+            {
+                --m_mounts[midx].in_flight;
+            }
+        }
         return res;
     }
 
@@ -943,25 +1133,33 @@ public:
         bool removed = false;
         {
             const core::scoped_lock tguard(m_table_mtx);
-            if (h.slot >= MaxOpenDirs || !m_dirs[h.slot].active ||
-                m_dirs[h.slot].generation != h.generation)
+            if (h.slot >= MaxOpenDirs || !m_dirs[h.slot].active || m_dirs[h.slot].closing ||
+                !m_dirs[h.slot].ready || m_dirs[h.slot].generation != h.generation)
             {
                 return core::error::invalid_argument;
             }
             dir_slot& slot = m_dirs[h.slot];
             midx = slot.mount_idx;
-            mount_slot& ms = m_mounts[midx];
-            backend = ms.backend;
-            vmtx = ms.volume_mtx;
-            bh = slot.backend_h;
-            slot.active = false;
+            slot.closing = true;
             ++slot.generation;
-            if (ms.open_count > 0U)
+            ++m_mounts[midx].in_flight;
+        }
+        for (;;)
+        {
+            const core::scoped_lock tguard(m_table_mtx);
+            dir_slot& slot = m_dirs[h.slot];
+            if (slot.in_flight == 0U)
             {
-                --ms.open_count;
+                ++slot.in_flight;
+                mount_slot& ms = m_mounts[midx];
+                backend = ms.backend;
+                vmtx = ms.volume_mtx;
+                bh = slot.backend_h;
+                removed = !slot.active || !slot.ready ||
+                          ms.removed.load(std::memory_order_acquire) ||
+                          ms.unmounting.load(std::memory_order_acquire) || !ms.active;
+                break;
             }
-            removed = ms.removed || ms.unmounting || !ms.active;
-            ++ms.in_flight;
         }
         core::error err = core::error::ok;
         if (!removed && backend != nullptr)
@@ -972,7 +1170,29 @@ public:
                 err = backend->closedir(bh);
             }
         }
-        release_mount_lease(midx);
+        {
+            const core::scoped_lock tguard(m_table_mtx);
+            dir_slot& slot = m_dirs[h.slot];
+            mount_slot& ms = m_mounts[midx];
+            if (slot.in_flight > 0U)
+            {
+                --slot.in_flight;
+            }
+            if (slot.active)
+            {
+                slot.active = false;
+                if (ms.open_count > 0U)
+                {
+                    --ms.open_count;
+                }
+            }
+            slot.closing = false;
+            slot.ready = false;
+            if (ms.in_flight > 0U)
+            {
+                --ms.in_flight;
+            }
+        }
         return err;
     }
 
@@ -1020,8 +1240,8 @@ private:
     struct mount_slot
     {
         bool active{false};
-        bool unmounting{false};
-        bool removed{false};
+        std::atomic<bool> unmounting{false};
+        std::atomic<bool> removed{false};
         bool read_only{false};
         bool case_sensitive{true};
         core::fixed_string<fs::k_max_path_len> mount_point{};
@@ -1049,9 +1269,12 @@ private:
     struct dir_slot
     {
         bool active{false};
+        bool closing{false};
+        bool ready{false};
         uint16_t generation{1U};
         std::size_t mount_idx{0U};
         fs::backend_handle backend_h{};
+        std::size_t in_flight{0U};
     };
 
     struct op_lease

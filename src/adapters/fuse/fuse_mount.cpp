@@ -92,6 +92,10 @@ namespace
     {
         out = out | fs::open_flags::append;
     }
+    if ((flags & O_EXCL) != 0)
+    {
+        out = out | fs::open_flags::exclusive;
+    }
     return out;
 }
 
@@ -406,8 +410,19 @@ core::error fuse_mount_session::start(const compat::vfs_bridge& bridge,
     {
         return core::error::invalid_argument;
     }
+    if (m_fuse != nullptr || m_worker.joinable())
+    {
+        stop();
+    }
     m_bridge = bridge;
-    m_mountpoint = std::string(mountpoint);
+    try
+    {
+        m_mountpoint = std::string(mountpoint);
+    }
+    catch (...)
+    {
+        return core::error::no_space;
+    }
 
     char arg0[] = "atlas_fuse";
     char* argv[] = {arg0, nullptr};

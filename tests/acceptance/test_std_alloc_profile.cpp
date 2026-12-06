@@ -264,8 +264,8 @@ int main()
     std::printf("  after_recovery_bytes:    %zu\n", after_recovery_used);
     std::printf("  128KiB_post_recovery_ok: %s\n", recovery_ok ? "yes" : "no");
 
-    if (stats_p1.used_bytes != 0U || after_coalesce_used != 0U || !caught_bad_alloc ||
-        after_recovery_used != 0U || !recovery_ok)
+    if (stats_p1.used_bytes != 0U || !large_under_frag_ok || after_coalesce_used != 0U ||
+        !caught_bad_alloc || after_recovery_used != 0U || !recovery_ok)
     {
         std::fprintf(stderr, "FAIL: Standard-profile allocation profiler invariant failed\n");
         return 1;
