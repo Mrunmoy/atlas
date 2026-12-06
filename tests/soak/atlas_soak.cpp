@@ -113,6 +113,8 @@ int main(int argc, char** argv)
     int ops_per_thread = 500;
     int num_threads = 4;
     uint32_t fault_every = 37U;
+    uint64_t duration_seconds = 0U;
+    uint64_t report_interval_s = 60U;
 
     for (int i = 1; i + 1 < argc; i += 2)
     {
@@ -132,6 +134,14 @@ int main(int argc, char** argv)
         else if (arg == "--fault-every")
         {
             fault_every = static_cast<uint32_t>(std::strtoul(argv[i + 1], nullptr, 0));
+        }
+        else if (arg == "--duration-seconds")
+        {
+            duration_seconds = std::strtoull(argv[i + 1], nullptr, 0);
+        }
+        else if (arg == "--report-interval")
+        {
+            report_interval_s = std::strtoull(argv[i + 1], nullptr, 0);
         }
     }
 
@@ -182,6 +192,39 @@ int main(int argc, char** argv)
     std::atomic<uint64_t> integrity_violations{0U};
 
     const auto t0 = std::chrono::steady_clock::now();
+    const auto deadline = t0 + std::chrono::seconds(duration_seconds);
+    std::atomic<bool> stop_flag{false};
+
+    std::thread reporter;
+    if (duration_seconds > 0U && report_interval_s > 0U)
+    {
+        reporter = std::thread([&]() {
+            while (!stop_flag.load(std::memory_order_acquire))
+            {
+                std::this_thread::sleep_for(std::chrono::seconds(1));
+                const auto now = std::chrono::steady_clock::now();
+                const auto secs = static_cast<uint64_t>(
+                    std::chrono::duration_cast<std::chrono::seconds>(now - t0).count());
+                if (secs > 0U && (secs % report_interval_s) == 0U)
+                {
+                    std::printf(
+                        "[soak +%llus/%llus] completed=%llu errors_handled=%llu "
+                        "injected_faults=%llu integrity_violations=%llu\n",
+                        static_cast<unsigned long long>(secs),
+                        static_cast<unsigned long long>(duration_seconds),
+                        static_cast<unsigned long long>(completed.load()),
+                        static_cast<unsigned long long>(errors_handled.load()),
+                        static_cast<unsigned long long>(fault_lfs.faults()),
+                        static_cast<unsigned long long>(integrity_violations.load()));
+                    std::fflush(stdout);
+                }
+                if (now >= deadline)
+                {
+                    break;
+                }
+            }
+        });
+    }
 
     std::vector<std::thread> threads;
     threads.reserve(static_cast<std::size_t>(num_threads));
@@ -192,7 +235,9 @@ int main(int argc, char** argv)
             const bool on_fat = (tid % 2) == 1;
             const char* prefix = on_fat ? "/fat" : "/lfs";
 
-            for (int iter = 0; iter < ops_per_thread; ++iter)
+            for (int iter = 0; (duration_seconds > 0U) ? (std::chrono::steady_clock::now() < deadline)
+                                                       : (iter < ops_per_thread);
+                 ++iter)
             {
                 const uint32_t slot = rng() % 12U;
                 const std::string p1 = std::string(prefix) + "/soak_worker_" + std::to_string(tid) +
@@ -268,6 +313,11 @@ int main(int argc, char** argv)
     {
         t.join();
     }
+    stop_flag.store(true, std::memory_order_release);
+    if (reporter.joinable())
+    {
+        reporter.join();
+    }
 
     const auto t1 = std::chrono::steady_clock::now();
     const double elapsed_ms =
@@ -280,10 +330,10 @@ int main(int argc, char** argv)
     (void)vfs.unmount("/fat", false);
 
     std::printf(
-        "atlas_soak: seed=0x%x threads=%d target_ops=%d completed=%llu errors_handled=%llu "
+        "atlas_soak: seed=0x%x threads=%d duration_s=%llu completed=%llu errors_handled=%llu "
         "injected_storage_faults=%llu integrity_violations=%llu leaked_handles=%zu "
         "elapsed_ms=%.2f sync=%s\n",
-        seed, num_threads, num_threads * ops_per_thread,
+        seed, num_threads, static_cast<unsigned long long>(duration_seconds),
         static_cast<unsigned long long>(completed.load()),
         static_cast<unsigned long long>(errors_handled.load()),
         static_cast<unsigned long long>(fault_lfs.faults()),

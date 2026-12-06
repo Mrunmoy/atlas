@@ -11,6 +11,21 @@
 
 #include <cstdint>
 
+#if defined(ATLAS_ADAPTER_FREERTOS)
+#include <FreeRTOS.h>
+#include <semphr.h>
+#include <task.h>
+#endif
+
+#if defined(ATLAS_ADAPTER_THREADX)
+#include <tx_api.h>
+#endif
+
+#if defined(ATLAS_ADAPTER_ZEPHYR)
+#include <zephyr/kernel.h>
+#include <zephyr/storage/disk_access.h>
+#endif
+
 namespace atlas::adapters
 {
 
@@ -27,10 +42,6 @@ inline std::size_t bare_metal_poll(SchedulerType& sched, std::size_t max_steps =
 }
 
 #if defined(ATLAS_ADAPTER_FREERTOS)
-#include <FreeRTOS.h>
-#include <semphr.h>
-#include <task.h>
-
 /// Static-storage FreeRTOS mutex adapter (zero dynamic allocation).
 class freertos_mutex final : public core::mutex_interface
 {
@@ -78,8 +89,6 @@ private:
 #endif
 
 #if defined(ATLAS_ADAPTER_THREADX)
-#include <tx_api.h>
-
 /// Static-storage Azure RTOS ThreadX mutex adapter (zero dynamic allocation).
 class threadx_mutex final : public core::mutex_interface
 {
@@ -115,9 +124,6 @@ private:
 #endif
 
 #if defined(ATLAS_ADAPTER_ZEPHYR)
-#include <zephyr/kernel.h>
-#include <zephyr/storage/disk_access.h>
-
 /// Zephyr RTOS mutex adapter.
 class zephyr_mutex final : public core::mutex_interface
 {

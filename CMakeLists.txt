@@ -24,6 +24,7 @@ option(ATLAS_ENABLE_SANITIZERS "Enable ASan + UBSan on host builds" OFF)
 option(ATLAS_ENABLE_TSAN "Enable ThreadSanitizer on host builds" OFF)
 option(ATLAS_ENABLE_LIBFUZZER "Build Clang libFuzzer targets" OFF)
 option(ATLAS_ENABLE_FUSE "Build optional Linux FUSE adapter" OFF)
+option(ATLAS_BUILD_INTEGRATIONS "Build optional third-party RTOS/FS integrations and head-to-head benchmarks" OFF)
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(atlas)
@@ -74,6 +75,9 @@ if(ATLAS_BUILD_EXAMPLES AND NOT CMAKE_CROSSCOMPILING)
 endif()
 if(ATLAS_ENABLE_LIBFUZZER AND NOT CMAKE_CROSSCOMPILING)
     add_subdirectory(fuzz)
+endif()
+if(ATLAS_BUILD_INTEGRATIONS AND NOT CMAKE_CROSSCOMPILING)
+    add_subdirectory(integrations)
 endif()
 
 # Instantiate all header-only Strict templates into a static archive checked by atlas_verify_no_alloc
