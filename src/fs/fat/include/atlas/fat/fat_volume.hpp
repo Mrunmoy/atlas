@@ -1,0 +1,167 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Mrunmoy <mrunmoy@gmail.com>
+/// @file fat_volume.hpp
+/// @brief Caller-owned, zero-allocation FAT16/FAT32 filesystem backend (FATGEN103).
+
+#pragma once
+
+#include "atlas/block/block_device.hpp"
+#include "atlas/core/error.hpp"
+#include "atlas/fs/backend.hpp"
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+
+namespace atlas::fat
+{
+
+/// Caller-owned FAT16/FAT32 volume instance (zero heap, zero hidden globals).
+class fat_volume final : public fs::filesystem_backend
+{
+public:
+    static constexpr std::size_t k_max_open_files = 8U;
+    static constexpr std::size_t k_max_open_dirs = 4U;
+    static constexpr uint32_t k_sector_size = 512U;
+
+    explicit fat_volume(block::block_device& dev) noexcept;
+    fat_volume(const fat_volume&) = delete;
+    fat_volume& operator=(const fat_volume&) = delete;
+
+    ~fat_volume() noexcept;
+
+    [[nodiscard]] fs::backend_capabilities capabilities() const noexcept override;
+
+    [[nodiscard]] core::error mount(bool read_only = false) noexcept override;
+    [[nodiscard]] core::error unmount() noexcept override;
+    [[nodiscard]] bool is_mounted() const noexcept override;
+
+    [[nodiscard]] core::error format(partition::destructive_authorization auth) noexcept override;
+
+    [[nodiscard]] core::result<fs::space_info> statvfs() noexcept override;
+    [[nodiscard]] core::result<fs::file_status> stat(std::string_view path) noexcept override;
+
+    [[nodiscard]] core::result<fs::backend_handle> open(std::string_view path,
+                                                        fs::open_flags flags) noexcept override;
+    [[nodiscard]] core::error close(fs::backend_handle h) noexcept override;
+    [[nodiscard]] core::result<std::size_t> read(fs::backend_handle h,
+                                                 std::span<uint8_t> out) noexcept override;
+    [[nodiscard]] core::result<std::size_t> write(fs::backend_handle h,
+                                                  std::span<const uint8_t> data) noexcept override;
+    [[nodiscard]] core::result<uint64_t> seek(fs::backend_handle h,
+                                              int64_t offset,
+                                              fs::seek_origin origin) noexcept override;
+    [[nodiscard]] core::result<uint64_t> tell(fs::backend_handle h) noexcept override;
+    [[nodiscard]] core::error truncate(fs::backend_handle h, uint64_t new_size) noexcept override;
+    [[nodiscard]] core::error sync_file(fs::backend_handle h) noexcept override;
+    [[nodiscard]] core::error sync_volume() noexcept override;
+
+    [[nodiscard]] core::error mkdir(std::string_view path) noexcept override;
+    [[nodiscard]] core::error rmdir(std::string_view path) noexcept override;
+    [[nodiscard]] core::error unlink(std::string_view path) noexcept override;
+    [[nodiscard]] core::error rename(std::string_view old_path,
+                                     std::string_view new_path) noexcept override;
+
+    [[nodiscard]] core::result<fs::backend_handle> opendir(std::string_view path) noexcept override;
+    [[nodiscard]] core::result<bool> readdir(fs::backend_handle dir_h,
+                                             fs::dir_entry& out) noexcept override;
+    [[nodiscard]] core::error closedir(fs::backend_handle dir_h) noexcept override;
+
+private:
+    enum class fat_type : uint8_t
+    {
+        unknown = 0U,
+        fat16 = 1U,
+        fat32 = 2U,
+    };
+
+    struct file_handle
+    {
+        bool in_use{false};
+        fs::open_flags flags{fs::open_flags::none};
+        uint32_t start_cluster{0U};
+        uint32_t current_cluster{0U};
+        uint32_t cluster_offset{0U};
+        uint32_t position{0U};
+        uint32_t size{0U};
+        uint32_t dir_sector{0U};
+        uint32_t dir_offset{0U};
+        bool dirty{false};
+        bool is_dir{false};
+    };
+
+    struct dir_handle
+    {
+        bool in_use{false};
+        bool is_fat16_root{false};
+        uint32_t current_sector{0U};
+        uint32_t sectors_remaining{0U};
+        uint32_t current_cluster{0U};
+        uint32_t sector_in_cluster{0U};
+        uint32_t entry_offset{0U};
+    };
+
+    struct state
+    {
+        bool mounted{false};
+        bool read_only{false};
+        fat_type type{fat_type::unknown};
+
+        uint16_t bytes_per_sec{0U};
+        uint8_t sec_per_clus{0U};
+        uint16_t resvd_sec_cnt{0U};
+        uint8_t num_fats{0U};
+        uint16_t root_ent_cnt{0U};
+        uint32_t total_sectors{0U};
+        uint32_t fat_size{0U};
+        uint32_t root_cluster{0U};
+
+        uint32_t fat_start_sector{0U};
+        uint32_t root_dir_start_sector{0U};
+        uint32_t root_dir_sectors{0U};
+        uint32_t data_start_sector{0U};
+        uint32_t data_clusters{0U};
+        uint32_t cluster_size{0U};
+
+        std::array<file_handle, k_max_open_files> files{};
+        std::array<dir_handle, k_max_open_dirs> dirs{};
+    };
+
+    // Internal FAT helpers (instance methods — zero globals)
+    [[nodiscard]] bool is_valid_cluster(uint32_t cluster) const noexcept;
+    [[nodiscard]] uint32_t cluster_to_sector(uint32_t cluster) const noexcept;
+    [[nodiscard]] bool is_eoc(uint32_t value) const noexcept;
+    [[nodiscard]] bool is_free_cluster(uint32_t value) const noexcept;
+    [[nodiscard]] core::error read_sector(uint32_t sector, uint8_t* buf) noexcept;
+    [[nodiscard]] core::error write_sector(uint32_t sector, const uint8_t* buf) noexcept;
+    [[nodiscard]] core::error fat_read(uint32_t cluster, uint32_t& value) noexcept;
+    [[nodiscard]] core::error fat_write(uint32_t cluster, uint32_t value) noexcept;
+    [[nodiscard]] core::error alloc_cluster(uint32_t& out_cluster) noexcept;
+    [[nodiscard]] core::error free_chain(uint32_t cluster) noexcept;
+    [[nodiscard]] core::error find_in_dir(uint32_t cluster,
+                                          const uint8_t* fat_name,
+                                          uint32_t& out_sector,
+                                          uint32_t& out_offset,
+                                          uint8_t* out_entry) noexcept;
+    [[nodiscard]] core::error find_free_entry(uint32_t cluster,
+                                              uint32_t& out_sector,
+                                              uint32_t& out_offset) noexcept;
+    [[nodiscard]] core::error write_dir_entry(uint32_t sector,
+                                              uint32_t offset,
+                                              const uint8_t* entry) noexcept;
+    [[nodiscard]] core::error resolve_path(std::string_view path,
+                                           uint32_t& parent_cluster,
+                                           std::string_view& leaf_name) noexcept;
+    [[nodiscard]] core::error update_dir_entry_size(const file_handle& fh) noexcept;
+    [[nodiscard]] core::error follow_chain(uint32_t start_cluster,
+                                           uint32_t target_offset,
+                                           uint32_t& out_cluster,
+                                           uint32_t& out_cluster_offset) noexcept;
+    [[nodiscard]] core::error is_dir_empty(uint32_t cluster, bool& empty) noexcept;
+
+    block::block_device& m_dev;
+    state m_fs{};
+    alignas(4) std::array<uint8_t, k_sector_size> m_sector_buf{};
+};
+
+} // namespace atlas::fat
