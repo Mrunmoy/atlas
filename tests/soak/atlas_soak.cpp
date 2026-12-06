@@ -1,0 +1,298 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Mrunmoy <mrunmoy@gmail.com>
+/// @file atlas_soak.cpp
+/// @brief Reusable seeded multi-threaded soak and fault-injection stress runner for Atlas.
+
+#include "atlas/adapters/posix_linux.hpp"
+#include "atlas/cache/block_cache.hpp"
+#include "atlas/core/crc.hpp"
+#include "atlas/fat/fat_volume.hpp"
+#include "atlas/littlefs/littlefs_volume.hpp"
+#include "atlas/sim/ram_block_device.hpp"
+#include "atlas/vfs/vfs.hpp"
+
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <random>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace
+{
+
+class soak_fault_device final : public atlas::block::block_device
+{
+public:
+    explicit soak_fault_device(atlas::block::block_device& inner, uint32_t fault_every) noexcept
+        : m_inner(inner)
+        , m_fault_every(fault_every)
+    {
+    }
+
+    void set_enabled(bool en) noexcept
+    {
+        m_enabled.store(en, std::memory_order_release);
+    }
+
+    [[nodiscard]] uint64_t faults() const noexcept
+    {
+        return m_faults.load(std::memory_order_acquire);
+    }
+
+    [[nodiscard]] atlas::block::block_device_info info() const noexcept override
+    {
+        return m_inner.info();
+    }
+
+    [[nodiscard]] bool is_present() const noexcept override
+    {
+        return m_inner.is_present();
+    }
+
+    [[nodiscard]] atlas::core::error read_sectors(uint64_t lba,
+                                                  uint32_t count,
+                                                  std::span<uint8_t> out) noexcept override
+    {
+        if (should_fail())
+        {
+            return atlas::core::error::io_error;
+        }
+        return m_inner.read_sectors(lba, count, out);
+    }
+
+    [[nodiscard]] atlas::core::error write_sectors(uint64_t lba,
+                                                   uint32_t count,
+                                                   std::span<const uint8_t> data) noexcept override
+    {
+        if (should_fail())
+        {
+            return atlas::core::error::io_error;
+        }
+        return m_inner.write_sectors(lba, count, data);
+    }
+
+    [[nodiscard]] atlas::core::error sync() noexcept override
+    {
+        return m_inner.sync();
+    }
+
+private:
+    bool should_fail() noexcept
+    {
+        if (!m_enabled.load(std::memory_order_acquire) || m_fault_every == 0U)
+        {
+            return false;
+        }
+        const uint64_t seq = m_ops.fetch_add(1U, std::memory_order_relaxed) + 1U;
+        if ((seq % m_fault_every) == 0U)
+        {
+            m_faults.fetch_add(1U, std::memory_order_release);
+            return true;
+        }
+        return false;
+    }
+
+    atlas::block::block_device& m_inner;
+    uint32_t m_fault_every{0U};
+    std::atomic<bool> m_enabled{false};
+    std::atomic<uint64_t> m_ops{0U};
+    std::atomic<uint64_t> m_faults{0U};
+};
+
+} // namespace
+
+int main(int argc, char** argv)
+{
+    uint32_t seed = 0xA71A5U;
+    int ops_per_thread = 500;
+    int num_threads = 4;
+    uint32_t fault_every = 37U;
+
+    for (int i = 1; i + 1 < argc; i += 2)
+    {
+        const std::string arg(argv[i]);
+        if (arg == "--seed")
+        {
+            seed = static_cast<uint32_t>(std::strtoul(argv[i + 1], nullptr, 0));
+        }
+        else if (arg == "--ops")
+        {
+            ops_per_thread = std::atoi(argv[i + 1]);
+        }
+        else if (arg == "--threads")
+        {
+            num_threads = std::atoi(argv[i + 1]);
+        }
+        else if (arg == "--fault-every")
+        {
+            fault_every = static_cast<uint32_t>(std::strtoul(argv[i + 1], nullptr, 0));
+        }
+    }
+
+    using namespace atlas;
+
+    sim::static_ram_block_device<512U> ram_lfs;
+    soak_fault_device fault_lfs(ram_lfs, fault_every);
+    cache::block_cache<32U> cache_lfs(fault_lfs, cache::cache_config{
+                                                     .policy = cache::write_policy::write_through,
+                                                 });
+    littlefs::littlefs_volume lfs(cache_lfs);
+    if (lfs.format(partition::destructive_authorization::authorize()) != core::error::ok)
+    {
+        std::fprintf(stderr, "Failed to format LittleFS\n");
+        return 1;
+    }
+
+    std::vector<uint8_t> fat_mem(16384U * 512U, 0U);
+    sim::span_ram_block_device ram_fat(fat_mem);
+    cache::block_cache<32U> cache_fat(ram_fat, cache::cache_config{
+                                                   .policy = cache::write_policy::write_back,
+                                               });
+    fat::fat_volume fat_vol(cache_fat);
+    if (fat_vol.format(partition::destructive_authorization::authorize()) != core::error::ok)
+    {
+        std::fprintf(stderr, "Failed to format FAT\n");
+        return 1;
+    }
+
+    adapters::posix_mutex tbl_mtx;
+    adapters::posix_mutex lfs_mtx;
+    adapters::posix_mutex fat_mtx;
+    adapters::posix_monotonic_clock clk;
+    observability::storage_metrics metrics;
+
+    vfs::vfs_instance<4U, 64U, 16U> vfs(&tbl_mtx, &metrics, &clk);
+    if (vfs.mount("/lfs", lfs, vfs::mount_options{.volume_mutex = &lfs_mtx}) != core::error::ok ||
+        vfs.mount("/fat", fat_vol, vfs::mount_options{.volume_mutex = &fat_mtx}) != core::error::ok)
+    {
+        std::fprintf(stderr, "Failed to mount soak volumes\n");
+        return 1;
+    }
+
+    fault_lfs.set_enabled(true);
+
+    std::atomic<uint64_t> completed{0U};
+    std::atomic<uint64_t> errors_handled{0U};
+    std::atomic<uint64_t> integrity_violations{0U};
+
+    const auto t0 = std::chrono::steady_clock::now();
+
+    std::vector<std::thread> threads;
+    threads.reserve(static_cast<std::size_t>(num_threads));
+    for (int tid = 0; tid < num_threads; ++tid)
+    {
+        threads.emplace_back([&, tid]() {
+            std::mt19937 rng(seed ^ static_cast<uint32_t>(tid * 2654435761U));
+            const bool on_fat = (tid % 2) == 1;
+            const char* prefix = on_fat ? "/fat" : "/lfs";
+
+            for (int iter = 0; iter < ops_per_thread; ++iter)
+            {
+                const uint32_t slot = rng() % 12U;
+                const std::string p1 = std::string(prefix) + "/soak_worker_" + std::to_string(tid) +
+                                       "_slot_" + std::to_string(slot) + ".dat";
+                const std::string p2 = std::string(prefix) + "/soak_moved_" + std::to_string(tid) +
+                                       "_slot_" + std::to_string(slot) + ".dat";
+
+                std::array<uint8_t, 132> payload{};
+                for (std::size_t j = 0; j < 128U; ++j)
+                {
+                    payload[j] = static_cast<uint8_t>((rng() + j) & 0xFFU);
+                }
+                const uint32_t crc = core::crc32_ieee(std::span<const uint8_t>(payload.data(), 128U));
+                std::memcpy(payload.data() + 128U, &crc, sizeof(crc));
+
+                auto hw = vfs.open(p1, fs::open_flags::write | fs::open_flags::create |
+                                           fs::open_flags::truncate);
+                if (!hw.has_value())
+                {
+                    errors_handled.fetch_add(1U, std::memory_order_relaxed);
+                    continue;
+                }
+                auto wn = vfs.write(hw.value(), payload);
+                const core::error cerr = vfs.close(hw.value());
+                if (!wn.has_value() || wn.value() != payload.size() || cerr != core::error::ok)
+                {
+                    errors_handled.fetch_add(1U, std::memory_order_relaxed);
+                    (void)vfs.unlink(p1);
+                    continue;
+                }
+
+                if (vfs.rename(p1, p2) != core::error::ok)
+                {
+                    errors_handled.fetch_add(1U, std::memory_order_relaxed);
+                    (void)vfs.unlink(p1);
+                    continue;
+                }
+
+                auto hr = vfs.open(p2, fs::open_flags::read);
+                if (!hr.has_value())
+                {
+                    errors_handled.fetch_add(1U, std::memory_order_relaxed);
+                    (void)vfs.unlink(p2);
+                    continue;
+                }
+                std::array<uint8_t, 132> rb{};
+                auto rn = vfs.read(hr.value(), rb);
+                (void)vfs.close(hr.value());
+
+                if (rn.has_value())
+                {
+                    uint32_t stored = 0U;
+                    std::memcpy(&stored, rb.data() + 128U, sizeof(stored));
+                    const uint32_t calc = core::crc32_ieee(std::span<const uint8_t>(rb.data(), 128U));
+                    if (rn.value() != payload.size() || stored != calc ||
+                        std::memcmp(rb.data(), payload.data(), 128U) != 0)
+                    {
+                        integrity_violations.fetch_add(1U, std::memory_order_relaxed);
+                    }
+                }
+                else
+                {
+                    errors_handled.fetch_add(1U, std::memory_order_relaxed);
+                }
+
+                (void)vfs.unlink(p2);
+                completed.fetch_add(1U, std::memory_order_relaxed);
+            }
+        });
+    }
+
+    for (auto& t : threads)
+    {
+        t.join();
+    }
+
+    const auto t1 = std::chrono::steady_clock::now();
+    const double elapsed_ms =
+        std::chrono::duration<double, std::milli>(t1 - t0).count();
+
+    fault_lfs.set_enabled(false);
+    const core::error sync_err = vfs.sync_all();
+    const std::size_t leaked_handles = vfs.active_open_files();
+    (void)vfs.unmount("/lfs", false);
+    (void)vfs.unmount("/fat", false);
+
+    std::printf(
+        "atlas_soak: seed=0x%x threads=%d target_ops=%d completed=%llu errors_handled=%llu "
+        "injected_storage_faults=%llu integrity_violations=%llu leaked_handles=%zu "
+        "elapsed_ms=%.2f sync=%s\n",
+        seed, num_threads, num_threads * ops_per_thread,
+        static_cast<unsigned long long>(completed.load()),
+        static_cast<unsigned long long>(errors_handled.load()),
+        static_cast<unsigned long long>(fault_lfs.faults()),
+        static_cast<unsigned long long>(integrity_violations.load()),
+        leaked_handles, elapsed_ms,
+        (sync_err == core::error::ok) ? "ok" : "error");
+
+    return (integrity_violations.load() == 0U && leaked_handles == 0U &&
+            sync_err == core::error::ok && (fault_every == 0U || fault_lfs.faults() > 0U))
+               ? 0
+               : 1;
+}

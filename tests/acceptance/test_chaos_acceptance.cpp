@@ -32,16 +32,93 @@ namespace atlas::acceptance
 namespace
 {
 
-// Key acceptance scenario (Section 16):
+// Thread-safe deterministic fault-injecting block device for concurrent chaos testing.
+class chaos_fault_device final : public block::block_device
+{
+public:
+    explicit chaos_fault_device(block::block_device& inner) noexcept
+        : m_inner(inner)
+    {
+    }
+
+    void enable_faults(bool on, uint32_t fail_every_n = 17U) noexcept
+    {
+        m_fail_every.store(fail_every_n, std::memory_order_relaxed);
+        m_enabled.store(on, std::memory_order_release);
+    }
+
+    [[nodiscard]] uint64_t injected_fault_count() const noexcept
+    {
+        return m_faults.load(std::memory_order_acquire);
+    }
+
+    [[nodiscard]] block::block_device_info info() const noexcept override
+    {
+        return m_inner.info();
+    }
+
+    [[nodiscard]] bool is_present() const noexcept override
+    {
+        return m_inner.is_present();
+    }
+
+    [[nodiscard]] core::error read_sectors(uint64_t lba,
+                                           uint32_t count,
+                                           std::span<uint8_t> out) noexcept override
+    {
+        if (m_enabled.load(std::memory_order_acquire))
+        {
+            const uint64_t seq = m_ops.fetch_add(1U, std::memory_order_relaxed) + 1U;
+            const uint32_t mod = m_fail_every.load(std::memory_order_relaxed);
+            if (mod > 0U && (seq % mod) == 0U)
+            {
+                m_faults.fetch_add(1U, std::memory_order_release);
+                return core::error::io_error;
+            }
+        }
+        return m_inner.read_sectors(lba, count, out);
+    }
+
+    [[nodiscard]] core::error write_sectors(uint64_t lba,
+                                            uint32_t count,
+                                            std::span<const uint8_t> data) noexcept override
+    {
+        if (m_enabled.load(std::memory_order_acquire))
+        {
+            const uint64_t seq = m_ops.fetch_add(1U, std::memory_order_relaxed) + 1U;
+            const uint32_t mod = m_fail_every.load(std::memory_order_relaxed);
+            if (mod > 0U && (seq % mod) == 0U)
+            {
+                m_faults.fetch_add(1U, std::memory_order_release);
+                return core::error::io_error;
+            }
+        }
+        return m_inner.write_sectors(lba, count, data);
+    }
+
+    [[nodiscard]] core::error sync() noexcept override
+    {
+        return m_inner.sync();
+    }
+
+private:
+    block::block_device& m_inner;
+    std::atomic<bool> m_enabled{false};
+    std::atomic<uint32_t> m_fail_every{17U};
+    std::atomic<uint64_t> m_ops{0U};
+    std::atomic<uint64_t> m_faults{0U};
+};
+
+// Key acceptance scenario:
 // Multiple independent, uncoordinated clients continuously creating, reading, writing,
-// renaming, and deleting files across LittleFS + FAT + cached volumes while storage
-// stalls and transient I/O errors are injected.
+// renaming, and deleting files across LittleFS + VFAT LFN + cached volumes while real
+// transient storage I/O errors are actively injected and verified.
 TEST(AcceptanceChaos, MultiClientUncoordinatedWithFaultInjectionAndIntegrityCheck)
 {
     sim::static_ram_block_device<256U> ram_lfs;
-    sim::fault_block_device<64U> fault_lfs(ram_lfs);
+    chaos_fault_device fault_lfs(ram_lfs);
     cache::block_cache<16U> cache_lfs(fault_lfs, cache::cache_config{
-                                                     .policy = cache::write_policy::write_back,
+                                                     .policy = cache::write_policy::write_through,
                                                  });
     littlefs::littlefs_volume lfs(cache_lfs);
     ASSERT_EQ(lfs.format(partition::destructive_authorization::authorize()), core::error::ok);
@@ -68,23 +145,26 @@ TEST(AcceptanceChaos, MultiClientUncoordinatedWithFaultInjectionAndIntegrityChec
     ASSERT_EQ(vfs.mount("/fat", fat_vol, vfs::mount_options{.volume_mutex = &fat_mtx}),
               core::error::ok);
 
+    // Activate real transient I/O fault injection on the LittleFS block device!
+    fault_lfs.enable_faults(true, 19U);
+
     std::atomic<int> integrity_violations{0};
     std::atomic<int> ops_completed{0};
     std::atomic<int> injected_errors_seen{0};
 
-    auto client_task = [&](int client_id, const char* prefix, bool is_fat83) {
-        for (int iter = 0; iter < 30; ++iter)
+    auto client_task = [&](int client_id, const char* prefix, bool use_vfat_lfn) {
+        for (int iter = 0; iter < 40; ++iter)
         {
             const std::string name_a =
-                is_fat83 ? (std::string(prefix) + "/C" + std::to_string(client_id) + "_" +
-                            std::to_string(iter % 10) + ".DAT")
-                         : (std::string(prefix) + "/client_" + std::to_string(client_id) + "_" +
-                            std::to_string(iter % 10) + ".bin");
+                use_vfat_lfn ? (std::string(prefix) + "/long_client_" + std::to_string(client_id) +
+                                "_file_" + std::to_string(iter % 8) + ".dat")
+                             : (std::string(prefix) + "/client_" + std::to_string(client_id) + "_" +
+                                std::to_string(iter % 8) + ".bin");
             const std::string name_b =
-                is_fat83 ? (std::string(prefix) + "/R" + std::to_string(client_id) + "_" +
-                            std::to_string(iter % 10) + ".DAT")
-                         : (std::string(prefix) + "/renamed_" + std::to_string(client_id) + "_" +
-                            std::to_string(iter % 10) + ".bin");
+                use_vfat_lfn ? (std::string(prefix) + "/long_renamed_" + std::to_string(client_id) +
+                                "_file_" + std::to_string(iter % 8) + ".dat")
+                             : (std::string(prefix) + "/renamed_" + std::to_string(client_id) + "_" +
+                                std::to_string(iter % 8) + ".bin");
 
             // Build self-verifying CRC32-protected payload
             std::array<uint8_t, 68> payload{};
@@ -161,7 +241,7 @@ TEST(AcceptanceChaos, MultiClientUncoordinatedWithFaultInjectionAndIntegrityChec
         }
     };
 
-    // 4 uncoordinated clients across 2 volumes (2 on cached LittleFS, 2 on cached FAT)
+    // 4 uncoordinated clients across 2 volumes (2 on fault-injected LittleFS, 2 on VFAT LFN)
     std::thread c0(client_task, 0, "/lfs", false);
     std::thread c1(client_task, 1, "/lfs", false);
     std::thread c2(client_task, 2, "/fat", true);
@@ -172,13 +252,108 @@ TEST(AcceptanceChaos, MultiClientUncoordinatedWithFaultInjectionAndIntegrityChec
     c2.join();
     c3.join();
 
+    // Verify configured faults ACTUALLY OCCURRED and caused zero data corruption!
+    EXPECT_GT(fault_lfs.injected_fault_count(), 0U) << "No storage faults were triggered!";
+    EXPECT_GT(injected_errors_seen.load(), 0) << "VFS clients never observed injected faults!";
+    EXPECT_GT(ops_completed.load(), 80) << "Too few operations succeeded under transient faults!";
     EXPECT_EQ(integrity_violations.load(), 0) << "Data integrity corruption detected!";
-    EXPECT_EQ(ops_completed.load(), 120);
 
-    // Clean sync & unmount proves zero leaked handles!
+    // Disable faults, sync & cleanly unmount proving zero leaked handles!
+    fault_lfs.enable_faults(false);
     ASSERT_EQ(vfs.sync_all(), core::error::ok);
+    EXPECT_EQ(vfs.active_open_files(), 0U);
     ASSERT_EQ(vfs.unmount("/lfs", false), core::error::ok);
     ASSERT_EQ(vfs.unmount("/fat", false), core::error::ok);
+}
+
+TEST(AcceptanceChaos, PowerCutCacheExhaustionAndSurpriseRemovalRecovery)
+{
+    // 1. Volatile write-cache power cut: committed file survives, uncommitted volatile data lost cleanly
+    sim::static_ram_block_device<128U> disk;
+    sim::fault_block_device<64U> fault(disk);
+    fault.config().volatile_write_cache = true;
+
+    {
+        littlefs::littlefs_volume lfs(fault);
+        ASSERT_EQ(lfs.format(partition::destructive_authorization::authorize()), core::error::ok);
+        ASSERT_EQ(lfs.mount(), core::error::ok);
+
+        auto h1 = lfs.open("/committed.txt", fs::open_flags::write | fs::open_flags::create);
+        ASSERT_TRUE(h1.has_value());
+        const std::string_view stable = "DURABLE_PAYLOAD_CRC_OK";
+        ASSERT_TRUE(lfs.write(h1.value(),
+                              std::span<const uint8_t>(
+                                  reinterpret_cast<const uint8_t*>(stable.data()), stable.size()))
+                        .has_value());
+        ASSERT_EQ(lfs.close(h1.value()), core::error::ok);
+        ASSERT_EQ(lfs.sync_volume(), core::error::ok); // Flushes volatile cache to persistent media
+
+        // Write >1 block WITHOUT calling sync()/close() so sectors remain in volatile device cache
+        auto h2 = lfs.open("/uncommitted.txt", fs::open_flags::write | fs::open_flags::create);
+        ASSERT_TRUE(h2.has_value());
+        std::array<uint8_t, 1024> lost{};
+        lost.fill(0xEEU);
+        ASSERT_TRUE(lfs.write(h2.value(), lost).has_value());
+        // Drop staged volatile sectors (simulated power loss before sync)
+        EXPECT_GT(fault.staged_write_count(), 0U);
+        fault.trigger_power_cut();
+        (void)lfs.close(h2.value());
+        (void)lfs.unmount();
+    }
+
+    // Remount after power cut: committed file MUST be intact!
+    fault.config().volatile_write_cache = false;
+    {
+        littlefs::littlefs_volume lfs(fault);
+        ASSERT_EQ(lfs.mount(), core::error::ok);
+        auto h = lfs.open("/committed.txt", fs::open_flags::read);
+        ASSERT_TRUE(h.has_value());
+        std::array<uint8_t, 64> buf{};
+        auto n = lfs.read(h.value(), buf);
+        ASSERT_TRUE(n.has_value());
+        EXPECT_EQ(std::string_view(reinterpret_cast<const char*>(buf.data()), n.value()),
+                  "DURABLE_PAYLOAD_CRC_OK");
+        ASSERT_EQ(lfs.close(h.value()), core::error::ok);
+        ASSERT_EQ(lfs.unmount(), core::error::ok);
+    }
+
+    // 2. Cache exhaustion with reject_backpressure and full recovery after sync
+    cache::block_cache<4U> tiny_cache(
+        disk, cache::cache_config{
+                  .policy = cache::write_policy::write_back,
+                  .on_full = cache::full_cache_policy::reject_backpressure,
+              });
+    std::array<uint8_t, 512> sec{};
+    sec.fill(0x5AU);
+    for (uint64_t lba = 0U; lba < 4U; ++lba)
+    {
+        ASSERT_EQ(tiny_cache.write_sectors(lba, 1U, sec), core::error::ok);
+    }
+    EXPECT_EQ(tiny_cache.write_sectors(4U, 1U, sec), core::error::cache_full);
+    ASSERT_EQ(tiny_cache.sync(), core::error::ok);
+    EXPECT_EQ(tiny_cache.write_sectors(4U, 1U, sec), core::error::ok);
+
+    // 3. Surprise device removal and forced-unmount recovery
+    sim::static_ram_block_device<64U> rem_disk;
+    sim::fault_block_device<16U> rem_fault(rem_disk);
+    littlefs::littlefs_volume rem_lfs(rem_fault);
+    ASSERT_EQ(rem_lfs.format(partition::destructive_authorization::authorize()), core::error::ok);
+    vfs::vfs_instance<2U, 8U, 4U> vfs;
+    ASSERT_EQ(vfs.mount("/rem", rem_lfs), core::error::ok);
+    auto rh = vfs.open("/rem/live.txt", fs::open_flags::write | fs::open_flags::create);
+    ASSERT_TRUE(rh.has_value());
+
+    rem_fault.set_removed(true);
+    vfs.notify_device_removed("/rem");
+    EXPECT_FALSE(vfs.write(rh.value(), std::span<const uint8_t>(sec.data(), 16U)).has_value());
+    EXPECT_EQ(vfs.open("/rem/other.txt", fs::open_flags::read).err(), core::error::device_removed);
+    ASSERT_EQ(vfs.unmount("/rem", true), core::error::ok);
+    EXPECT_EQ(vfs.active_open_files(), 0U);
+
+    // Device reinserted -> remount succeeds cleanly
+    rem_fault.set_removed(false);
+    ASSERT_EQ(vfs.mount("/rem", rem_lfs), core::error::ok);
+    ASSERT_EQ(vfs.unmount("/rem", false), core::error::ok);
 }
 
 // Fuzz / robustness smoke test: untrusted/mutated on-disk images must never crash or UB!
