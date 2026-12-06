@@ -21,6 +21,8 @@
 
             packages = with pkgs; [
               gcc-arm-embedded
+              pkgsCross.aarch64-multiplatform.buildPackages.gcc
+              qemu
               cmake
               ninja
               clang
@@ -32,6 +34,7 @@
               dosfstools
               mtools
               gptfdisk
+              hfsprogs
               fuse3
             ];
 
@@ -40,12 +43,13 @@
             '';
           };
 
-          # Slim shell used by CI for ARM Cortex-M/A cross-compilation and footprint checks.
+          # Slim shell used by CI for ARM/AArch64 cross-compilation and footprint checks.
           arm = pkgs.mkShell {
             name = "atlas-arm";
 
             packages = with pkgs; [
               gcc-arm-embedded
+              pkgsCross.aarch64-multiplatform.buildPackages.gcc
               cmake
               ninja
               python3

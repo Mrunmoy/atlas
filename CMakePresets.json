@@ -127,6 +127,19 @@
         "ATLAS_BUILD_TESTS": "OFF",
         "ATLAS_BUILD_EXAMPLES": "OFF"
       }
+    },
+    {
+      "name": "aarch64-linux-gnu",
+      "displayName": "AArch64 (MinSizeRel)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/aarch64-linux-gnu",
+      "toolchainFile": "${sourceDir}/cmake/toolchains/aarch64-linux-gnu.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "MinSizeRel",
+        "ATLAS_PROFILE": "STRICT",
+        "ATLAS_BUILD_TESTS": "OFF",
+        "ATLAS_BUILD_EXAMPLES": "OFF"
+      }
     }
   ],
   "buildPresets": [
@@ -139,7 +152,8 @@
     { "name": "arm-cortex-m0plus", "configurePreset": "arm-cortex-m0plus" },
     { "name": "arm-cortex-m4", "configurePreset": "arm-cortex-m4" },
     { "name": "arm-cortex-m7", "configurePreset": "arm-cortex-m7" },
-    { "name": "arm-cortex-a9", "configurePreset": "arm-cortex-a9" }
+    { "name": "arm-cortex-a9", "configurePreset": "arm-cortex-a9" },
+    { "name": "aarch64-linux-gnu", "configurePreset": "aarch64-linux-gnu" }
   ],
   "testPresets": [
     {
