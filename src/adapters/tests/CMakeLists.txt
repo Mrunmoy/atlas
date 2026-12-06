@@ -3,5 +3,5 @@
 
 atlas_add_test_executable(test_atlas_adapters
     SOURCES test_adapters.cpp
-    DEPS atlas::adapters atlas::littlefs atlas::sim
+    DEPS atlas::adapters atlas::compat_syscalls atlas::littlefs atlas::sim
 )
