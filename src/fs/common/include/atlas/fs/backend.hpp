@@ -95,6 +95,9 @@ struct file_status
     uint64_t size{0U};
     uint64_t mtime_unix_s{0U};
     uint32_t permissions{0644U};
+    /// Stable volume-local persistent file-object ID (0 when backend does not support stable IDs).
+    uint64_t file_id{0U};
+    uint32_t link_count{1U};
 };
 
 /// Directory entry returned by readdir().
@@ -125,6 +128,13 @@ struct backend_capabilities
     bool supports_rename{true};
     bool supports_truncate{true};
     bool supports_case_sensitive{true};
+    /// True ONLY when file_id(backend_handle) returns a persistent, volume-local file-object
+    /// identity that remains stable across renames, allocations, and metadata compactions.
+    /// Backends that cannot guarantee this MUST leave it false (opts out of VFS page cache).
+    bool supports_stable_file_id{false};
+    bool supports_symlinks{false};
+    bool supports_hard_links{false};
+    bool supports_preallocate{false};
 };
 
 /// Opaque backend-local file/directory slot handle.
@@ -182,6 +192,51 @@ public:
     [[nodiscard]] virtual core::result<bool> readdir(backend_handle dir_h,
                                                      dir_entry& out) noexcept = 0;
     [[nodiscard]] virtual core::error closedir(backend_handle dir_h) noexcept = 0;
+
+    /// Return a stable, volume-local persistent file-object ID for an open handle (e.g. inode/CNID).
+    /// Backends that cannot guarantee identity stability across renames/compactions MUST leave
+    /// capabilities().supports_stable_file_id == false and return error::unsupported.
+    [[nodiscard]] virtual core::result<uint64_t> file_id(backend_handle h) noexcept
+    {
+        (void)h;
+        return core::error::unsupported;
+    }
+
+    /// Optional contiguous/extent preallocation hint (does not alter logical file size unless
+    /// documented by the backend).
+    [[nodiscard]] virtual core::error preallocate(backend_handle h, uint64_t new_size) noexcept
+    {
+        (void)h;
+        (void)new_size;
+        return core::error::unsupported;
+    }
+
+    /// Optional symbolic link creation.
+    [[nodiscard]] virtual core::error symlink(std::string_view target,
+                                              std::string_view link_path) noexcept
+    {
+        (void)target;
+        (void)link_path;
+        return core::error::unsupported;
+    }
+
+    /// Optional symbolic link read; writes target bytes into `out` and returns length.
+    [[nodiscard]] virtual core::result<std::size_t> readlink(std::string_view path,
+                                                             std::span<char> out) noexcept
+    {
+        (void)path;
+        (void)out;
+        return core::error::unsupported;
+    }
+
+    /// Optional hard link creation.
+    [[nodiscard]] virtual core::error link(std::string_view existing_path,
+                                           std::string_view new_path) noexcept
+    {
+        (void)existing_path;
+        (void)new_path;
+        return core::error::unsupported;
+    }
 
 protected:
     ~filesystem_backend() = default;

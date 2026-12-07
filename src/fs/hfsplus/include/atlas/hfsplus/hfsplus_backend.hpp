@@ -68,6 +68,7 @@ public:
     [[nodiscard]] core::result<bool> readdir(fs::backend_handle dir_h,
                                              fs::dir_entry& out) noexcept override;
     [[nodiscard]] core::error closedir(fs::backend_handle dir_h) noexcept override;
+    [[nodiscard]] core::result<uint64_t> file_id(fs::backend_handle h) noexcept override;
 
 private:
     [[nodiscard]] static core::error map_hfs_error(std::int32_t rc) noexcept;

@@ -82,6 +82,7 @@ fs::backend_capabilities hfsplus_backend::capabilities() const noexcept
         .supports_rename = true,
         .supports_truncate = true,
         .supports_case_sensitive = m_case_sensitive,
+        .supports_stable_file_id = true,
     };
 }
 
@@ -481,6 +482,20 @@ core::error hfsplus_backend::closedir(fs::backend_handle dir_h) noexcept
         return core::error::not_mounted;
     }
     return map_hfs_error(m_vol.closedir(static_cast<std::int32_t>(dir_h.id)));
+}
+
+core::result<uint64_t> hfsplus_backend::file_id(fs::backend_handle h) noexcept
+{
+    if (!m_vol.is_mounted())
+    {
+        return core::error::not_mounted;
+    }
+    const std::uint32_t cnid = m_vol.handle_cnid(static_cast<std::int32_t>(h.id));
+    if (cnid == 0U)
+    {
+        return core::error::invalid_argument;
+    }
+    return static_cast<uint64_t>(cnid);
 }
 
 } // namespace atlas::hfsplus

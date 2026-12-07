@@ -117,6 +117,16 @@ public:
     /// @param handle Open handle.
     /// @return k_ok on success, or a negative error code.
     [[nodiscard]] std::int32_t close(std::int32_t handle);
+    /// @brief Return persistent HFS+ Catalog Node ID (CNID) for an open handle, or 0 if invalid.
+    [[nodiscard]] std::uint32_t handle_cnid(std::int32_t handle) const noexcept
+    {
+        if (handle < 0 || static_cast<std::size_t>(handle) >= m_open_files.size() ||
+            !m_open_files[static_cast<std::size_t>(handle)].in_use)
+        {
+            return 0U;
+        }
+        return m_open_files[static_cast<std::size_t>(handle)].cnid;
+    }
     /// @brief Read bytes from an open file.
     /// @param handle Open handle.
     /// @param buf Byte buffer.

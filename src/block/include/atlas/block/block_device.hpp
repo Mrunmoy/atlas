@@ -18,15 +18,35 @@ struct block_device_info
 {
     uint64_t sector_count{0U};
     uint32_t sector_size{512U};
+    uint32_t physical_sector_size{512U};
+    uint32_t dma_alignment_bytes{1U};
+    /// Maximum sectors per single I/O request (0 = unspecified / device handles chunking).
+    uint32_t max_transfer_sectors{0U};
     bool read_only{false};
     bool supports_trim{false};
     bool has_volatile_write_cache{false};
     bool removable{false};
+    bool supports_scatter_gather{false};
+    bool supports_fua{false};
 
     [[nodiscard]] constexpr uint64_t capacity_bytes() const noexcept
     {
         return sector_count * static_cast<uint64_t>(sector_size);
     }
+};
+
+/// Mutable scatter/gather I/O buffer descriptor (zero-allocation, caller-owned).
+struct io_iovec
+{
+    uint8_t* data{nullptr};
+    std::size_t size{0U};
+};
+
+/// Const scatter/gather I/O buffer descriptor (zero-allocation, caller-owned).
+struct const_io_iovec
+{
+    const uint8_t* data{nullptr};
+    std::size_t size{0U};
 };
 
 /// Abstract 64-bit LBA block-device interface (caller-owned, zero hidden globals).
@@ -56,6 +76,28 @@ public:
     {
         (void)lba;
         (void)count;
+        return core::error::unsupported;
+    }
+
+    /// Optional scatter/gather read. Returns error::unsupported unless supports_scatter_gather is true.
+    [[nodiscard]] virtual core::error read_sectors_sg(uint64_t lba,
+                                                      uint32_t count,
+                                                      std::span<const io_iovec> iov) noexcept
+    {
+        (void)lba;
+        (void)count;
+        (void)iov;
+        return core::error::unsupported;
+    }
+
+    /// Optional scatter/gather write. Returns error::unsupported unless supports_scatter_gather is true.
+    [[nodiscard]] virtual core::error write_sectors_sg(uint64_t lba,
+                                                       uint32_t count,
+                                                       std::span<const const_io_iovec> iov) noexcept
+    {
+        (void)lba;
+        (void)count;
+        (void)iov;
         return core::error::unsupported;
     }
 
@@ -139,6 +181,32 @@ public:
             return core::error::out_of_range;
         }
         return m_parent.trim(m_start_lba + lba, count);
+    }
+
+    [[nodiscard]] core::error read_sectors_sg(uint64_t lba,
+                                              uint32_t count,
+                                              std::span<const io_iovec> iov) noexcept override
+    {
+        if (!in_bounds(lba, count))
+        {
+            return core::error::out_of_range;
+        }
+        return m_parent.read_sectors_sg(m_start_lba + lba, count, iov);
+    }
+
+    [[nodiscard]] core::error write_sectors_sg(uint64_t lba,
+                                               uint32_t count,
+                                               std::span<const const_io_iovec> iov) noexcept override
+    {
+        if (m_read_only)
+        {
+            return core::error::read_only;
+        }
+        if (!in_bounds(lba, count))
+        {
+            return core::error::out_of_range;
+        }
+        return m_parent.write_sectors_sg(m_start_lba + lba, count, iov);
     }
 
     [[nodiscard]] uint64_t start_lba() const noexcept
