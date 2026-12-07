@@ -92,8 +92,9 @@ inline constexpr uint32_t casefold = 0x20000U;
 inline constexpr uint32_t k_supported_ro_mask =
     filetype | recover | extents | bit64 | flex_bg | csum_seed;
 
-/// INCOMPAT features supported for read-write ext2 mount.
-inline constexpr uint32_t k_supported_rw_mask = filetype;
+/// INCOMPAT features supported for read-write ext2/ext4 mount.
+inline constexpr uint32_t k_supported_rw_mask =
+    filetype | recover | extents | bit64 | flex_bg | csum_seed;
 } // namespace incompat_flags
 
 namespace ro_compat_flags
@@ -113,9 +114,17 @@ inline constexpr uint32_t project = 0x2000U;
 inline constexpr uint32_t verity = 0x8000U;
 inline constexpr uint32_t orphan_present = 0x10000U;
 
-/// RO_COMPAT features safe for read-write ext2 mount.
-inline constexpr uint32_t k_supported_rw_mask = sparse_super | large_file;
+/// RO_COMPAT features safe for read-write ext2/ext4 mount.
+inline constexpr uint32_t k_supported_rw_mask =
+    sparse_super | large_file | huge_file | dir_nlink | extra_isize | metadata_csum;
 } // namespace ro_compat_flags
+
+namespace bgd_flags
+{
+inline constexpr uint16_t inode_uninit = 0x0001U;
+inline constexpr uint16_t block_uninit = 0x0002U;
+inline constexpr uint16_t inode_zeroed = 0x0004U;
+} // namespace bgd_flags
 
 // ── Inode mode & flags ───────────────────────────────────────────────────────
 
@@ -152,7 +161,40 @@ inline constexpr uint8_t blkdev = 4U;
 inline constexpr uint8_t fifo = 5U;
 inline constexpr uint8_t sock = 6U;
 inline constexpr uint8_t symlink = 7U;
+inline constexpr uint8_t dir_csum = 0xDEU;
 } // namespace dir_ft
+
+// ── JBD2 constants ───────────────────────────────────────────────────────────
+
+namespace jbd2
+{
+inline constexpr uint32_t blocktype_descriptor = 1U;
+inline constexpr uint32_t blocktype_commit = 2U;
+inline constexpr uint32_t blocktype_superblock_v1 = 3U;
+inline constexpr uint32_t blocktype_superblock_v2 = 4U;
+inline constexpr uint32_t blocktype_revoke = 5U;
+
+inline constexpr uint32_t incompat_revoke = 0x0001U;
+inline constexpr uint32_t incompat_64bit = 0x0002U;
+inline constexpr uint32_t incompat_async_commit = 0x0004U;
+inline constexpr uint32_t incompat_csum_v2 = 0x0008U;
+inline constexpr uint32_t incompat_csum_v3 = 0x0010U;
+inline constexpr uint32_t incompat_fast_commit = 0x0020U;
+
+inline constexpr uint32_t k_supported_incompat_mask =
+    incompat_revoke | incompat_64bit | incompat_async_commit | incompat_csum_v2 | incompat_csum_v3;
+
+inline constexpr uint32_t flag_escape = 0x0001U;
+inline constexpr uint32_t flag_same_uuid = 0x0002U;
+inline constexpr uint32_t flag_deleted = 0x0004U;
+inline constexpr uint32_t flag_last_tag = 0x0008U;
+
+inline constexpr uint8_t csum_type_crc32c = 4U;
+} // namespace jbd2
+
+inline constexpr uint16_t k_extent_max_init_len = 32768U;
+inline constexpr std::size_t k_dir_entry_tail_size = 12U;
+inline constexpr std::size_t k_extent_tail_size = 4U;
 
 // ── Parsed structures ────────────────────────────────────────────────────────
 
@@ -193,6 +235,8 @@ struct superblock
     std::array<char, 16U> volume_name{};
     uint32_t journal_inum{0U};
     uint16_t desc_size{k_bgd_size_32};
+    uint16_t min_extra_isize{0U};
+    uint16_t want_extra_isize{0U};
     uint8_t checksum_type{0U};
     uint32_t checksum_seed{0U};
     uint32_t checksum{0U};
@@ -242,6 +286,8 @@ struct block_group_desc
     uint32_t free_inodes_count{0U};
     uint32_t used_dirs_count{0U};
     uint16_t flags{0U};
+    uint32_t block_bitmap_csum{0U};
+    uint32_t inode_bitmap_csum{0U};
     uint32_t itable_unused{0U};
     uint16_t checksum{0U};
 };
@@ -339,6 +385,39 @@ struct jbd2_superblock
     uint32_t sequence{0U};
     uint32_t start{0U};
     uint32_t err_num{0U};
+    uint32_t feature_compat{0U};
+    uint32_t feature_incompat{0U};
+    uint32_t feature_ro_compat{0U};
+    std::array<uint8_t, 16U> uuid{};
+    uint8_t checksum_type{0U};
+    uint32_t checksum{0U};
+
+    [[nodiscard]] constexpr bool has_csum_v2() const noexcept
+    {
+        return (feature_incompat & jbd2::incompat_csum_v2) != 0U;
+    }
+
+    [[nodiscard]] constexpr bool has_csum_v3() const noexcept
+    {
+        return (feature_incompat & jbd2::incompat_csum_v3) != 0U;
+    }
+
+    [[nodiscard]] constexpr bool has_csum() const noexcept
+    {
+        return has_csum_v2() || has_csum_v3();
+    }
+
+    [[nodiscard]] constexpr bool is_64bit() const noexcept
+    {
+        return (feature_incompat & jbd2::incompat_64bit) != 0U;
+    }
+};
+
+struct jbd2_revoke_entry
+{
+    uint64_t fs_block{0U};
+    uint32_t trans_id{0U};
+    bool in_use{false};
 };
 
 // ── CRC32c helpers (ext4 raw uninverted Castagnoli CRC32c) ───────────────────
@@ -359,6 +438,16 @@ struct jbd2_superblock
     return crc32c_raw(~uint32_t{0U}, std::span<const uint8_t>(sb.uuid.data(), sb.uuid.size()));
 }
 
+/// Compute ext4 superblock CRC32c checksum (offset 0x3FC covers bytes [0..0x3FC)).
+[[nodiscard]] inline uint32_t compute_superblock_checksum(std::span<const uint8_t> sb_raw) noexcept
+{
+    if (sb_raw.size() < k_superblock_size)
+    {
+        return 0U;
+    }
+    return crc32c_raw(~uint32_t{0U}, sb_raw.subspan(0U, 0x3FCU));
+}
+
 /// Verify ext4 superblock CRC32c checksum (offset 0x3FC covers bytes [0..0x3FC)).
 [[nodiscard]] inline bool verify_superblock_checksum(std::span<const uint8_t> sb_raw) noexcept
 {
@@ -367,18 +456,17 @@ struct jbd2_superblock
         return false;
     }
     const uint32_t stored = core::read_le32_unchecked(sb_raw.data() + 0x3FCU);
-    const uint32_t computed = crc32c_raw(~uint32_t{0U}, sb_raw.subspan(0U, 0x3FCU));
-    return stored == computed;
+    return stored == compute_superblock_checksum(sb_raw);
 }
 
-/// Verify ext4 block group descriptor CRC32c checksum (stored in 16-bit bg_checksum at 0x1E).
-[[nodiscard]] inline bool verify_bgd_checksum(uint32_t csum_seed,
-                                              uint32_t group_idx,
-                                              std::span<const uint8_t> desc_raw) noexcept
+/// Compute ext4 block group descriptor 16-bit CRC32c checksum.
+[[nodiscard]] inline uint16_t compute_bgd_checksum(uint32_t csum_seed,
+                                                   uint32_t group_idx,
+                                                   std::span<const uint8_t> desc_raw) noexcept
 {
     if (desc_raw.size() < k_bgd_size_32)
     {
-        return false;
+        return 0U;
     }
     uint8_t le_group[4]{};
     (void)core::store_le32(le_group, 0U, group_idx);
@@ -390,18 +478,43 @@ struct jbd2_superblock
     {
         crc = crc32c_raw(crc, desc_raw.subspan(0x20U));
     }
-    const uint16_t stored = core::read_le16_unchecked(desc_raw.data() + 0x1EU);
-    return stored == static_cast<uint16_t>(crc & 0xFFFFU);
+    return static_cast<uint16_t>(crc & 0xFFFFU);
 }
 
-/// Verify ext4 inode CRC32c checksum.
-[[nodiscard]] inline bool verify_inode_checksum(uint32_t csum_seed,
-                                                uint32_t ino,
-                                                std::span<const uint8_t> inode_raw) noexcept
+/// Verify ext4 block group descriptor CRC32c checksum (stored in 16-bit bg_checksum at 0x1E).
+[[nodiscard]] inline bool verify_bgd_checksum(uint32_t csum_seed,
+                                              uint32_t group_idx,
+                                              std::span<const uint8_t> desc_raw) noexcept
+{
+    if (desc_raw.size() < k_bgd_size_32)
+    {
+        return false;
+    }
+    const uint16_t stored = core::read_le16_unchecked(desc_raw.data() + 0x1EU);
+    return stored == compute_bgd_checksum(csum_seed, group_idx, desc_raw);
+}
+
+/// Compute ext4 allocation bitmap CRC32c checksum over (count_bits / 8) bytes.
+[[nodiscard]] inline uint32_t compute_bitmap_checksum(uint32_t csum_seed,
+                                                      std::span<const uint8_t> bitmap_raw,
+                                                      uint32_t count_bits) noexcept
+{
+    const std::size_t nbytes = static_cast<std::size_t>(count_bits / 8U);
+    if (nbytes > bitmap_raw.size())
+    {
+        return 0U;
+    }
+    return crc32c_raw(csum_seed, bitmap_raw.subspan(0U, nbytes));
+}
+
+/// Compute ext4 inode 32-bit CRC32c checksum.
+[[nodiscard]] inline uint32_t compute_inode_checksum(uint32_t csum_seed,
+                                                     uint32_t ino,
+                                                     std::span<const uint8_t> inode_raw) noexcept
 {
     if (inode_raw.size() < k_inode_size_rev0)
     {
-        return false;
+        return 0U;
     }
     uint8_t le_ino[4]{};
     (void)core::store_le32(le_ino, 0U, ino);
@@ -414,18 +527,12 @@ struct jbd2_superblock
     crc = crc32c_raw(crc, zero2);
     crc = crc32c_raw(crc, inode_raw.subspan(0x7EU, 2U));
 
-    const uint16_t stored_lo = core::read_le16_unchecked(inode_raw.data() + 0x7CU);
-    bool check_hi = false;
-    uint16_t stored_hi = 0U;
-
     if (inode_raw.size() > k_inode_size_rev0)
     {
         const uint16_t extra_isize = core::read_le16_unchecked(inode_raw.data() + 0x80U);
         crc = crc32c_raw(crc, inode_raw.subspan(0x80U, 2U));
         if (extra_isize >= 4U && inode_raw.size() >= 0x84U)
         {
-            check_hi = true;
-            stored_hi = core::read_le16_unchecked(inode_raw.data() + 0x82U);
             crc = crc32c_raw(crc, zero2);
             if (inode_raw.size() > 0x84U)
             {
@@ -437,16 +544,135 @@ struct jbd2_superblock
             crc = crc32c_raw(crc, inode_raw.subspan(0x82U));
         }
     }
+    return crc;
+}
 
+/// Verify ext4 inode CRC32c checksum.
+[[nodiscard]] inline bool verify_inode_checksum(uint32_t csum_seed,
+                                                uint32_t ino,
+                                                std::span<const uint8_t> inode_raw) noexcept
+{
+    if (inode_raw.size() < k_inode_size_rev0)
+    {
+        return false;
+    }
+    const uint32_t crc = compute_inode_checksum(csum_seed, ino, inode_raw);
+    const uint16_t stored_lo = core::read_le16_unchecked(inode_raw.data() + 0x7CU);
     if (stored_lo != static_cast<uint16_t>(crc & 0xFFFFU))
     {
         return false;
     }
-    if (check_hi && stored_hi != static_cast<uint16_t>((crc >> 16U) & 0xFFFFU))
+    if (inode_raw.size() >= 0x84U)
+    {
+        const uint16_t extra_isize = core::read_le16_unchecked(inode_raw.data() + 0x80U);
+        if (extra_isize >= 4U)
+        {
+            const uint16_t stored_hi = core::read_le16_unchecked(inode_raw.data() + 0x82U);
+            if (stored_hi != static_cast<uint16_t>((crc >> 16U) & 0xFFFFU))
+            {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+/// Compute and store ext4 inode CRC32c checksum into raw inode buffer.
+inline void update_inode_checksum(uint32_t csum_seed,
+                                  uint32_t ino,
+                                  std::span<uint8_t> inode_raw) noexcept
+{
+    if (inode_raw.size() < k_inode_size_rev0)
+    {
+        return;
+    }
+    const uint32_t crc = compute_inode_checksum(csum_seed, ino, inode_raw);
+    (void)core::store_le16(inode_raw, 0x7CU, static_cast<uint16_t>(crc & 0xFFFFU));
+    if (inode_raw.size() >= 0x84U)
+    {
+        const uint16_t extra_isize = core::read_le16_unchecked(inode_raw.data() + 0x80U);
+        if (extra_isize >= 4U)
+        {
+            (void)core::store_le16(inode_raw, 0x82U, static_cast<uint16_t>((crc >> 16U) & 0xFFFFU));
+        }
+    }
+}
+
+/// Compute ext4 external extent block tail CRC32c checksum.
+[[nodiscard]] inline uint32_t compute_extent_block_checksum(uint32_t csum_seed,
+                                                            uint32_t ino_num,
+                                                            uint32_t ino_gen,
+                                                            std::span<const uint8_t> blk,
+                                                            std::size_t tail_off) noexcept
+{
+    if (tail_off + k_extent_tail_size > blk.size())
+    {
+        return 0U;
+    }
+    uint8_t le_ino[4]{};
+    uint8_t le_gen[4]{};
+    (void)core::store_le32(le_ino, 0U, ino_num);
+    (void)core::store_le32(le_gen, 0U, ino_gen);
+    uint32_t crc = crc32c_raw(csum_seed, le_ino);
+    crc = crc32c_raw(crc, le_gen);
+    crc = crc32c_raw(crc, blk.subspan(0U, tail_off));
+    return crc;
+}
+
+/// Verify ext4 external extent block tail CRC32c checksum.
+[[nodiscard]] inline bool verify_extent_block_checksum(uint32_t csum_seed,
+                                                       uint32_t ino_num,
+                                                       uint32_t ino_gen,
+                                                       std::span<const uint8_t> blk,
+                                                       std::size_t tail_off) noexcept
+{
+    if (tail_off + k_extent_tail_size > blk.size())
     {
         return false;
     }
-    return true;
+    const uint32_t stored = core::read_le32_unchecked(blk.data() + tail_off);
+    return stored == compute_extent_block_checksum(csum_seed, ino_num, ino_gen, blk, tail_off);
+}
+
+/// Compute and write ext4 external extent block tail CRC32c checksum.
+inline void update_extent_block_checksum(uint32_t csum_seed,
+                                         uint32_t ino_num,
+                                         uint32_t ino_gen,
+                                         std::span<uint8_t> blk,
+                                         std::size_t tail_off) noexcept
+{
+    if (tail_off + k_extent_tail_size > blk.size())
+    {
+        return;
+    }
+    const uint32_t crc = compute_extent_block_checksum(csum_seed, ino_num, ino_gen, blk, tail_off);
+    (void)core::store_le32(blk, tail_off, crc);
+}
+
+/// Compute and write ext4 linear directory block 12-byte tail entry with CRC32c checksum.
+inline void update_dir_block_checksum(uint32_t csum_seed,
+                                      uint32_t dir_ino_num,
+                                      uint32_t dir_gen,
+                                      std::span<uint8_t> dir_blk) noexcept
+{
+    if (dir_blk.size() < k_dir_entry_tail_size)
+    {
+        return;
+    }
+    const std::size_t tail_off = dir_blk.size() - k_dir_entry_tail_size;
+    (void)core::store_le32(dir_blk, tail_off + 0U, 0U);
+    (void)core::store_le16(dir_blk, tail_off + 4U, static_cast<uint16_t>(k_dir_entry_tail_size));
+    dir_blk[tail_off + 6U] = 0U;
+    dir_blk[tail_off + 7U] = dir_ft::dir_csum;
+
+    uint8_t le_ino[4]{};
+    uint8_t le_gen[4]{};
+    (void)core::store_le32(le_ino, 0U, dir_ino_num);
+    (void)core::store_le32(le_gen, 0U, dir_gen);
+    uint32_t crc = crc32c_raw(csum_seed, le_ino);
+    crc = crc32c_raw(crc, le_gen);
+    crc = crc32c_raw(crc, dir_blk.subspan(0U, tail_off));
+    (void)core::store_le32(dir_blk, tail_off + 8U, crc);
 }
 
 // ── Sparse superblock helper ─────────────────────────────────────────────────
@@ -526,6 +752,8 @@ struct jbd2_superblock
         {
             out.desc_size = k_bgd_size_32;
         }
+        out.min_extra_isize = core::read_le16_unchecked(p + 0x15CU);
+        out.want_extra_isize = core::read_le16_unchecked(p + 0x15EU);
         out.checksum_type = p[0x175U];
         out.checksum_seed = core::read_le32_unchecked(p + 0x270U);
         out.checksum = core::read_le32_unchecked(p + 0x3FCU);
@@ -596,6 +824,35 @@ inline void serialize_superblock(const superblock& sb, std::span<uint8_t> raw) n
         (void)core::store_le32(raw, 0x64U, sb.feature_ro_compat);
         std::memcpy(raw.data() + 0x68U, sb.uuid.data(), sb.uuid.size());
         std::memcpy(raw.data() + 0x78U, sb.volume_name.data(), sb.volume_name.size());
+        if (sb.journal_inum != 0U)
+        {
+            (void)core::store_le32(raw, 0xE0U, sb.journal_inum);
+        }
+        if ((sb.feature_incompat & incompat_flags::bit64) != 0U)
+        {
+            (void)core::store_le16(raw, 0xFEU, sb.desc_size);
+            (void)core::store_le32(raw, 0x150U, static_cast<uint32_t>(sb.blocks_count >> 32U));
+            (void)core::store_le32(raw, 0x154U, static_cast<uint32_t>(sb.r_blocks_count >> 32U));
+            (void)core::store_le32(raw, 0x158U, static_cast<uint32_t>(sb.free_blocks_count >> 32U));
+        }
+        if (sb.min_extra_isize != 0U)
+        {
+            (void)core::store_le16(raw, 0x15CU, sb.min_extra_isize);
+        }
+        if (sb.want_extra_isize != 0U)
+        {
+            (void)core::store_le16(raw, 0x15EU, sb.want_extra_isize);
+        }
+        if (sb.has_metadata_csum())
+        {
+            raw[0x175U] = sb.checksum_type;
+            if ((sb.feature_incompat & incompat_flags::csum_seed) != 0U)
+            {
+                (void)core::store_le32(raw, 0x270U, sb.checksum_seed);
+            }
+            const uint32_t csum = compute_superblock_checksum(raw);
+            (void)core::store_le32(raw, 0x3FCU, csum);
+        }
     }
 }
 
@@ -616,6 +873,8 @@ inline void serialize_superblock(const superblock& sb, std::span<uint8_t> raw) n
     out.free_inodes_count = core::read_le16_unchecked(p + 0x0EU);
     out.used_dirs_count = core::read_le16_unchecked(p + 0x10U);
     out.flags = core::read_le16_unchecked(p + 0x12U);
+    out.block_bitmap_csum = core::read_le16_unchecked(p + 0x18U);
+    out.inode_bitmap_csum = core::read_le16_unchecked(p + 0x1AU);
     out.itable_unused = core::read_le16_unchecked(p + 0x1CU);
     out.checksum = core::read_le16_unchecked(p + 0x1EU);
 
@@ -632,8 +891,51 @@ inline void serialize_superblock(const superblock& sb, std::span<uint8_t> raw) n
             static_cast<uint32_t>(core::read_le16_unchecked(p + 0x30U)) << 16U;
         out.itable_unused |=
             static_cast<uint32_t>(core::read_le16_unchecked(p + 0x32U)) << 16U;
+        out.block_bitmap_csum |=
+            static_cast<uint32_t>(core::read_le16_unchecked(p + 0x38U)) << 16U;
+        out.inode_bitmap_csum |=
+            static_cast<uint32_t>(core::read_le16_unchecked(p + 0x3AU)) << 16U;
     }
     return true;
+}
+
+inline void serialize_bgd(const block_group_desc& bgd,
+                          bool is_64bit,
+                          std::span<uint8_t> raw) noexcept
+{
+    if (raw.size() < (is_64bit ? k_bgd_size_64 : k_bgd_size_32))
+    {
+        return;
+    }
+    (void)core::store_le32(raw, 0x00U, static_cast<uint32_t>(bgd.block_bitmap & 0xFFFFFFFFU));
+    (void)core::store_le32(raw, 0x04U, static_cast<uint32_t>(bgd.inode_bitmap & 0xFFFFFFFFU));
+    (void)core::store_le32(raw, 0x08U, static_cast<uint32_t>(bgd.inode_table & 0xFFFFFFFFU));
+    (void)core::store_le16(raw, 0x0CU, static_cast<uint16_t>(bgd.free_blocks_count & 0xFFFFU));
+    (void)core::store_le16(raw, 0x0EU, static_cast<uint16_t>(bgd.free_inodes_count & 0xFFFFU));
+    (void)core::store_le16(raw, 0x10U, static_cast<uint16_t>(bgd.used_dirs_count & 0xFFFFU));
+    (void)core::store_le16(raw, 0x12U, bgd.flags);
+    (void)core::store_le16(raw, 0x18U, static_cast<uint16_t>(bgd.block_bitmap_csum & 0xFFFFU));
+    (void)core::store_le16(raw, 0x1AU, static_cast<uint16_t>(bgd.inode_bitmap_csum & 0xFFFFU));
+    (void)core::store_le16(raw, 0x1CU, static_cast<uint16_t>(bgd.itable_unused & 0xFFFFU));
+    (void)core::store_le16(raw, 0x1EU, bgd.checksum);
+    if (is_64bit)
+    {
+        (void)core::store_le32(raw, 0x20U, static_cast<uint32_t>(bgd.block_bitmap >> 32U));
+        (void)core::store_le32(raw, 0x24U, static_cast<uint32_t>(bgd.inode_bitmap >> 32U));
+        (void)core::store_le32(raw, 0x28U, static_cast<uint32_t>(bgd.inode_table >> 32U));
+        (void)core::store_le16(
+            raw, 0x2CU, static_cast<uint16_t>((bgd.free_blocks_count >> 16U) & 0xFFFFU));
+        (void)core::store_le16(
+            raw, 0x2EU, static_cast<uint16_t>((bgd.free_inodes_count >> 16U) & 0xFFFFU));
+        (void)core::store_le16(
+            raw, 0x30U, static_cast<uint16_t>((bgd.used_dirs_count >> 16U) & 0xFFFFU));
+        (void)core::store_le16(
+            raw, 0x32U, static_cast<uint16_t>((bgd.itable_unused >> 16U) & 0xFFFFU));
+        (void)core::store_le16(
+            raw, 0x38U, static_cast<uint16_t>((bgd.block_bitmap_csum >> 16U) & 0xFFFFU));
+        (void)core::store_le16(
+            raw, 0x3AU, static_cast<uint16_t>((bgd.inode_bitmap_csum >> 16U) & 0xFFFFU));
+    }
 }
 
 inline void serialize_bgd32(const block_group_desc& bgd, std::span<uint8_t> raw) noexcept
@@ -643,15 +945,7 @@ inline void serialize_bgd32(const block_group_desc& bgd, std::span<uint8_t> raw)
         return;
     }
     std::memset(raw.data(), 0, k_bgd_size_32);
-    (void)core::store_le32(raw, 0x00U, static_cast<uint32_t>(bgd.block_bitmap & 0xFFFFFFFFU));
-    (void)core::store_le32(raw, 0x04U, static_cast<uint32_t>(bgd.inode_bitmap & 0xFFFFFFFFU));
-    (void)core::store_le32(raw, 0x08U, static_cast<uint32_t>(bgd.inode_table & 0xFFFFFFFFU));
-    (void)core::store_le16(raw, 0x0CU, static_cast<uint16_t>(bgd.free_blocks_count & 0xFFFFU));
-    (void)core::store_le16(raw, 0x0EU, static_cast<uint16_t>(bgd.free_inodes_count & 0xFFFFU));
-    (void)core::store_le16(raw, 0x10U, static_cast<uint16_t>(bgd.used_dirs_count & 0xFFFFU));
-    (void)core::store_le16(raw, 0x12U, bgd.flags);
-    (void)core::store_le16(raw, 0x1CU, static_cast<uint16_t>(bgd.itable_unused & 0xFFFFU));
-    (void)core::store_le16(raw, 0x1EU, bgd.checksum);
+    serialize_bgd(bgd, false, raw);
 }
 
 [[nodiscard]] inline bool parse_inode(std::span<const uint8_t> raw, inode& out) noexcept
@@ -730,6 +1024,10 @@ inline void serialize_inode(const inode& ino, std::span<uint8_t> raw) noexcept
     {
         (void)core::store_le32(raw, 0x6CU, 0U);
     }
+    if (raw.size() >= 0x82U)
+    {
+        (void)core::store_le16(raw, 0x80U, ino.extra_isize);
+    }
 }
 
 [[nodiscard]] inline bool parse_extent_header(std::span<const uint8_t> raw,
@@ -748,6 +1046,19 @@ inline void serialize_inode(const inode& ino, std::span<uint8_t> raw) noexcept
     return true;
 }
 
+inline void serialize_extent_header(const extent_header& hdr, std::span<uint8_t> raw) noexcept
+{
+    if (raw.size() < 12U)
+    {
+        return;
+    }
+    (void)core::store_le16(raw, 0x00U, hdr.magic);
+    (void)core::store_le16(raw, 0x02U, hdr.entries);
+    (void)core::store_le16(raw, 0x04U, hdr.max_entries);
+    (void)core::store_le16(raw, 0x06U, hdr.depth);
+    (void)core::store_le32(raw, 0x08U, hdr.generation);
+}
+
 [[nodiscard]] inline bool parse_extent_idx(std::span<const uint8_t> raw, extent_idx& out) noexcept
 {
     if (raw.size() < 12U)
@@ -760,6 +1071,18 @@ inline void serialize_inode(const inode& ino, std::span<uint8_t> raw) noexcept
     const uint16_t hi = core::read_le16_unchecked(p + 0x08U);
     out.leaf = (static_cast<uint64_t>(hi) << 32U) | lo;
     return true;
+}
+
+inline void serialize_extent_idx(const extent_idx& idx, std::span<uint8_t> raw) noexcept
+{
+    if (raw.size() < 12U)
+    {
+        return;
+    }
+    (void)core::store_le32(raw, 0x00U, idx.block);
+    (void)core::store_le32(raw, 0x04U, static_cast<uint32_t>(idx.leaf & 0xFFFFFFFFU));
+    (void)core::store_le16(raw, 0x08U, static_cast<uint16_t>((idx.leaf >> 32U) & 0xFFFFU));
+    (void)core::store_le16(raw, 0x0AU, 0U);
 }
 
 [[nodiscard]] inline bool parse_extent_leaf(std::span<const uint8_t> raw, extent_leaf& out) noexcept
@@ -777,12 +1100,76 @@ inline void serialize_inode(const inode& ino, std::span<uint8_t> raw) noexcept
     return true;
 }
 
+inline void serialize_extent_leaf(const extent_leaf& leaf, std::span<uint8_t> raw) noexcept
+{
+    if (raw.size() < 12U)
+    {
+        return;
+    }
+    (void)core::store_le32(raw, 0x00U, leaf.block);
+    (void)core::store_le16(raw, 0x04U, leaf.len);
+    (void)core::store_le16(raw, 0x06U, static_cast<uint16_t>((leaf.start >> 32U) & 0xFFFFU));
+    (void)core::store_le32(raw, 0x08U, static_cast<uint32_t>(leaf.start & 0xFFFFFFFFU));
+}
+
+/// Compute JBD2 superblock CRC32c over the 1024-byte journal_superblock_t with s_checksum (0xFC) zeroed.
+[[nodiscard]] inline uint32_t compute_jbd2_superblock_checksum(
+    std::span<const uint8_t> jsb_raw) noexcept
+{
+    if (jsb_raw.size() < k_superblock_size)
+    {
+        return 0U;
+    }
+    uint32_t crc = crc32c_raw(~uint32_t{0U}, jsb_raw.subspan(0U, 0xFCU));
+    const uint8_t zero4[4]{0U, 0U, 0U, 0U};
+    crc = crc32c_raw(crc, zero4);
+    crc = crc32c_raw(crc, jsb_raw.subspan(0x100U, k_superblock_size - 0x100U));
+    return crc;
+}
+
+/// Verify JBD2 metadata block tail CRC32c (descriptor or revoke block under CSUM_V2/CSUM_V3).
+[[nodiscard]] inline bool verify_jbd2_block_tail_checksum(uint32_t j_csum_seed,
+                                                          std::span<const uint8_t> blk) noexcept
+{
+    if (blk.size() < 4U)
+    {
+        return false;
+    }
+    const std::size_t tail_off = blk.size() - 4U;
+    const uint32_t stored = core::read_be32_unchecked(blk.data() + tail_off);
+    uint32_t crc = crc32c_raw(j_csum_seed, blk.subspan(0U, tail_off));
+    const uint8_t zero4[4]{0U, 0U, 0U, 0U};
+    crc = crc32c_raw(crc, zero4);
+    return stored == crc;
+}
+
+/// Verify JBD2 commit block CRC32c under CSUM_V2/CSUM_V3.
+[[nodiscard]] inline bool verify_jbd2_commit_checksum(uint32_t j_csum_seed,
+                                                      std::span<const uint8_t> blk) noexcept
+{
+    if (blk.size() < 20U)
+    {
+        return false;
+    }
+    const uint32_t stored = core::read_be32_unchecked(blk.data() + 0x10U);
+    const uint8_t zero4[4]{0U, 0U, 0U, 0U};
+    uint32_t crc = crc32c_raw(j_csum_seed, blk.subspan(0U, 0x0CU));
+    // Zero h_chksum_type (0x0C), h_chksum_size (0x0D), pad (0x0E..0x0F), h_chksum[0] (0x10..0x13)
+    crc = crc32c_raw(crc, zero4);
+    crc = crc32c_raw(crc, zero4);
+    if (blk.size() > 0x14U)
+    {
+        crc = crc32c_raw(crc, blk.subspan(0x14U));
+    }
+    return stored == crc;
+}
+
 [[nodiscard]] inline bool parse_jbd2_superblock(std::span<const uint8_t> raw,
                                                 jbd2_superblock& out) noexcept
 {
     out = jbd2_superblock{};
     out.present = true;
-    if (raw.size() < 36U)
+    if (raw.size() < 0x54U)
     {
         return false;
     }
@@ -793,7 +1180,8 @@ inline void serialize_inode(const inode& ino, std::span<uint8_t> raw) noexcept
         return false;
     }
     out.blocktype = core::read_be32_unchecked(p + 0x04U);
-    if (out.blocktype != 3U && out.blocktype != 4U)
+    if (out.blocktype != jbd2::blocktype_superblock_v1 &&
+        out.blocktype != jbd2::blocktype_superblock_v2)
     {
         return false;
     }
@@ -803,6 +1191,18 @@ inline void serialize_inode(const inode& ino, std::span<uint8_t> raw) noexcept
     out.sequence = core::read_be32_unchecked(p + 0x18U);
     out.start = core::read_be32_unchecked(p + 0x1CU);
     out.err_num = core::read_be32_unchecked(p + 0x20U);
+    if (out.blocktype == jbd2::blocktype_superblock_v2)
+    {
+        out.feature_compat = core::read_be32_unchecked(p + 0x24U);
+        out.feature_incompat = core::read_be32_unchecked(p + 0x28U);
+        out.feature_ro_compat = core::read_be32_unchecked(p + 0x2CU);
+        std::memcpy(out.uuid.data(), p + 0x30U, out.uuid.size());
+        out.checksum_type = p[0x50U];
+        if (raw.size() >= 0x100U)
+        {
+            out.checksum = core::read_be32_unchecked(p + 0xFCU);
+        }
+    }
     out.dirty = (out.start != 0U);
     out.valid = true;
     return true;

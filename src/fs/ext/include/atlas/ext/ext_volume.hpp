@@ -26,6 +26,7 @@ struct ext_arena
     static constexpr std::size_t k_max_block_size = 4096U;
     static constexpr std::size_t k_max_open_files = 8U;
     static constexpr std::size_t k_max_open_dirs = 4U;
+    static constexpr std::size_t k_max_jbd2_revokes = 256U;
 
     alignas(8) std::array<uint8_t, k_max_block_size> data_block{};
     alignas(8) std::array<uint8_t, k_max_block_size> meta_block{};
@@ -35,9 +36,10 @@ struct ext_arena
     alignas(8) std::array<uint8_t, k_max_block_size> indirect_3{};
     alignas(8) std::array<uint8_t, k_max_block_size> dir_block{};
     alignas(8) std::array<uint8_t, k_superblock_size> superblock_buf{};
+    std::array<jbd2_revoke_entry, k_max_jbd2_revokes> jbd2_revokes{};
 };
 
-/// Native ext2 (full RW) and ext4 (RO extents, 64-bit BGD, CRC32c, JBD2 detection) backend.
+/// Native ext2/ext4 (RW extents, 64-bit BGD, CRC32c, JBD2 journal replay) backend.
 class ext_volume final : public fs::filesystem_backend
 {
 public:
@@ -54,6 +56,7 @@ public:
     [[nodiscard]] bool is_mounted() const noexcept override;
 
     [[nodiscard]] core::error format(partition::destructive_authorization auth) noexcept override;
+    [[nodiscard]] core::error format_ext4(partition::destructive_authorization auth) noexcept;
 
     [[nodiscard]] core::result<fs::space_info> statvfs() noexcept override;
     [[nodiscard]] core::result<fs::file_status> stat(std::string_view path) noexcept override;
@@ -118,6 +121,8 @@ private:
 
     // ── Low-level block & superblock I/O ─────────────────────────────────────
 
+    [[nodiscard]] core::error format_impl(partition::destructive_authorization auth,
+                                          bool ext4_mode) noexcept;
     [[nodiscard]] core::error read_bytes_raw(uint64_t byte_offset,
                                              std::span<uint8_t> out) noexcept;
     [[nodiscard]] core::error write_bytes_raw(uint64_t byte_offset,
@@ -129,6 +134,7 @@ private:
     [[nodiscard]] core::error flush_superblock() noexcept;
     [[nodiscard]] core::error validate_backup_superblock() noexcept;
     [[nodiscard]] core::error inspect_journal() noexcept;
+    [[nodiscard]] core::error replay_journal() noexcept;
 
     // ── Block group descriptors & bitmaps ────────────────────────────────────
 
@@ -144,8 +150,13 @@ private:
 
     // ── Inode I/O & block mapping ────────────────────────────────────────────
 
+    void init_new_inode(inode& ino, uint16_t mode, bool use_extents) const noexcept;
+    [[nodiscard]] uint16_t extent_leaf_max_entries() const noexcept;
+
     [[nodiscard]] core::error read_inode(uint32_t ino, inode& out) noexcept;
-    [[nodiscard]] core::error write_inode(uint32_t ino, const inode& ino_data) noexcept;
+    [[nodiscard]] core::error write_inode(uint32_t ino,
+                                          const inode& ino_data,
+                                          bool clear_extra = false) noexcept;
 
     [[nodiscard]] core::error map_extent_block(const inode& ino,
                                                uint32_t lblock,
@@ -156,11 +167,27 @@ private:
     [[nodiscard]] core::error map_block(const inode& ino,
                                         uint32_t lblock,
                                         uint64_t& out_phys) noexcept;
+    [[nodiscard]] core::error extent_get_or_alloc_block(uint32_t ino_num,
+                                                        inode& ino,
+                                                        uint32_t lblock,
+                                                        uint32_t& out_phys) noexcept;
     [[nodiscard]] core::error get_or_alloc_block(uint32_t ino_num,
                                                  inode& ino,
                                                  uint32_t lblock,
                                                  uint32_t& out_phys) noexcept;
-    [[nodiscard]] core::error free_inode_blocks_from(inode& ino, uint32_t first_lblock) noexcept;
+    [[nodiscard]] core::error free_extent_node(uint32_t ino_num,
+                                               const inode& ino,
+                                               uint64_t node_blk,
+                                               uint16_t expected_depth,
+                                               uint32_t first_lblock,
+                                               uint32_t& freed_512_sectors,
+                                               bool& node_emptied) noexcept;
+    [[nodiscard]] core::error free_extent_blocks_from(uint32_t ino_num,
+                                                      inode& ino,
+                                                      uint32_t first_lblock) noexcept;
+    [[nodiscard]] core::error free_inode_blocks_from(uint32_t ino_num,
+                                                     inode& ino,
+                                                     uint32_t first_lblock) noexcept;
     [[nodiscard]] core::error free_indirect_tree(uint32_t block_num,
                                                  uint32_t level,
                                                  uint32_t first_idx_to_free,
@@ -182,7 +209,8 @@ private:
                                                inode& dir_ino,
                                                std::string_view name,
                                                uint32_t* out_removed_ino = nullptr) noexcept;
-    [[nodiscard]] core::error dir_update_entry_inode(const inode& dir_ino,
+    [[nodiscard]] core::error dir_update_entry_inode(uint32_t dir_ino_num,
+                                                     const inode& dir_ino,
                                                      std::string_view name,
                                                      uint32_t new_ino,
                                                      uint8_t new_ft) noexcept;
