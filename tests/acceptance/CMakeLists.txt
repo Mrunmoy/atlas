@@ -4,6 +4,7 @@
 atlas_add_test_executable(test_atlas_acceptance
     SOURCES
         test_chaos_acceptance.cpp
+        test_daq_streaming.cpp
         test_stall_isolation.cpp
     DEPS
         atlas::adapters

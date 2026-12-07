@@ -7,6 +7,7 @@
 #include "atlas/adapters/external_fs_adapter.hpp"
 #include "atlas/adapters/zephyr_vfs_adapter.hpp"
 #include "atlas/api/profile.hpp"
+#include "atlas/block/async_transfer_machine.hpp"
 #include "atlas/cache/block_cache.hpp"
 #include "atlas/compat/bounded_heap.hpp"
 #include "atlas/posix/fd_table.hpp"
@@ -99,6 +100,9 @@ int verify_strict_templates_zero_alloc(fs::filesystem_backend& backend,
     adapters::external_fs_ops ops{};
     adapters::external_fs_backend ext(ops, nullptr);
     (void)ext.capabilities();
+
+    block::async_block_transfer async_xfer;
+    (void)async_xfer.poll();
 
     (void)vfs.unmount("/", true);
     return 0;
