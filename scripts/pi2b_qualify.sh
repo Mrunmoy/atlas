@@ -72,8 +72,8 @@ INC=(
   -I"\$REPO/vendor/miniz"
 )
 DEFS=(-DATLAS_PROFILE_STRICT=1 -DATLAS_ALLOW_HEAP=0 -DLFS_NO_MALLOC -DLFS_NO_DEBUG -DLFS_NO_WARN -DLFS_NO_ERROR -DLFS_NO_ASSERT -DLFS_NAME_MAX=63 -DMINIZ_NO_STDIO -DMINIZ_NO_TIME -DMINIZ_NO_ARCHIVE_APIS -DMINIZ_NO_ARCHIVE_WRITING_APIS)
-CXXFLAGS=(-std=c++20 -O2 -march=armv7-a -mtune=cortex-a7 -pthread -Wall -Wextra -Wno-unused-parameter)
-CFLAGS=(-O2 -march=armv7-a -mtune=cortex-a7)
+CXXFLAGS=(-std=c++20 -O2 -mcpu=cortex-a7 -mfpu=neon-vfpv4 -pthread -Wall -Wextra -Wno-unused-parameter)
+CFLAGS=(-O2 -mcpu=cortex-a7 -mfpu=neon-vfpv4)
 
 C_SRCS=(
   "\$REPO/vendor/littlefs/lfs.c" "\$REPO/vendor/littlefs/lfs_util.c"
