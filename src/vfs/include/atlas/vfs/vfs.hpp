@@ -93,10 +93,12 @@ class vfs_instance
 public:
     explicit vfs_instance(core::mutex_interface* table_mutex = nullptr,
                           observability::storage_metrics* metrics = nullptr,
-                          const core::monotonic_clock* clk = nullptr) noexcept
+                          const core::monotonic_clock* clk = nullptr,
+                          core::condvar_interface* quiesce_cv = nullptr) noexcept
         : m_table_mtx(table_mutex)
         , m_metrics(metrics)
         , m_clk(clk)
+        , m_quiesce_cv(quiesce_cv)
     {
     }
 
@@ -215,13 +217,16 @@ public:
         }
 
         // Wait for any already-in-flight operations on this mount to release their leases
-        // before unmounting or returning to the caller (prevents use-after-free on teardown).
-        for (;;)
+        // via the execution PAL (never busy-spins on preemptive RTOSes; returns busy on bare metal).
         {
             const core::scoped_lock tguard(m_table_mtx);
-            if (m_mounts[idx].in_flight == 0U)
+            while (m_mounts[idx].in_flight > 0U)
             {
-                break;
+                if (!wait_quiesce_locked())
+                {
+                    m_mounts[idx].unmounting.store(false, std::memory_order_release);
+                    return core::error::busy;
+                }
             }
         }
 
@@ -559,24 +564,32 @@ public:
         }
 
         // Phase 2: drain all already-in-flight read/write/seek/truncate/sync ops on this slot
-        // BEFORE calling backend->close(bh) so a stale op can never hit a reused backend handle.
-        for (;;)
+        // via the execution PAL BEFORE calling backend->close(bh) (priority-safe, no busy-spin).
         {
             const core::scoped_lock tguard(m_table_mtx);
             file_slot& slot = m_files[h.slot];
-            if (slot.in_flight == 0U)
+            while (slot.in_flight > 0U)
             {
-                // Pin slot.in_flight while backend->close() runs so invalidate/reuse cannot steal it.
-                ++slot.in_flight;
-                mount_slot& ms = m_mounts[midx];
-                backend = ms.backend;
-                vmtx = ms.volume_mtx;
-                bh = slot.backend_h;
-                removed = !slot.active || !slot.ready ||
-                          ms.removed.load(std::memory_order_acquire) ||
-                          ms.unmounting.load(std::memory_order_acquire) || !ms.active;
-                break;
+                if (!wait_quiesce_locked())
+                {
+                    // Single-threaded bare-metal reentrant close while op in-flight: undo cleanly.
+                    slot.closing = false;
+                    if (m_mounts[midx].in_flight > 0U)
+                    {
+                        --m_mounts[midx].in_flight;
+                    }
+                    return core::error::busy;
+                }
             }
+            // Pin slot.in_flight while backend->close() runs so invalidate/reuse cannot steal it.
+            ++slot.in_flight;
+            mount_slot& ms = m_mounts[midx];
+            backend = ms.backend;
+            vmtx = ms.volume_mtx;
+            bh = slot.backend_h;
+            removed = !slot.active || !slot.ready ||
+                      ms.removed.load(std::memory_order_acquire) ||
+                      ms.unmounting.load(std::memory_order_acquire) || !ms.active;
         }
 
         core::error cerr = core::error::ok;
@@ -611,6 +624,7 @@ public:
             {
                 --ms.in_flight;
             }
+            notify_quiesce_locked();
         }
         return cerr;
     }
@@ -1120,6 +1134,7 @@ public:
             {
                 --m_mounts[midx].in_flight;
             }
+            notify_quiesce_locked();
         }
         return res;
     }
@@ -1144,22 +1159,29 @@ public:
             ++slot.generation;
             ++m_mounts[midx].in_flight;
         }
-        for (;;)
         {
             const core::scoped_lock tguard(m_table_mtx);
             dir_slot& slot = m_dirs[h.slot];
-            if (slot.in_flight == 0U)
+            while (slot.in_flight > 0U)
             {
-                ++slot.in_flight;
-                mount_slot& ms = m_mounts[midx];
-                backend = ms.backend;
-                vmtx = ms.volume_mtx;
-                bh = slot.backend_h;
-                removed = !slot.active || !slot.ready ||
-                          ms.removed.load(std::memory_order_acquire) ||
-                          ms.unmounting.load(std::memory_order_acquire) || !ms.active;
-                break;
+                if (!wait_quiesce_locked())
+                {
+                    slot.closing = false;
+                    if (m_mounts[midx].in_flight > 0U)
+                    {
+                        --m_mounts[midx].in_flight;
+                    }
+                    return core::error::busy;
+                }
             }
+            ++slot.in_flight;
+            mount_slot& ms = m_mounts[midx];
+            backend = ms.backend;
+            vmtx = ms.volume_mtx;
+            bh = slot.backend_h;
+            removed = !slot.active || !slot.ready ||
+                      ms.removed.load(std::memory_order_acquire) ||
+                      ms.unmounting.load(std::memory_order_acquire) || !ms.active;
         }
         core::error err = core::error::ok;
         if (!removed && backend != nullptr)
@@ -1192,6 +1214,7 @@ public:
             {
                 --ms.in_flight;
             }
+            notify_quiesce_locked();
         }
         return err;
     }
@@ -1474,6 +1497,7 @@ private:
         {
             --m_mounts[lease.mount_idx].in_flight;
         }
+        notify_quiesce_locked();
     }
 
     [[nodiscard]] core::error acquire_mount_lease(
@@ -1515,6 +1539,32 @@ private:
         {
             --m_mounts[mount_idx].in_flight;
         }
+        notify_quiesce_locked();
+    }
+
+    [[nodiscard]] bool wait_quiesce_locked() noexcept
+    {
+        if (m_table_mtx == nullptr)
+        {
+            return false;
+        }
+        if (m_quiesce_cv != nullptr)
+        {
+            m_quiesce_cv->wait(*m_table_mtx);
+            return true;
+        }
+        m_table_mtx->unlock();
+        m_table_mtx->yield();
+        m_table_mtx->lock();
+        return true;
+    }
+
+    void notify_quiesce_locked() noexcept
+    {
+        if (m_quiesce_cv != nullptr)
+        {
+            m_quiesce_cv->notify_all();
+        }
     }
 
     [[nodiscard]] bool has_delete_conflict_locked(std::size_t mount_idx,
@@ -1550,6 +1600,8 @@ private:
             if (slot.active && slot.mount_idx == mount_idx)
             {
                 slot.active = false;
+                slot.closing = false;
+                slot.ready = false;
                 ++slot.generation;
             }
         }
@@ -1559,6 +1611,7 @@ private:
     mutable core::mutex_interface* m_table_mtx{nullptr};
     observability::storage_metrics* m_metrics{nullptr};
     const core::monotonic_clock* m_clk{nullptr};
+    core::condvar_interface* m_quiesce_cv{nullptr};
     std::array<mount_slot, MaxMounts> m_mounts{};
     std::array<file_slot, MaxOpenFiles> m_files{};
     std::array<dir_slot, MaxOpenDirs> m_dirs{};

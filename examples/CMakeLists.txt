@@ -27,3 +27,8 @@ atlas_add_example(example_async_scheduler
     async_scheduler/main.cpp
     atlas::adapters atlas::scheduler atlas::littlefs atlas::sim
 )
+
+atlas_add_example(example_api_switching
+    api_switching/main.cpp
+    atlas::api atlas::littlefs atlas::sim
+)

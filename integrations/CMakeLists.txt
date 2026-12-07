@@ -64,6 +64,7 @@ add_executable(atlas_integration_freertos freertos/test_freertos_posix.cpp)
 target_link_libraries(atlas_integration_freertos PRIVATE
     freertos_kernel
     atlas::adapters
+    atlas::compat_syscalls
     atlas::littlefs
     atlas::sim
     atlas::vfs

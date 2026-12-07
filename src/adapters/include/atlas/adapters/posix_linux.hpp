@@ -14,6 +14,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <mutex>
 #include <thread>
 
@@ -44,8 +45,31 @@ public:
         m_mtx.unlock();
     }
 
+    void yield() noexcept override
+    {
+        std::this_thread::yield();
+    }
+
 private:
     std::timed_mutex m_mtx;
+};
+
+/// POSIX/C++20 std::condition_variable_any implementing atlas::core::condvar_interface.
+class posix_condvar final : public core::condvar_interface
+{
+public:
+    void wait(core::mutex_interface& locked_mtx) noexcept override
+    {
+        m_cv.wait(locked_mtx);
+    }
+
+    void notify_all() noexcept override
+    {
+        m_cv.notify_all();
+    }
+
+private:
+    std::condition_variable_any m_cv;
 };
 
 /// POSIX CLOCK_MONOTONIC microsecond clock.

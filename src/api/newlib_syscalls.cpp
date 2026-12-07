@@ -49,17 +49,35 @@ struct sys_fd_slot
     core::fixed_string<fs::k_max_path_len> path{};
 };
 
-std::atomic_flag g_sys_lock = ATOMIC_FLAG_INIT;
+std::atomic<core::mutex_interface*> g_sys_mtx{nullptr};
 
-struct scoped_sys_lock
+/// Priority-safe RAII lock delegating to the caller-injected RTOS/POSIX mutex_interface
+/// (no-op when nullptr during single-threaded bare-metal or early CRT startup).
+class scoped_sys_lock
 {
+public:
     scoped_sys_lock() noexcept
+        : m_mtx(g_sys_mtx.load(std::memory_order_acquire))
     {
-        while (g_sys_lock.test_and_set(std::memory_order_acquire))
+        if (m_mtx != nullptr)
         {
+            m_mtx->lock();
         }
     }
-    ~scoped_sys_lock() noexcept { g_sys_lock.clear(std::memory_order_release); }
+
+    scoped_sys_lock(const scoped_sys_lock&) = delete;
+    scoped_sys_lock& operator=(const scoped_sys_lock&) = delete;
+
+    ~scoped_sys_lock() noexcept
+    {
+        if (m_mtx != nullptr)
+        {
+            m_mtx->unlock();
+        }
+    }
+
+private:
+    core::mutex_interface* m_mtx;
 };
 
 const vfs_bridge* g_bridge = nullptr;
@@ -144,7 +162,8 @@ void set_err(int* out_errno, int val) noexcept
 
 void register_syscall_bridge(const vfs_bridge* bridge,
                              uint8_t* sbrk_arena_base,
-                             std::size_t sbrk_arena_bytes) noexcept
+                             std::size_t sbrk_arena_bytes,
+                             core::mutex_interface* sys_mutex) noexcept
 {
     const vfs_bridge* prev_bridge = nullptr;
     std::array<vfs::file_handle, k_max_sys_fds> to_close{};
@@ -167,6 +186,10 @@ void register_syscall_bridge(const vfs_bridge* bridge,
             g_sbrk_base = sbrk_arena_base;
             g_sbrk_size = sbrk_arena_bytes;
             g_sbrk_pos = 0U;
+        }
+        if (sys_mutex != nullptr || bridge == nullptr)
+        {
+            g_sys_mtx.store(sys_mutex, std::memory_order_release);
         }
     }
     if (prev_bridge != nullptr && prev_bridge->valid())

@@ -7,6 +7,7 @@
 #include "atlas/cache/block_cache.hpp"
 #include "atlas/core/crc.hpp"
 #include "atlas/fat/fat_volume.hpp"
+#include "atlas/hfsplus/hfsplus_backend.hpp"
 #include "atlas/littlefs/littlefs_volume.hpp"
 #include "atlas/sim/ram_block_device.hpp"
 #include "atlas/vfs/vfs.hpp"
@@ -18,6 +19,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <random>
 #include <string>
 #include <thread>
@@ -171,15 +173,28 @@ int main(int argc, char** argv)
         return 1;
     }
 
+    std::vector<uint8_t> hfs_mem(8192U * 512U, 0U);
+    sim::span_ram_block_device ram_hfs(hfs_mem);
+    auto hfs_arena = std::make_unique<hfsplus::hfsplus_arena>();
+    auto hfs_vol = std::make_unique<hfsplus::hfsplus_backend>(ram_hfs, *hfs_arena, false);
+    if (hfs_vol->raw_volume().format(false, true) != hfsplus::k_fs_ok)
+    {
+        std::fprintf(stderr, "Failed to format HFS+\n");
+        return 1;
+    }
+
     adapters::posix_mutex tbl_mtx;
+    adapters::posix_condvar quiesce_cv;
     adapters::posix_mutex lfs_mtx;
     adapters::posix_mutex fat_mtx;
+    adapters::posix_mutex hfs_mtx;
     adapters::posix_monotonic_clock clk;
     observability::storage_metrics metrics;
 
-    vfs::vfs_instance<4U, 64U, 16U> vfs(&tbl_mtx, &metrics, &clk);
+    vfs::vfs_instance<4U, 64U, 16U> vfs(&tbl_mtx, &metrics, &clk, &quiesce_cv);
     if (vfs.mount("/lfs", lfs, vfs::mount_options{.volume_mutex = &lfs_mtx}) != core::error::ok ||
-        vfs.mount("/fat", fat_vol, vfs::mount_options{.volume_mutex = &fat_mtx}) != core::error::ok)
+        vfs.mount("/fat", fat_vol, vfs::mount_options{.volume_mutex = &fat_mtx}) != core::error::ok ||
+        vfs.mount("/hfs", *hfs_vol, vfs::mount_options{.volume_mutex = &hfs_mtx}) != core::error::ok)
     {
         std::fprintf(stderr, "Failed to mount soak volumes\n");
         return 1;
@@ -232,8 +247,16 @@ int main(int argc, char** argv)
     {
         threads.emplace_back([&, tid]() {
             std::mt19937 rng(seed ^ static_cast<uint32_t>(tid * 2654435761U));
-            const bool on_fat = (tid % 2) == 1;
-            const char* prefix = on_fat ? "/fat" : "/lfs";
+            const char* prefix = "/lfs";
+            if (num_threads >= 3)
+            {
+                const int bucket = tid % 3;
+                prefix = (bucket == 0) ? "/lfs" : ((bucket == 1) ? "/fat" : "/hfs");
+            }
+            else if ((tid % 2) == 1)
+            {
+                prefix = "/fat";
+            }
 
             for (int iter = 0; (duration_seconds > 0U) ? (std::chrono::steady_clock::now() < deadline)
                                                        : (iter < ops_per_thread);
@@ -329,22 +352,25 @@ int main(int argc, char** argv)
     fault_lfs.set_enabled(false);
     const core::error sync_err = vfs.sync_all();
     const std::size_t leaked_handles = vfs.active_open_files();
+    uint32_t hfs_fsck_errs = 0U;
+    (void)hfs_vol->raw_volume().check(hfs_fsck_errs);
     (void)vfs.unmount("/lfs", false);
     (void)vfs.unmount("/fat", false);
+    (void)vfs.unmount("/hfs", false);
 
     std::printf(
         "atlas_soak: seed=0x%x threads=%d duration_s=%llu completed=%llu errors_handled=%llu "
-        "injected_storage_faults=%llu integrity_violations=%llu leaked_handles=%zu "
+        "injected_storage_faults=%llu integrity_violations=%llu hfs_fsck_errs=%u leaked_handles=%zu "
         "elapsed_ms=%.2f sync=%s\n",
         seed, num_threads, static_cast<unsigned long long>(duration_seconds),
         static_cast<unsigned long long>(completed.load()),
         static_cast<unsigned long long>(errors_handled.load()),
         static_cast<unsigned long long>(fault_lfs.faults()),
         static_cast<unsigned long long>(integrity_violations.load()),
-        leaked_handles, elapsed_ms,
+        hfs_fsck_errs, leaked_handles, elapsed_ms,
         (sync_err == core::error::ok) ? "ok" : "error");
 
-    return (integrity_violations.load() == 0U && leaked_handles == 0U &&
+    return (integrity_violations.load() == 0U && hfs_fsck_errs == 0U && leaked_handles == 0U &&
             sync_err == core::error::ok && (fault_every == 0U || fault_lfs.faults() > 0U))
                ? 0
                : 1;

@@ -82,9 +82,52 @@ public:
         }
     }
 
+    void yield() noexcept override
+    {
+        vTaskDelay(1);
+    }
+
 private:
     StaticSemaphore_t m_storage{};
     SemaphoreHandle_t m_handle{nullptr};
+};
+
+/// Static-storage priority-safe FreeRTOS quiescence condvar (zero dynamic allocation).
+/// Blocks waiting tasks on a static binary semaphore (with 1-tick safety bound) so lower-priority
+/// in-flight tasks are immediately scheduled on single-core preemptive FreeRTOS.
+class freertos_condvar final : public core::condvar_interface
+{
+public:
+    freertos_condvar() noexcept
+        : m_sem(xSemaphoreCreateBinaryStatic(&m_storage))
+    {
+    }
+
+    void wait(core::mutex_interface& locked_mtx) noexcept override
+    {
+        locked_mtx.unlock();
+        if (m_sem != nullptr)
+        {
+            (void)xSemaphoreTake(m_sem, 1);
+        }
+        else
+        {
+            vTaskDelay(1);
+        }
+        locked_mtx.lock();
+    }
+
+    void notify_all() noexcept override
+    {
+        if (m_sem != nullptr)
+        {
+            (void)xSemaphoreGive(m_sem);
+        }
+    }
+
+private:
+    StaticSemaphore_t m_storage{};
+    SemaphoreHandle_t m_sem{nullptr};
 };
 #endif
 
@@ -118,8 +161,43 @@ public:
         (void)tx_mutex_put(&m_mtx);
     }
 
+    void yield() noexcept override
+    {
+        (void)tx_thread_sleep(1);
+    }
+
 private:
     TX_MUTEX m_mtx{};
+};
+
+/// Static-storage ThreadX quiescence condvar (zero dynamic allocation).
+class threadx_condvar final : public core::condvar_interface
+{
+public:
+    explicit threadx_condvar(char* name = const_cast<char*>("atlas_cv")) noexcept
+    {
+        (void)tx_semaphore_create(&m_sem, name, 0U);
+    }
+
+    ~threadx_condvar() noexcept
+    {
+        (void)tx_semaphore_delete(&m_sem);
+    }
+
+    void wait(core::mutex_interface& locked_mtx) noexcept override
+    {
+        locked_mtx.unlock();
+        (void)tx_semaphore_get(&m_sem, 1U);
+        locked_mtx.lock();
+    }
+
+    void notify_all() noexcept override
+    {
+        (void)tx_semaphore_ceiling_put(&m_sem, 1U);
+    }
+
+private:
+    TX_SEMAPHORE m_sem{};
 };
 #endif
 
@@ -153,8 +231,38 @@ public:
         (void)k_mutex_unlock(&m_mtx);
     }
 
+    void yield() noexcept override
+    {
+        k_sleep(K_MSEC(1));
+    }
+
 private:
     struct k_mutex m_mtx{};
+};
+
+/// Zephyr RTOS quiescence condvar adapter.
+class zephyr_condvar final : public core::condvar_interface
+{
+public:
+    zephyr_condvar() noexcept
+    {
+        k_sem_init(&m_sem, 0U, 1U);
+    }
+
+    void wait(core::mutex_interface& locked_mtx) noexcept override
+    {
+        locked_mtx.unlock();
+        (void)k_sem_take(&m_sem, K_MSEC(1));
+        locked_mtx.lock();
+    }
+
+    void notify_all() noexcept override
+    {
+        k_sem_give(&m_sem);
+    }
+
+private:
+    struct k_sem m_sem{};
 };
 
 /// Zephyr Disk Access block_device bridge (integrates with Zephyr's existing Disk Access API).

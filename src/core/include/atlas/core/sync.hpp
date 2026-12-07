@@ -24,6 +24,24 @@ public:
         return try_lock();
     }
     virtual void unlock() noexcept = 0;
+
+    /// Optional cooperative yield/sleep hint used when waiting for quiescence without a condvar.
+    /// On preemptive RTOSes, implementations should yield/sleep (e.g. `vTaskDelay(1)`) so lower-priority
+    /// tasks holding in-flight operations can complete without priority-inversion livelock.
+    virtual void yield() noexcept {}
+};
+
+/// Optional OS-injected condition/quiescence waiter for priority-safe blocking drains.
+/// `wait(locked_mtx)` must be called while holding `locked_mtx`; it releases `locked_mtx`,
+/// blocks until notified (never busy-spinning), and re-acquires `locked_mtx` before returning.
+class condvar_interface
+{
+public:
+    virtual void wait(mutex_interface& locked_mtx) noexcept = 0;
+    virtual void notify_all() noexcept = 0;
+
+protected:
+    ~condvar_interface() = default;
 };
 
 /// No-op mutex for single-threaded bare-metal configurations.

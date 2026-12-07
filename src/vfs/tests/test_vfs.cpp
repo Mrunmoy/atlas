@@ -182,12 +182,16 @@ TEST(RequestScheduler, PriorityOrderDeadlinesCancellationAndBounceSafety)
     scheduler::request_id id_bg{};
     scheduler::request_id id_hi{};
     scheduler::request_id id_exp{};
+    auto h_hi = vfs.open("/prio_hi.txt", fs::open_flags::read | fs::open_flags::write |
+                                             fs::open_flags::create | fs::open_flags::truncate);
+    ASSERT_TRUE(h_hi.has_value());
+
     scheduler::request_id id_can{};
     {
         const std::array<uint8_t, 4> bg_data{'B', 'G', '0', '1'};
         const std::array<uint8_t, 4> hi_data{'H', 'I', '0', '1'};
         id_bg = sched.submit_write(h.value(), bg_data, scheduler::priority::background).value();
-        id_hi = sched.submit_write(h.value(), hi_data, scheduler::priority::high).value();
+        id_hi = sched.submit_write(h_hi.value(), hi_data, scheduler::priority::high).value();
         id_exp = sched.submit_write(h.value(), bg_data, scheduler::priority::normal, 1500U).value();
         id_can = sched.submit_write(h.value(), bg_data, scheduler::priority::normal).value();
 
@@ -205,7 +209,7 @@ TEST(RequestScheduler, PriorityOrderDeadlinesCancellationAndBounceSafety)
     // Advance clock past id_exp's deadline (1500us)
     clk.set_us(2000U);
 
-    // Pump remaining 3 requests: id_hi runs first (priority::high -> "HI01" at offset 0)!
+    // Pump remaining 3 requests: id_hi (priority::high on independent handle h_hi) runs first!
     ASSERT_TRUE(sched.step_one());
     auto hi_res = sched.poll(id_hi);
     ASSERT_TRUE(hi_res.has_value());
@@ -216,19 +220,31 @@ TEST(RequestScheduler, PriorityOrderDeadlinesCancellationAndBounceSafety)
     ASSERT_TRUE(sched.step_one());
     EXPECT_FALSE(sched.step_one());
 
+    auto bg_res = sched.poll(id_bg);
+    ASSERT_TRUE(bg_res.has_value());
+    EXPECT_EQ(bg_res.value().state, scheduler::request_state::completed);
+
     auto exp_res = sched.poll(id_exp);
     ASSERT_TRUE(exp_res.has_value());
     EXPECT_EQ(exp_res.value().state, scheduler::request_state::timed_out);
     EXPECT_EQ(exp_res.value().err, core::error::timeout);
 
-    // Verify "HI01BG01" on disk (high priority ran before background!)
+    // Verify bounce-buffered payloads on both independent files
     ASSERT_TRUE(vfs.seek(h.value(), 0, fs::seek_origin::set).has_value());
     std::array<uint8_t, 8> readback{};
     auto rn = vfs.read(h.value(), readback);
     ASSERT_TRUE(rn.has_value());
     EXPECT_EQ(std::string_view(reinterpret_cast<const char*>(readback.data()), rn.value()),
-              "HI01BG01");
+              "BG01");
+
+    ASSERT_TRUE(vfs.seek(h_hi.value(), 0, fs::seek_origin::set).has_value());
+    auto rn_hi = vfs.read(h_hi.value(), readback);
+    ASSERT_TRUE(rn_hi.has_value());
+    EXPECT_EQ(std::string_view(reinterpret_cast<const char*>(readback.data()), rn_hi.value()),
+              "HI01");
+
     ASSERT_EQ(vfs.close(h.value()), core::error::ok);
+    ASSERT_EQ(vfs.close(h_hi.value()), core::error::ok);
 }
 
 } // namespace

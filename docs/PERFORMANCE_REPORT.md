@@ -80,4 +80,6 @@ Built with `arm-none-eabi-g++ 12.3.1` (`-Os -mcpu=cortex-m4 -mfloat-abi=hard`) a
 - **Short CI Regression (`--seed 0x2026 --threads 4 --ops 500 --fault-every 37`):** `completed=1772`, `errors_handled=228`, `injected_storage_faults=270`, `integrity_violations=0`, `leaked_handles=0`, `sync=ok`, `elapsed_ms=83.81`.
 - **Single Continuous 30-Minute Extended Soak (`DURATION_SECONDS=1800`, Release `-O3`, 4 threads, `--fault-every 53`, LittleFS fault-injected + FAT concurrent un-faulted, `build/soak_20261207_002148.log`):**
   - `completed=162,777,601`, `errors_handled=7,299,581`, `injected_storage_faults=7,830,184`, `integrity_violations=0`, `leaked_handles=0`, `elapsed_ms=1,800,158.35` (30.00 min), `sync=ok` (exit code 0).
-- **Overnight Soak Runner:** `tools/run_overnight_soak.sh` defaults to 8 hours (`28800 s`) with periodic progress logging.
+- **3-Filesystem Endurance Soak including Journaled HFS+ (`--seed 0x2026 --threads 6 --fault-every 53 --duration-seconds 60`, Release `-O3`, LittleFS fault-injected + FAT16 + journaled HFS+ concurrent):**
+  - `completed=4,119,883`, `errors_handled=169,022`, `injected_storage_faults=182,621`, `integrity_violations=0`, `hfs_fsck_errs=0`, `leaked_handles=0`, `elapsed_ms=60,016.62`, `sync=ok` (exit code 0).
+- **Overnight Soak Runner:** `tools/run_overnight_soak.sh` defaults to 8 hours (`28800 s`, now exercising LittleFS + FAT16 + journaled HFS+ with post-soak `hfs_plus_volume::check()`).

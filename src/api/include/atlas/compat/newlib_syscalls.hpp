@@ -110,11 +110,14 @@ template <typename VfsType>
     };
 }
 
-/// Bind a caller-owned `vfs_bridge` (and optional `bounded_heap` for `_sbrk_r`) to the
-/// Standard/Hybrid syscall shim. Pass `nullptr` to detach.
+/// Bind a caller-owned `vfs_bridge` (optional `_sbrk_r` arena and optional priority-safe
+/// `core::mutex_interface*` for multi-task RTOS builds) to the Standard/Hybrid syscall shim.
+/// Pass `bridge = nullptr` to detach. During early bare-metal CRT startup (`sys_mutex = nullptr`),
+/// locking is a zero-cost no-op.
 void register_syscall_bridge(const vfs_bridge* bridge,
                              uint8_t* sbrk_arena_base = nullptr,
-                             std::size_t sbrk_arena_bytes = 0U) noexcept;
+                             std::size_t sbrk_arena_bytes = 0U,
+                             core::mutex_interface* sys_mutex = nullptr) noexcept;
 
 /// Returns total bytes claimed from the caller-registered `_sbrk_r` arena (for runtime heap profiling).
 [[nodiscard]] std::size_t sbrk_used_bytes() noexcept;

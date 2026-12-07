@@ -218,6 +218,20 @@ public:
             int best_score = -1;
             uint64_t best_seq = UINT64_MAX;
 
+            auto compute_score = [&](const req_slot& slot) noexcept -> int {
+                int sc = static_cast<int>(slot.prio);
+                if (m_clk != nullptr && m_aging_threshold_us > 0U && now > slot.submit_us &&
+                    (now - slot.submit_us) >= m_aging_threshold_us)
+                {
+                    sc += 2;
+                }
+                return sc;
+            };
+
+            auto same_handle = [](vfs::file_handle a, vfs::file_handle b) noexcept -> bool {
+                return a.slot == b.slot && a.generation == b.generation;
+            };
+
             for (std::size_t i = 0; i < MaxRequests; ++i)
             {
                 const req_slot& s = m_slots[i];
@@ -225,16 +239,48 @@ public:
                 {
                     continue;
                 }
-                int score = static_cast<int>(s.prio);
-                // Anti-starvation aging: boost requests waiting past threshold
-                if (m_clk != nullptr && m_aging_threshold_us > 0U && now > s.submit_us &&
-                    (now - s.submit_us) >= m_aging_threshold_us)
+                // Enforce strict per-handle dependency ordering (write->write, write->read,
+                // read->write, write->sync, etc.): a request cannot overtake any older queued
+                // or in-flight request targeting the same file_handle.
+                bool blocked_by_older = false;
+                int inherited_score = compute_score(s);
+                for (std::size_t j = 0; j < MaxRequests; ++j)
                 {
-                    score += 2;
+                    if (j == i)
+                    {
+                        continue;
+                    }
+                    const req_slot& other = m_slots[j];
+                    if ((other.state != request_state::queued &&
+                         other.state != request_state::in_flight) ||
+                        !same_handle(other.fh, s.fh))
+                    {
+                        continue;
+                    }
+                    if (other.seq < s.seq)
+                    {
+                        blocked_by_older = true;
+                        break;
+                    }
+                    // Priority inheritance: boost the head of a handle's dependency chain
+                    // to the highest effective priority waiting behind it.
+                    if (other.state == request_state::queued)
+                    {
+                        const int dep_score = compute_score(other);
+                        if (dep_score > inherited_score)
+                        {
+                            inherited_score = dep_score;
+                        }
+                    }
                 }
-                if (score > best_score || (score == best_score && s.seq < best_seq))
+                if (blocked_by_older)
                 {
-                    best_score = score;
+                    continue;
+                }
+                if (inherited_score > best_score ||
+                    (inherited_score == best_score && s.seq < best_seq))
+                {
+                    best_score = inherited_score;
                     best_seq = s.seq;
                     chosen = i;
                 }

@@ -577,6 +577,149 @@ TEST(VfsEdgeCases, ConcurrentCloseAndHandleReuseNeverCorruptsNewFile)
     EXPECT_EQ(vfs.active_open_files(), 0U);
 }
 
+TEST(VfsEdgeCases, RequestSchedulerEnforcesMixedPriorityDependenciesAndPriorityInheritance)
+{
+    sim::static_ram_block_device<128U> disk;
+    littlefs::littlefs_volume lfs(disk);
+    ASSERT_EQ(lfs.format(partition::destructive_authorization::authorize()), core::error::ok);
+
+    adapters::posix_mutex tbl_mtx;
+    adapters::posix_mutex vol_mtx;
+    adapters::posix_mutex sched_mtx;
+    adapters::posix_condvar quiesce_cv;
+    vfs_instance<2U, 8U, 4U> vfs(&tbl_mtx, nullptr, nullptr, &quiesce_cv);
+    ASSERT_EQ(vfs.mount("/", lfs, mount_options{.volume_mutex = &vol_mtx}), core::error::ok);
+
+    auto h1 = vfs.open("/dep.bin", fs::open_flags::read | fs::open_flags::write |
+                                       fs::open_flags::create | fs::open_flags::truncate);
+    auto h2 = vfs.open("/other.bin", fs::open_flags::read | fs::open_flags::write |
+                                         fs::open_flags::create | fs::open_flags::truncate);
+    ASSERT_TRUE(h1.has_value());
+    ASSERT_TRUE(h2.has_value());
+
+    scheduler::request_scheduler<decltype(vfs), 16U, 64U> sched(vfs, &sched_mtx);
+
+    std::vector<int> exec_order;
+    auto record_cb = [](void* ctx, scheduler::request_id, scheduler::completion_result) noexcept {
+        // Not used directly; per-tag callback wrapper below records exact completion order.
+        (void)ctx;
+    };
+    (void)record_cb;
+
+    struct tag_ctx
+    {
+        std::vector<int>* log;
+        int tag;
+    };
+    auto tag_cb = [](void* v, scheduler::request_id, scheduler::completion_result) noexcept {
+        auto* c = static_cast<tag_ctx*>(v);
+        c->log->push_back(c->tag);
+    };
+
+    tag_ctx c_w1{&exec_order, 1};
+    tag_ctx c_other{&exec_order, 99};
+    tag_ctx c_w2{&exec_order, 2};
+    tag_ctx c_sync{&exec_order, 3};
+
+    const std::array<uint8_t, 5> first = {'F', 'I', 'R', 'S', 'T'};
+    const std::array<uint8_t, 6> second = {'S', 'E', 'C', 'O', 'N', 'D'};
+    const std::array<uint8_t, 3> other = {'O', 'T', 'H'};
+
+    // Submit: background write1(h1), normal write(h2), critical write2(h1), critical sync(h1)
+    auto r1 = sched.submit_write(h1.value(), first, scheduler::priority::background, 0U, tag_cb, &c_w1);
+    auto ro = sched.submit_write(h2.value(), other, scheduler::priority::normal, 0U, tag_cb, &c_other);
+    auto r2 = sched.submit_write(h1.value(), second, scheduler::priority::critical, 0U, tag_cb, &c_w2);
+    auto rs = sched.submit_sync(h1.value(), scheduler::priority::critical, 0U, tag_cb, &c_sync);
+    ASSERT_TRUE(r1.has_value() && ro.has_value() && r2.has_value() && rs.has_value());
+
+    while (sched.step_one())
+    {
+    }
+    ASSERT_TRUE(sched.poll(r1.value(), true).has_value());
+    ASSERT_TRUE(sched.poll(ro.value(), true).has_value());
+    ASSERT_TRUE(sched.poll(r2.value(), true).has_value());
+    ASSERT_TRUE(sched.poll(rs.value(), true).has_value());
+
+    // Priority inheritance + dependency ordering:
+    // w1 (background) inherited critical priority from w2/sync -> ran BEFORE unrelated normal h2!
+    // Exact execution order must be: [1 (w1), 2 (w2), 3 (sync), 99 (other)]
+    ASSERT_EQ(exec_order.size(), 4U);
+    EXPECT_EQ(exec_order[0], 1);
+    EXPECT_EQ(exec_order[1], 2);
+    EXPECT_EQ(exec_order[2], 3);
+    EXPECT_EQ(exec_order[3], 99);
+
+    // Verify exact on-disk file content is "FIRSTSECOND" (never reordered to "SECONDFIRST")
+    ASSERT_TRUE(vfs.seek(h1.value(), 0, fs::seek_origin::set).has_value());
+    std::array<uint8_t, 11> verify{};
+    auto nr = vfs.read(h1.value(), verify);
+    ASSERT_TRUE(nr.has_value());
+    EXPECT_EQ(nr.value(), 11U);
+    EXPECT_EQ(std::string_view(reinterpret_cast<const char*>(verify.data()), verify.size()),
+              "FIRSTSECOND");
+
+    // Verify cancellation of an older queued op immediately unblocks a newer dependent op
+    const std::array<uint8_t, 1> x = {'X'};
+    const std::array<uint8_t, 1> y = {'Y'};
+    auto rc1 = sched.submit_write(h2.value(), x, scheduler::priority::background);
+    auto rc2 = sched.submit_write(h2.value(), y, scheduler::priority::high);
+    ASSERT_TRUE(rc1.has_value() && rc2.has_value());
+    ASSERT_EQ(sched.cancel(rc1.value()), core::error::ok);
+    EXPECT_TRUE(sched.step_one());
+    auto p2 = sched.poll(rc2.value(), true);
+    ASSERT_TRUE(p2.has_value());
+    EXPECT_EQ(p2.value().state, scheduler::request_state::completed);
+    ASSERT_TRUE(sched.poll(rc1.value(), true).has_value());
+
+    // Multi-worker same-handle ordering: 2 concurrent workers draining 8 writes produce "01234567"
+    auto h3 = vfs.open("/mw.bin", fs::open_flags::read | fs::open_flags::write |
+                                      fs::open_flags::create | fs::open_flags::truncate);
+    ASSERT_TRUE(h3.has_value());
+    std::array<uint8_t, 8> digits = {'0', '1', '2', '3', '4', '5', '6', '7'};
+    std::array<scheduler::request_id, 8> ids{};
+    for (std::size_t i = 0; i < 8U; ++i)
+    {
+        // Alternate priorities to aggressively test dependency blocking across 2 worker threads
+        const auto prio = (i % 2U == 0U) ? scheduler::priority::background
+                                         : scheduler::priority::critical;
+        auto rid = sched.submit_write(h3.value(), std::span<const uint8_t>(&digits[i], 1U), prio);
+        ASSERT_TRUE(rid.has_value());
+        ids[i] = rid.value();
+    }
+    std::thread w_a([&]() {
+        while (sched.pending_count() > 0U)
+        {
+            (void)sched.step_one();
+            std::this_thread::yield();
+        }
+    });
+    std::thread w_b([&]() {
+        while (sched.pending_count() > 0U)
+        {
+            (void)sched.step_one();
+            std::this_thread::yield();
+        }
+    });
+    w_a.join();
+    w_b.join();
+    for (auto id : ids)
+    {
+        auto res = sched.poll(id, true);
+        ASSERT_TRUE(res.has_value());
+        EXPECT_EQ(res.value().state, scheduler::request_state::completed);
+    }
+    ASSERT_TRUE(vfs.seek(h3.value(), 0, fs::seek_origin::set).has_value());
+    std::array<uint8_t, 8> mw_out{};
+    auto mn = vfs.read(h3.value(), mw_out);
+    ASSERT_TRUE(mn.has_value());
+    EXPECT_EQ(std::string_view(reinterpret_cast<const char*>(mw_out.data()), mn.value()),
+              "01234567");
+
+    EXPECT_EQ(vfs.close(h1.value()), core::error::ok);
+    EXPECT_EQ(vfs.close(h2.value()), core::error::ok);
+    EXPECT_EQ(vfs.close(h3.value()), core::error::ok);
+}
+
 } // namespace
 
 } // namespace atlas::vfs
