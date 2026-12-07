@@ -27,6 +27,7 @@ target_link_libraries(atlas_soak PRIVATE
     atlas::littlefs
     atlas::fat
     atlas::hfsplus
+    atlas::exfat
     atlas::ext
     atlas::sim
 )

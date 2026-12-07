@@ -1,11 +1,20 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Mrunmoy <mrunmoy@gmail.com>
 /// @file atlas_soak.cpp
-/// @brief Reusable seeded multi-threaded soak and fault-injection stress runner for Atlas.
+/// @brief Reusable seeded multi-threaded 6-filesystem + VFS page-cache soak & fault-injection runner.
+///
+/// Exercises simultaneously in RAM-backed storage (zero host disk/SD wear):
+///   1. /lfs   - LittleFS with periodic injected storage I/O faults
+///   2. /fat   - FAT16 over write-back block_cache<32>
+///   3. /hfs   - Journaled HFS+ with VFS file-data page cache (write-back)
+///   4. /ext2  - Native ext2 (RW) with VFS file-data page cache (write-back)
+///   5. /ext4  - Native ext4 (RW, extents + 64-bit BGD + CRC32c) with VFS page cache (write-back)
+///   6. /exfat - Native Microsoft exFAT (NoFatChain + Allocation Bitmap + Up-Case Table)
 
 #include "atlas/adapters/posix_linux.hpp"
 #include "atlas/cache/block_cache.hpp"
 #include "atlas/core/crc.hpp"
+#include "atlas/exfat/exfat_volume.hpp"
 #include "atlas/ext/ext_volume.hpp"
 #include "atlas/fat/fat_volume.hpp"
 #include "atlas/hfsplus/hfsplus_backend.hpp"
@@ -109,16 +118,35 @@ private:
     std::atomic<uint64_t> m_faults{0U};
 };
 
+bool dump_image_to_file(const std::string& path, const std::vector<uint8_t>& img)
+{
+    if (path.empty())
+    {
+        return true;
+    }
+    std::FILE* f = std::fopen(path.c_str(), "wb");
+    if (f == nullptr)
+    {
+        return false;
+    }
+    const std::size_t w = std::fwrite(img.data(), 1U, img.size(), f);
+    std::fclose(f);
+    return w == img.size();
+}
+
 } // namespace
 
 int main(int argc, char** argv)
 {
     uint32_t seed = 0xA71A5U;
     int ops_per_thread = 500;
-    int num_threads = 4;
+    int num_threads = 6;
     uint32_t fault_every = 37U;
     uint64_t duration_seconds = 0U;
     uint64_t report_interval_s = 60U;
+    std::string profile = "desktop";
+    std::string dump_ext4_path{};
+    std::string dump_exfat_path{};
 
     for (int i = 1; i + 1 < argc; i += 2)
     {
@@ -147,7 +175,28 @@ int main(int argc, char** argv)
         {
             report_interval_s = std::strtoull(argv[i + 1], nullptr, 0);
         }
+        else if (arg == "--profile")
+        {
+            profile = argv[i + 1];
+        }
+        else if (arg == "--dump-ext4")
+        {
+            dump_ext4_path = argv[i + 1];
+        }
+        else if (arg == "--dump-exfat")
+        {
+            dump_exfat_path = argv[i + 1];
+        }
     }
+
+    // Resource-bounded profile for 1 GiB RAM devices (e.g., Raspberry Pi 2 Model B):
+    // Total RAM-backed volume memory: ~17 MiB (well within 713 MiB free RAM, zero swap/SD wear).
+    const bool compact = (profile == "pi2b" || profile == "compact");
+    const std::size_t fat_sectors = compact ? 8192U : 16384U;   // 4 MiB vs 8 MiB
+    const std::size_t hfs_sectors = compact ? 4096U : 8192U;    // 2 MiB vs 4 MiB
+    const std::size_t ext2_sectors = compact ? 4096U : 8192U;   // 2 MiB vs 4 MiB
+    const std::size_t ext4_sectors = compact ? 4096U : 8192U;   // 2 MiB vs 4 MiB
+    const std::size_t exfat_sectors = compact ? 8192U : 16384U; // 4 MiB vs 8 MiB
 
     using namespace atlas;
 
@@ -163,7 +212,7 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    std::vector<uint8_t> fat_mem(16384U * 512U, 0U);
+    std::vector<uint8_t> fat_mem(fat_sectors * 512U, 0U);
     sim::span_ram_block_device ram_fat(fat_mem);
     cache::block_cache<32U> cache_fat(ram_fat, cache::cache_config{
                                                    .policy = cache::write_policy::write_back,
@@ -175,7 +224,7 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    std::vector<uint8_t> hfs_mem(8192U * 512U, 0U);
+    std::vector<uint8_t> hfs_mem(hfs_sectors * 512U, 0U);
     sim::span_ram_block_device ram_hfs(hfs_mem);
     auto hfs_arena = std::make_unique<hfsplus::hfsplus_arena>();
     auto hfs_vol = std::make_unique<hfsplus::hfsplus_backend>(ram_hfs, *hfs_arena, false);
@@ -185,47 +234,70 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    std::vector<uint8_t> ext_mem(8192U * 512U, 0U);
-    sim::span_ram_block_device ram_ext(ext_mem);
-    auto ext_arena = std::make_unique<ext::ext_arena>();
-    auto ext_vol = std::make_unique<ext::ext_volume>(ram_ext, *ext_arena);
-    if (ext_vol->format(partition::destructive_authorization::authorize()) != core::error::ok)
+    std::vector<uint8_t> ext2_mem(ext2_sectors * 512U, 0U);
+    sim::span_ram_block_device ram_ext2(ext2_mem);
+    auto ext2_arena = std::make_unique<ext::ext_arena>();
+    auto ext2_vol = std::make_unique<ext::ext_volume>(ram_ext2, *ext2_arena);
+    if (ext2_vol->format(partition::destructive_authorization::authorize()) != core::error::ok)
     {
         std::fprintf(stderr, "Failed to format ext2\n");
         return 1;
     }
 
+    std::vector<uint8_t> ext4_mem(ext4_sectors * 512U, 0U);
+    sim::span_ram_block_device ram_ext4(ext4_mem);
+    auto ext4_arena = std::make_unique<ext::ext_arena>();
+    auto ext4_vol = std::make_unique<ext::ext_volume>(ram_ext4, *ext4_arena);
+    if (ext4_vol->format_ext4(partition::destructive_authorization::authorize()) != core::error::ok)
+    {
+        std::fprintf(stderr, "Failed to format ext4\n");
+        return 1;
+    }
+
+    std::vector<uint8_t> exfat_mem(exfat_sectors * 512U, 0U);
+    sim::span_ram_block_device ram_exfat(exfat_mem);
+    auto exfat_arena = std::make_unique<exfat::exfat_arena>();
+    auto exfat_vol = std::make_unique<exfat::exfat_volume>(ram_exfat, *exfat_arena);
+    if (exfat_vol->format(partition::destructive_authorization::authorize()) != core::error::ok)
+    {
+        std::fprintf(stderr, "Failed to format exFAT\n");
+        return 1;
+    }
+
     adapters::posix_mutex tbl_mtx;
     adapters::posix_condvar quiesce_cv;
-    adapters::posix_mutex lfs_mtx;
-    adapters::posix_mutex fat_mtx;
-    adapters::posix_mutex hfs_mtx;
-    adapters::posix_mutex ext_mtx;
-    adapters::posix_mutex hfs_pc_mtx;
-    adapters::posix_condvar hfs_pc_cv;
-    adapters::posix_mutex ext_pc_mtx;
-    adapters::posix_condvar ext_pc_cv;
+    adapters::posix_mutex lfs_mtx, fat_mtx, hfs_mtx, ext2_mtx, ext4_mtx, exfat_mtx;
+    adapters::posix_mutex hfs_pc_mtx, ext2_pc_mtx, ext4_pc_mtx;
+    adapters::posix_condvar hfs_pc_cv, ext2_pc_cv, ext4_pc_cv;
     adapters::posix_monotonic_clock clk;
     observability::storage_metrics metrics;
 
     vfs::vfs_page_cache<16U, 512U> hfs_pcache(vfs::cache_policy::write_back,
                                               vfs::cache_backpressure::flush_when_full,
                                               &hfs_pc_mtx, &hfs_pc_cv);
-    vfs::vfs_page_cache<16U, 512U> ext_pcache(vfs::cache_policy::write_back,
-                                              vfs::cache_backpressure::flush_when_full,
-                                              &ext_pc_mtx, &ext_pc_cv);
+    vfs::vfs_page_cache<16U, 512U> ext2_pcache(vfs::cache_policy::write_back,
+                                               vfs::cache_backpressure::flush_when_full,
+                                               &ext2_pc_mtx, &ext2_pc_cv);
+    vfs::vfs_page_cache<16U, 512U> ext4_pcache(vfs::cache_policy::write_back,
+                                               vfs::cache_backpressure::flush_when_full,
+                                               &ext4_pc_mtx, &ext4_pc_cv);
 
-    vfs::vfs_instance<6U, 64U, 16U> vfs(&tbl_mtx, &metrics, &clk, &quiesce_cv);
+    vfs::vfs_instance<8U, 64U, 16U> vfs(&tbl_mtx, &metrics, &clk, &quiesce_cv);
     if (vfs.mount("/lfs", lfs, vfs::mount_options{.volume_mutex = &lfs_mtx}) != core::error::ok ||
         vfs.mount("/fat", fat_vol, vfs::mount_options{.volume_mutex = &fat_mtx}) != core::error::ok ||
         vfs.mount("/hfs", *hfs_vol,
                   vfs::mount_options{.volume_mutex = &hfs_mtx, .page_cache = &hfs_pcache}) !=
             core::error::ok ||
-        vfs.mount("/ext", *ext_vol,
-                  vfs::mount_options{.volume_mutex = &ext_mtx, .page_cache = &ext_pcache}) !=
+        vfs.mount("/ext2", *ext2_vol,
+                  vfs::mount_options{.volume_mutex = &ext2_mtx, .page_cache = &ext2_pcache}) !=
+            core::error::ok ||
+        vfs.mount("/ext4", *ext4_vol,
+                  vfs::mount_options{.volume_mutex = &ext4_mtx, .page_cache = &ext4_pcache}) !=
+            core::error::ok ||
+        vfs.mount("/exfat", *exfat_vol, vfs::mount_options{.volume_mutex = &exfat_mtx}) !=
             core::error::ok)
     {
-        std::fprintf(stderr, "Failed to mount soak volumes\n");
+        std::fprintf(stderr, "Failed to mount 6 soak volumes\n");
         return 1;
     }
 
@@ -252,10 +324,10 @@ int main(int argc, char** argv)
                 if (secs > 0U && (secs % report_interval_s) == 0U)
                 {
                     std::printf(
-                        "[soak +%llus/%llus] completed=%llu errors_handled=%llu "
+                        "[soak +%llus/%llus] profile=%s fs=6 completed=%llu errors_handled=%llu "
                         "injected_faults=%llu integrity_violations=%llu\n",
                         static_cast<unsigned long long>(secs),
-                        static_cast<unsigned long long>(duration_seconds),
+                        static_cast<unsigned long long>(duration_seconds), profile.c_str(),
                         static_cast<unsigned long long>(completed.load()),
                         static_cast<unsigned long long>(errors_handled.load()),
                         static_cast<unsigned long long>(fault_lfs.faults()),
@@ -270,34 +342,25 @@ int main(int argc, char** argv)
         });
     }
 
+    static constexpr std::array<const char*, 6U> k_mounts = {
+        "/lfs", "/fat", "/hfs", "/ext2", "/ext4", "/exfat",
+    };
+
     std::vector<std::thread> threads;
     threads.reserve(static_cast<std::size_t>(num_threads));
     for (int tid = 0; tid < num_threads; ++tid)
     {
         threads.emplace_back([&, tid]() {
             std::mt19937 rng(seed ^ static_cast<uint32_t>(tid * 2654435761U));
-            const char* prefix = "/lfs";
-            if (num_threads >= 4)
-            {
-                const int bucket = tid % 4;
-                prefix = (bucket == 0) ? "/lfs"
-                                       : ((bucket == 1) ? "/fat"
-                                                        : ((bucket == 2) ? "/hfs" : "/ext"));
-            }
-            else if (num_threads >= 3)
-            {
-                const int bucket = tid % 3;
-                prefix = (bucket == 0) ? "/lfs" : ((bucket == 1) ? "/fat" : "/hfs");
-            }
-            else if ((tid % 2) == 1)
-            {
-                prefix = "/fat";
-            }
 
             for (int iter = 0; (duration_seconds > 0U) ? (std::chrono::steady_clock::now() < deadline)
                                                        : (iter < ops_per_thread);
                  ++iter)
             {
+                // Rotate across all 6 filesystems so even 4 threads on Pi 2B hammer all 6 FS!
+                const char* prefix =
+                    k_mounts[(static_cast<std::size_t>(tid) + static_cast<std::size_t>(iter)) %
+                             k_mounts.size()];
                 const uint32_t slot = rng() % 12U;
                 const std::string p1 = std::string(prefix) + "/soak_worker_" + std::to_string(tid) +
                                        "_slot_" + std::to_string(slot) + ".dat";
@@ -393,22 +456,27 @@ int main(int argc, char** argv)
     (void)vfs.unmount("/lfs", false);
     (void)vfs.unmount("/fat", false);
     (void)vfs.unmount("/hfs", false);
-    (void)vfs.unmount("/ext", false);
+    (void)vfs.unmount("/ext2", false);
+    (void)vfs.unmount("/ext4", false);
+    (void)vfs.unmount("/exfat", false);
+
+    const bool dump_ok =
+        dump_image_to_file(dump_ext4_path, ext4_mem) && dump_image_to_file(dump_exfat_path, exfat_mem);
 
     std::printf(
-        "atlas_soak: seed=0x%x threads=%d duration_s=%llu completed=%llu errors_handled=%llu "
-        "injected_storage_faults=%llu integrity_violations=%llu hfs_fsck_errs=%u leaked_handles=%zu "
-        "elapsed_ms=%.2f sync=%s\n",
-        seed, num_threads, static_cast<unsigned long long>(duration_seconds),
+        "atlas_soak: profile=%s fs=6 seed=0x%x threads=%d duration_s=%llu completed=%llu "
+        "errors_handled=%llu injected_storage_faults=%llu integrity_violations=%llu "
+        "hfs_fsck_errs=%u leaked_handles=%zu elapsed_ms=%.2f sync=%s dump=%s\n",
+        profile.c_str(), seed, num_threads, static_cast<unsigned long long>(duration_seconds),
         static_cast<unsigned long long>(completed.load()),
         static_cast<unsigned long long>(errors_handled.load()),
         static_cast<unsigned long long>(fault_lfs.faults()),
         static_cast<unsigned long long>(integrity_violations.load()),
         hfs_fsck_errs, leaked_handles, elapsed_ms,
-        (sync_err == core::error::ok) ? "ok" : "error");
+        (sync_err == core::error::ok) ? "ok" : "error", dump_ok ? "ok" : "error");
 
     return (integrity_violations.load() == 0U && hfs_fsck_errs == 0U && leaked_handles == 0U &&
-            sync_err == core::error::ok && (fault_every == 0U || fault_lfs.faults() > 0U))
+            sync_err == core::error::ok && dump_ok && (fault_every == 0U || fault_lfs.faults() > 0U))
                ? 0
                : 1;
 }

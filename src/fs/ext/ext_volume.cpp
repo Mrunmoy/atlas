@@ -4117,7 +4117,7 @@ core::error ext_volume::destroy_inode_if_unlinked(uint32_t ino_num, inode& ino) 
     }
     ino.mode = 0U;
     ino.size = 0U;
-    ino.dtime = 1U;
+    ino.dtime = 1700000000U;
     ino.blocks_lo = 0U;
     ino.flags = 0U;
     ino.block = {};
