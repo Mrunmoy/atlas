@@ -111,16 +111,30 @@ template <typename VfsType>
 }
 
 /// Bind a caller-owned `vfs_bridge` (optional `_sbrk_r` arena and optional priority-safe
-/// `core::mutex_interface*` for multi-task RTOS builds) to the Standard/Hybrid syscall shim.
-/// Pass `bridge = nullptr` to detach. During early bare-metal CRT startup (`sys_mutex = nullptr`),
-/// locking is a zero-cost no-op.
+/// `core::mutex_interface*` + `core::condvar_interface*`) to the Standard/Hybrid syscall shim.
+///
+/// Lifecycle & synchronisation contract:
+/// - Synchronisation primitives (`sys_mutex`, `sys_cv`) must be configured at initialisation time
+///   before concurrent tasks invoke syscalls, and remain alive for the lifetime of the runtime.
+/// - Attempting to replace `sbrk_arena_base` while `sbrk_used_bytes() > 0` is rejected (preserving
+///   live heap allocations).
+/// - Pass `bridge = nullptr` (or call `unregister_syscall_bridge()`) to quiesce all in-flight
+///   syscalls, close open descriptors, and detach safely.
 void register_syscall_bridge(const vfs_bridge* bridge,
                              uint8_t* sbrk_arena_base = nullptr,
                              std::size_t sbrk_arena_bytes = 0U,
-                             core::mutex_interface* sys_mutex = nullptr) noexcept;
+                             core::mutex_interface* sys_mutex = nullptr,
+                             core::condvar_interface* sys_cv = nullptr) noexcept;
+
+/// Quiesce all in-flight syscalls, close open descriptors, and detach the active `vfs_bridge`.
+/// Safe to call from a dedicated teardown task once no further syscalls should proceed.
+void unregister_syscall_bridge() noexcept;
 
 /// Returns total bytes claimed from the caller-registered `_sbrk_r` arena (for runtime heap profiling).
 [[nodiscard]] std::size_t sbrk_used_bytes() noexcept;
+
+/// Returns the number of currently in-flight syscall operations (for lifecycle diagnostics/tests).
+[[nodiscard]] std::size_t syscall_in_flight_count() noexcept;
 
 /// Portable POSIX-style syscall entrypoints backed by the registered `vfs_bridge`.
 /// On Newlib targets (`__NEWLIB__`), `_open_r`, `_close_r`, `_read_r`, `_write_r`, `_lseek_r`,

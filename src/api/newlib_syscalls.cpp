@@ -45,46 +45,73 @@ constexpr int k_fd_base = 3;
 struct sys_fd_slot
 {
     bool in_use{false};
+    bool ready{false};
+    uint32_t bridge_gen{0U};
     vfs::file_handle vh{};
     core::fixed_string<fs::k_max_path_len> path{};
 };
 
-std::atomic<core::mutex_interface*> g_sys_mtx{nullptr};
-
-/// Priority-safe RAII lock delegating to the caller-injected RTOS/POSIX mutex_interface
-/// (no-op when nullptr during single-threaded bare-metal or early CRT startup).
-class scoped_sys_lock
-{
-public:
-    scoped_sys_lock() noexcept
-        : m_mtx(g_sys_mtx.load(std::memory_order_acquire))
-    {
-        if (m_mtx != nullptr)
-        {
-            m_mtx->lock();
-        }
-    }
-
-    scoped_sys_lock(const scoped_sys_lock&) = delete;
-    scoped_sys_lock& operator=(const scoped_sys_lock&) = delete;
-
-    ~scoped_sys_lock() noexcept
-    {
-        if (m_mtx != nullptr)
-        {
-            m_mtx->unlock();
-        }
-    }
-
-private:
-    core::mutex_interface* m_mtx;
-};
+// Init-time stable synchronisation primitives (never mutated while g_in_flight > 0 or active).
+core::mutex_interface* g_sys_mtx = nullptr;
+core::condvar_interface* g_sys_cv = nullptr;
 
 const vfs_bridge* g_bridge = nullptr;
+uint32_t g_bridge_gen = 1U;
+std::size_t g_in_flight = 0U;
+bool g_unregistering = false;
+
 std::array<sys_fd_slot, k_max_sys_fds> g_fds{};
 uint8_t* g_sbrk_base = nullptr;
 std::size_t g_sbrk_size = 0U;
 std::size_t g_sbrk_pos = 0U;
+
+void wait_sys_quiesce_locked() noexcept
+{
+    if (g_sys_mtx == nullptr)
+    {
+        return;
+    }
+    if (g_sys_cv != nullptr)
+    {
+        g_sys_cv->wait(*g_sys_mtx);
+    }
+    else
+    {
+        g_sys_mtx->unlock();
+        g_sys_mtx->yield();
+        g_sys_mtx->lock();
+    }
+}
+
+void notify_sys_quiesce_locked() noexcept
+{
+    if (g_sys_cv != nullptr)
+    {
+        g_sys_cv->notify_all();
+    }
+}
+
+/// RAII in-flight tracker for syscall bridge operations.
+struct scoped_in_flight
+{
+    bool active{false};
+    explicit scoped_in_flight(bool acquire_now = false) noexcept : active(acquire_now) {}
+    ~scoped_in_flight() noexcept
+    {
+        if (active)
+        {
+            const core::scoped_lock guard(g_sys_mtx);
+            if (g_in_flight > 0U)
+            {
+                --g_in_flight;
+            }
+            if (g_in_flight == 0U)
+            {
+                notify_sys_quiesce_locked();
+            }
+        }
+    }
+};
 
 [[nodiscard]] int map_error_to_errno(core::error e) noexcept
 {
@@ -160,37 +187,39 @@ void set_err(int* out_errno, int val) noexcept
 
 } // namespace
 
-void register_syscall_bridge(const vfs_bridge* bridge,
-                             uint8_t* sbrk_arena_base,
-                             std::size_t sbrk_arena_bytes,
-                             core::mutex_interface* sys_mutex) noexcept
+void unregister_syscall_bridge() noexcept
 {
     const vfs_bridge* prev_bridge = nullptr;
     std::array<vfs::file_handle, k_max_sys_fds> to_close{};
     std::size_t close_cnt = 0U;
     {
-        const scoped_sys_lock guard;
+        const core::scoped_lock guard(g_sys_mtx);
+        g_unregistering = true;
+        ++g_bridge_gen;
+        if (g_sys_mtx != nullptr)
+        {
+            while (g_in_flight > 0U)
+            {
+                wait_sys_quiesce_locked();
+            }
+        }
         prev_bridge = g_bridge;
         for (auto& s : g_fds)
         {
             if (s.in_use)
             {
-                to_close[close_cnt++] = s.vh;
+                if (s.ready)
+                {
+                    to_close[close_cnt++] = s.vh;
+                }
                 s.in_use = false;
+                s.ready = false;
+                s.bridge_gen = 0U;
                 s.path.clear();
             }
         }
-        g_bridge = bridge;
-        if (sbrk_arena_base != nullptr)
-        {
-            g_sbrk_base = sbrk_arena_base;
-            g_sbrk_size = sbrk_arena_bytes;
-            g_sbrk_pos = 0U;
-        }
-        if (sys_mutex != nullptr || bridge == nullptr)
-        {
-            g_sys_mtx.store(sys_mutex, std::memory_order_release);
-        }
+        g_bridge = nullptr;
+        g_unregistering = false;
     }
     if (prev_bridge != nullptr && prev_bridge->valid())
     {
@@ -201,10 +230,57 @@ void register_syscall_bridge(const vfs_bridge* bridge,
     }
 }
 
+void register_syscall_bridge(const vfs_bridge* bridge,
+                             uint8_t* sbrk_arena_base,
+                             std::size_t sbrk_arena_bytes,
+                             core::mutex_interface* sys_mutex,
+                             core::condvar_interface* sys_cv) noexcept
+{
+    if (bridge == nullptr && sbrk_arena_base == nullptr)
+    {
+        unregister_syscall_bridge();
+        return;
+    }
+
+    // Quiesce any previously active bridge before swapping.
+    if (g_bridge != nullptr)
+    {
+        unregister_syscall_bridge();
+    }
+
+    // Bind synchronisation primitives only while idle (init-time contract: g_in_flight == 0).
+    if (g_sys_mtx == nullptr && sys_mutex != nullptr)
+    {
+        g_sys_mtx = sys_mutex;
+    }
+    if (g_sys_cv == nullptr && sys_cv != nullptr)
+    {
+        g_sys_cv = sys_cv;
+    }
+
+    const core::scoped_lock guard(g_sys_mtx);
+    ++g_bridge_gen;
+    g_bridge = bridge;
+    g_unregistering = false;
+    // Prevent unsafe heap arena replacement while live runtime allocations exist!
+    if (sbrk_arena_base != nullptr && g_sbrk_pos == 0U)
+    {
+        g_sbrk_base = sbrk_arena_base;
+        g_sbrk_size = sbrk_arena_bytes;
+        g_sbrk_pos = 0U;
+    }
+}
+
 std::size_t sbrk_used_bytes() noexcept
 {
-    const scoped_sys_lock guard;
+    const core::scoped_lock guard(g_sys_mtx);
     return g_sbrk_pos;
+}
+
+std::size_t syscall_in_flight_count() noexcept
+{
+    const core::scoped_lock guard(g_sys_mtx);
+    return g_in_flight;
 }
 
 int atlas_sys_open(const char* path, int oflags, int* out_errno) noexcept
@@ -215,44 +291,73 @@ int atlas_sys_open(const char* path, int oflags, int* out_errno) noexcept
         return -1;
     }
     const vfs_bridge* bridge = nullptr;
+    uint32_t snap_gen = 0U;
     std::size_t slot = k_max_sys_fds;
     {
-        const scoped_sys_lock guard;
-        bridge = g_bridge;
-        if (bridge == nullptr || !bridge->valid())
+        const core::scoped_lock guard(g_sys_mtx);
+        if (g_unregistering || g_bridge == nullptr || !g_bridge->valid())
         {
             set_err(out_errno, ENODEV);
             return -1;
         }
+        bridge = g_bridge;
+        snap_gen = g_bridge_gen;
         for (std::size_t i = 0U; i < k_max_sys_fds; ++i)
         {
             if (!g_fds[i].in_use)
             {
                 slot = i;
-                g_fds[i].in_use = true; // Reserve atomically under lock
+                g_fds[i].in_use = true;
+                g_fds[i].ready = false;
+                g_fds[i].bridge_gen = snap_gen;
                 g_fds[i].vh = vfs::file_handle{};
                 g_fds[i].path.clear();
                 break;
             }
         }
+        if (slot == k_max_sys_fds)
+        {
+            set_err(out_errno, EMFILE);
+            return -1;
+        }
+        ++g_in_flight;
     }
-    if (slot == k_max_sys_fds)
-    {
-        set_err(out_errno, EMFILE);
-        return -1;
-    }
+
+    const scoped_in_flight inflight_guard(true);
     auto res = bridge->open_fn(bridge->ctx, path, decode_oflags(oflags));
     if (!res.has_value())
     {
-        const scoped_sys_lock guard;
-        g_fds[slot].in_use = false;
+        const core::scoped_lock guard(g_sys_mtx);
+        if (g_fds[slot].in_use && g_fds[slot].bridge_gen == snap_gen)
+        {
+            g_fds[slot].in_use = false;
+            g_fds[slot].ready = false;
+            g_fds[slot].bridge_gen = 0U;
+        }
         set_err(out_errno, map_error_to_errno(res.err()));
         return -1;
     }
+
+    bool stale_registration = false;
     {
-        const scoped_sys_lock guard;
-        g_fds[slot].vh = res.value();
-        (void)g_fds[slot].path.assign(path);
+        const core::scoped_lock guard(g_sys_mtx);
+        if (g_unregistering || g_bridge_gen != snap_gen || !g_fds[slot].in_use ||
+            g_fds[slot].bridge_gen != snap_gen)
+        {
+            stale_registration = true;
+        }
+        else
+        {
+            g_fds[slot].vh = res.value();
+            g_fds[slot].ready = true;
+            (void)g_fds[slot].path.assign(path);
+        }
+    }
+    if (stale_registration)
+    {
+        (void)bridge->close_fn(bridge->ctx, res.value());
+        set_err(out_errno, ENODEV);
+        return -1;
     }
     return k_fd_base + static_cast<int>(slot);
 }
@@ -266,25 +371,30 @@ int atlas_sys_close(int fd, int* out_errno) noexcept
     const vfs_bridge* bridge = nullptr;
     vfs::file_handle vh{};
     {
-        const scoped_sys_lock guard;
-        bridge = g_bridge;
-        if (bridge == nullptr || !bridge->valid())
+        const core::scoped_lock guard(g_sys_mtx);
+        if (g_unregistering || g_bridge == nullptr || !g_bridge->valid())
         {
             set_err(out_errno, ENODEV);
             return -1;
         }
         const int idx = fd - k_fd_base;
         if (idx < 0 || static_cast<std::size_t>(idx) >= k_max_sys_fds ||
-            !g_fds[static_cast<std::size_t>(idx)].in_use)
+            !g_fds[static_cast<std::size_t>(idx)].in_use ||
+            !g_fds[static_cast<std::size_t>(idx)].ready)
         {
             set_err(out_errno, EBADF);
             return -1;
         }
         auto& slot = g_fds[static_cast<std::size_t>(idx)];
+        bridge = g_bridge;
         vh = slot.vh;
         slot.in_use = false;
+        slot.ready = false;
+        slot.bridge_gen = 0U;
         slot.path.clear();
+        ++g_in_flight;
     }
+    const scoped_in_flight inflight_guard(true);
     const core::error err = bridge->close_fn(bridge->ctx, vh);
     if (err != core::error::ok)
     {
@@ -308,22 +418,26 @@ std::ptrdiff_t atlas_sys_read(int fd, void* buf, std::size_t count, int* out_err
     const vfs_bridge* bridge = nullptr;
     vfs::file_handle vh{};
     {
-        const scoped_sys_lock guard;
-        bridge = g_bridge;
-        if (bridge == nullptr || !bridge->valid() || bridge->read_fn == nullptr)
+        const core::scoped_lock guard(g_sys_mtx);
+        if (g_unregistering || g_bridge == nullptr || !g_bridge->valid() ||
+            g_bridge->read_fn == nullptr)
         {
             set_err(out_errno, ENODEV);
             return -1;
         }
         const int idx = fd - k_fd_base;
         if (idx < 0 || static_cast<std::size_t>(idx) >= k_max_sys_fds ||
-            !g_fds[static_cast<std::size_t>(idx)].in_use)
+            !g_fds[static_cast<std::size_t>(idx)].in_use ||
+            !g_fds[static_cast<std::size_t>(idx)].ready)
         {
             set_err(out_errno, EBADF);
             return -1;
         }
+        bridge = g_bridge;
         vh = g_fds[static_cast<std::size_t>(idx)].vh;
+        ++g_in_flight;
     }
+    const scoped_in_flight inflight_guard(true);
     auto res = bridge->read_fn(bridge->ctx, vh,
                                std::span<uint8_t>(static_cast<uint8_t*>(buf), count));
     if (!res.has_value())
@@ -348,22 +462,26 @@ std::ptrdiff_t atlas_sys_write(int fd, const void* buf, std::size_t count, int* 
     const vfs_bridge* bridge = nullptr;
     vfs::file_handle vh{};
     {
-        const scoped_sys_lock guard;
-        bridge = g_bridge;
-        if (bridge == nullptr || !bridge->valid() || bridge->write_fn == nullptr)
+        const core::scoped_lock guard(g_sys_mtx);
+        if (g_unregistering || g_bridge == nullptr || !g_bridge->valid() ||
+            g_bridge->write_fn == nullptr)
         {
             set_err(out_errno, ENODEV);
             return -1;
         }
         const int idx = fd - k_fd_base;
         if (idx < 0 || static_cast<std::size_t>(idx) >= k_max_sys_fds ||
-            !g_fds[static_cast<std::size_t>(idx)].in_use)
+            !g_fds[static_cast<std::size_t>(idx)].in_use ||
+            !g_fds[static_cast<std::size_t>(idx)].ready)
         {
             set_err(out_errno, EBADF);
             return -1;
         }
+        bridge = g_bridge;
         vh = g_fds[static_cast<std::size_t>(idx)].vh;
+        ++g_in_flight;
     }
+    const scoped_in_flight inflight_guard(true);
     auto res = bridge->write_fn(bridge->ctx, vh,
                                 std::span<const uint8_t>(static_cast<const uint8_t*>(buf), count));
     if (!res.has_value())
@@ -397,22 +515,26 @@ int64_t atlas_sys_lseek(int fd, int64_t offset, int whence, int* out_errno) noex
     const vfs_bridge* bridge = nullptr;
     vfs::file_handle vh{};
     {
-        const scoped_sys_lock guard;
-        bridge = g_bridge;
-        if (bridge == nullptr || !bridge->valid() || bridge->seek_fn == nullptr)
+        const core::scoped_lock guard(g_sys_mtx);
+        if (g_unregistering || g_bridge == nullptr || !g_bridge->valid() ||
+            g_bridge->seek_fn == nullptr)
         {
             set_err(out_errno, ENODEV);
             return -1;
         }
         const int idx = fd - k_fd_base;
         if (idx < 0 || static_cast<std::size_t>(idx) >= k_max_sys_fds ||
-            !g_fds[static_cast<std::size_t>(idx)].in_use)
+            !g_fds[static_cast<std::size_t>(idx)].in_use ||
+            !g_fds[static_cast<std::size_t>(idx)].ready)
         {
             set_err(out_errno, EBADF);
             return -1;
         }
+        bridge = g_bridge;
         vh = g_fds[static_cast<std::size_t>(idx)].vh;
+        ++g_in_flight;
     }
+    const scoped_in_flight inflight_guard(true);
     auto res = bridge->seek_fn(bridge->ctx, vh, offset, orig);
     if (!res.has_value())
     {
@@ -424,12 +546,25 @@ int64_t atlas_sys_lseek(int fd, int64_t offset, int whence, int* out_errno) noex
 
 int atlas_sys_stat(const char* path, sys_stat_info* out, int* out_errno) noexcept
 {
-    if (g_bridge == nullptr || !g_bridge->valid() || path == nullptr || out == nullptr)
+    if (path == nullptr || out == nullptr)
     {
         set_err(out_errno, EINVAL);
         return -1;
     }
-    auto res = g_bridge->stat_fn(g_bridge->ctx, path);
+    const vfs_bridge* bridge = nullptr;
+    {
+        const core::scoped_lock guard(g_sys_mtx);
+        if (g_unregistering || g_bridge == nullptr || !g_bridge->valid() ||
+            g_bridge->stat_fn == nullptr)
+        {
+            set_err(out_errno, ENODEV);
+            return -1;
+        }
+        bridge = g_bridge;
+        ++g_in_flight;
+    }
+    const scoped_in_flight inflight_guard(true);
+    auto res = bridge->stat_fn(bridge->ctx, path);
     if (!res.has_value())
     {
         set_err(out_errno, map_error_to_errno(res.err()));
@@ -443,27 +578,73 @@ int atlas_sys_stat(const char* path, sys_stat_info* out, int* out_errno) noexcep
 
 int atlas_sys_fstat(int fd, sys_stat_info* out, int* out_errno) noexcept
 {
-    const int idx = fd - k_fd_base;
-    if (idx < 0 || static_cast<std::size_t>(idx) >= k_max_sys_fds || !g_fds[static_cast<std::size_t>(idx)].in_use)
-    {
-        set_err(out_errno, EBADF);
-        return -1;
-    }
-    if (g_bridge != nullptr && g_bridge->sync_fn != nullptr)
-    {
-        (void)g_bridge->sync_fn(g_bridge->ctx, g_fds[static_cast<std::size_t>(idx)].vh);
-    }
-    return atlas_sys_stat(g_fds[static_cast<std::size_t>(idx)].path.c_str(), out, out_errno);
-}
-
-int atlas_sys_unlink(const char* path, int* out_errno) noexcept
-{
-    if (g_bridge == nullptr || !g_bridge->valid() || path == nullptr)
+    if (out == nullptr)
     {
         set_err(out_errno, EINVAL);
         return -1;
     }
-    const core::error err = g_bridge->unlink_fn(g_bridge->ctx, path);
+    const vfs_bridge* bridge = nullptr;
+    vfs::file_handle vh{};
+    core::fixed_string<256U> path_copy{};
+    {
+        const core::scoped_lock guard(g_sys_mtx);
+        if (g_unregistering || g_bridge == nullptr || !g_bridge->valid() ||
+            g_bridge->stat_fn == nullptr)
+        {
+            set_err(out_errno, ENODEV);
+            return -1;
+        }
+        const int idx = fd - k_fd_base;
+        if (idx < 0 || static_cast<std::size_t>(idx) >= k_max_sys_fds ||
+            !g_fds[static_cast<std::size_t>(idx)].in_use ||
+            !g_fds[static_cast<std::size_t>(idx)].ready)
+        {
+            set_err(out_errno, EBADF);
+            return -1;
+        }
+        bridge = g_bridge;
+        vh = g_fds[static_cast<std::size_t>(idx)].vh;
+        path_copy = g_fds[static_cast<std::size_t>(idx)].path;
+        ++g_in_flight;
+    }
+    const scoped_in_flight inflight_guard(true);
+    if (bridge->sync_fn != nullptr)
+    {
+        (void)bridge->sync_fn(bridge->ctx, vh);
+    }
+    auto res = bridge->stat_fn(bridge->ctx, path_copy.c_str());
+    if (!res.has_value())
+    {
+        set_err(out_errno, map_error_to_errno(res.err()));
+        return -1;
+    }
+    out->size = res.value().size;
+    out->is_dir = (res.value().type == fs::file_type::directory);
+    out->mode = out->is_dir ? (S_IFDIR | 0755U) : (S_IFREG | 0644U);
+    return 0;
+}
+
+int atlas_sys_unlink(const char* path, int* out_errno) noexcept
+{
+    if (path == nullptr)
+    {
+        set_err(out_errno, EINVAL);
+        return -1;
+    }
+    const vfs_bridge* bridge = nullptr;
+    {
+        const core::scoped_lock guard(g_sys_mtx);
+        if (g_unregistering || g_bridge == nullptr || !g_bridge->valid() ||
+            g_bridge->unlink_fn == nullptr)
+        {
+            set_err(out_errno, ENODEV);
+            return -1;
+        }
+        bridge = g_bridge;
+        ++g_in_flight;
+    }
+    const scoped_in_flight inflight_guard(true);
+    const core::error err = bridge->unlink_fn(bridge->ctx, path);
     if (err != core::error::ok)
     {
         set_err(out_errno, map_error_to_errno(err));
@@ -474,12 +655,25 @@ int atlas_sys_unlink(const char* path, int* out_errno) noexcept
 
 int atlas_sys_rename(const char* old_path, const char* new_path, int* out_errno) noexcept
 {
-    if (g_bridge == nullptr || !g_bridge->valid() || old_path == nullptr || new_path == nullptr)
+    if (old_path == nullptr || new_path == nullptr)
     {
         set_err(out_errno, EINVAL);
         return -1;
     }
-    const core::error err = g_bridge->rename_fn(g_bridge->ctx, old_path, new_path);
+    const vfs_bridge* bridge = nullptr;
+    {
+        const core::scoped_lock guard(g_sys_mtx);
+        if (g_unregistering || g_bridge == nullptr || !g_bridge->valid() ||
+            g_bridge->rename_fn == nullptr)
+        {
+            set_err(out_errno, ENODEV);
+            return -1;
+        }
+        bridge = g_bridge;
+        ++g_in_flight;
+    }
+    const scoped_in_flight inflight_guard(true);
+    const core::error err = bridge->rename_fn(bridge->ctx, old_path, new_path);
     if (err != core::error::ok)
     {
         set_err(out_errno, map_error_to_errno(err));
@@ -490,12 +684,25 @@ int atlas_sys_rename(const char* old_path, const char* new_path, int* out_errno)
 
 int atlas_sys_mkdir(const char* path, int* out_errno) noexcept
 {
-    if (g_bridge == nullptr || !g_bridge->valid() || path == nullptr)
+    if (path == nullptr)
     {
         set_err(out_errno, EINVAL);
         return -1;
     }
-    const core::error err = g_bridge->mkdir_fn(g_bridge->ctx, path);
+    const vfs_bridge* bridge = nullptr;
+    {
+        const core::scoped_lock guard(g_sys_mtx);
+        if (g_unregistering || g_bridge == nullptr || !g_bridge->valid() ||
+            g_bridge->mkdir_fn == nullptr)
+        {
+            set_err(out_errno, ENODEV);
+            return -1;
+        }
+        bridge = g_bridge;
+        ++g_in_flight;
+    }
+    const scoped_in_flight inflight_guard(true);
+    const core::error err = bridge->mkdir_fn(bridge->ctx, path);
     if (err != core::error::ok)
     {
         set_err(out_errno, map_error_to_errno(err));
@@ -506,12 +713,25 @@ int atlas_sys_mkdir(const char* path, int* out_errno) noexcept
 
 int atlas_sys_rmdir(const char* path, int* out_errno) noexcept
 {
-    if (g_bridge == nullptr || !g_bridge->valid() || path == nullptr)
+    if (path == nullptr)
     {
         set_err(out_errno, EINVAL);
         return -1;
     }
-    const core::error err = g_bridge->rmdir_fn(g_bridge->ctx, path);
+    const vfs_bridge* bridge = nullptr;
+    {
+        const core::scoped_lock guard(g_sys_mtx);
+        if (g_unregistering || g_bridge == nullptr || !g_bridge->valid() ||
+            g_bridge->rmdir_fn == nullptr)
+        {
+            set_err(out_errno, ENODEV);
+            return -1;
+        }
+        bridge = g_bridge;
+        ++g_in_flight;
+    }
+    const scoped_in_flight inflight_guard(true);
+    const core::error err = bridge->rmdir_fn(bridge->ctx, path);
     if (err != core::error::ok)
     {
         set_err(out_errno, map_error_to_errno(err));
@@ -619,7 +839,7 @@ int _isatty_r(struct _reent* /*r*/, int fd)
 
 void* _sbrk_r(struct _reent* r, ptrdiff_t incr)
 {
-    const atlas::compat::scoped_sys_lock guard;
+    const atlas::core::scoped_lock guard(atlas::compat::g_sys_mtx);
     if (atlas::compat::g_sbrk_base == nullptr || incr < 0 ||
         static_cast<std::size_t>(incr) > atlas::compat::g_sbrk_size - atlas::compat::g_sbrk_pos)
     {

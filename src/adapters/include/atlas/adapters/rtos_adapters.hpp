@@ -92,43 +92,75 @@ private:
     SemaphoreHandle_t m_handle{nullptr};
 };
 
-/// Static-storage priority-safe FreeRTOS quiescence condvar (zero dynamic allocation).
-/// Blocks waiting tasks on a static binary semaphore (with 1-tick safety bound) so lower-priority
-/// in-flight tasks are immediately scheduled on single-core preemptive FreeRTOS.
-class freertos_condvar final : public core::condvar_interface
+/// Static-storage, allocation-free, notification-driven multi-waiter broadcast condition variable
+/// for FreeRTOS (supports up to `MaxWaiters` simultaneous blocked tasks of arbitrary priorities).
+///
+/// Protocol:
+/// - `wait(locked_mtx)` MUST be called while holding `locked_mtx`.
+/// - The calling task registers its `TaskHandle_t` in the bounded waiter table while holding
+///   `locked_mtx`, clears any stale notification count, releases `locked_mtx`, and blocks
+///   purely event-driven via `ulTaskNotifyTake(pdTRUE, portMAX_DELAY)` (zero polling, zero
+///   lost wakeups because FreeRTOS task notifications latch in the target TCB).
+/// - `notify_all()` MUST be called while holding the same `locked_mtx`; it wakes EVERY
+///   registered waiter via `xTaskNotifyGive()` and clears the waiter table.
+template <std::size_t MaxWaiters = 8U>
+class freertos_condvar_t final : public core::condvar_interface
 {
 public:
-    freertos_condvar() noexcept
-        : m_sem(xSemaphoreCreateBinaryStatic(&m_storage))
-    {
-    }
+    freertos_condvar_t() noexcept = default;
 
     void wait(core::mutex_interface& locked_mtx) noexcept override
     {
-        locked_mtx.unlock();
-        if (m_sem != nullptr)
+        TaskHandle_t self = xTaskGetCurrentTaskHandle();
+        std::size_t slot = MaxWaiters;
+        for (std::size_t i = 0U; i < MaxWaiters; ++i)
         {
-            (void)xSemaphoreTake(m_sem, 1);
+            if (m_waiters[i] == nullptr)
+            {
+                m_waiters[i] = self;
+                slot = i;
+                break;
+            }
+        }
+        // Clear any stale pending notification before unlocking so we don't spin spuriously.
+        (void)ulTaskNotifyTake(pdTRUE, 0);
+        locked_mtx.unlock();
+        if (slot < MaxWaiters)
+        {
+            // Purely event-driven sleep; xTaskNotifyGive() from notify_all() latches even if
+            // notify_all() ran between unlock() and ulTaskNotifyTake() -> zero lost wakeups.
+            (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
         }
         else
         {
+            // Waiter table full (> MaxWaiters concurrent waiters): bounded priority-safe fallback.
             vTaskDelay(1);
         }
         locked_mtx.lock();
+        if (slot < MaxWaiters && m_waiters[slot] == self)
+        {
+            m_waiters[slot] = nullptr;
+        }
     }
 
     void notify_all() noexcept override
     {
-        if (m_sem != nullptr)
+        for (std::size_t i = 0U; i < MaxWaiters; ++i)
         {
-            (void)xSemaphoreGive(m_sem);
+            TaskHandle_t waiter = m_waiters[i];
+            if (waiter != nullptr)
+            {
+                m_waiters[i] = nullptr;
+                xTaskNotifyGive(waiter);
+            }
         }
     }
 
 private:
-    StaticSemaphore_t m_storage{};
-    SemaphoreHandle_t m_sem{nullptr};
+    TaskHandle_t m_waiters[MaxWaiters]{};
 };
+
+using freertos_condvar = freertos_condvar_t<8U>;
 #endif
 
 #if defined(ATLAS_ADAPTER_THREADX)
@@ -170,7 +202,11 @@ private:
     TX_MUTEX m_mtx{};
 };
 
-/// Static-storage ThreadX quiescence condvar (zero dynamic allocation).
+/// Static-storage ThreadX quiescence waiter (zero dynamic allocation).
+/// Semantics: single-token semaphore wake with 1-tick bounded sleep fallback so multiple
+/// simultaneous waiters cannot stall indefinitely on a single-token wake. For strict
+/// multi-waiter broadcast without 1-tick fallback, wrap `TX_EVENT_FLAGS_GROUP` or a
+/// per-thread waiter table matching `freertos_condvar_t`.
 class threadx_condvar final : public core::condvar_interface
 {
 public:
@@ -240,7 +276,9 @@ private:
     struct k_mutex m_mtx{};
 };
 
-/// Zephyr RTOS quiescence condvar adapter.
+/// Zephyr RTOS quiescence waiter adapter.
+/// Semantics: single-token `k_sem` wake with 1 ms bounded sleep fallback (abstract
+/// `mutex_interface` cannot pass `struct k_mutex*` directly to `k_condvar_wait`).
 class zephyr_condvar final : public core::condvar_interface
 {
 public:

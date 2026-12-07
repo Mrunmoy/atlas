@@ -225,6 +225,86 @@ TEST(PlatformAdapters, ExternalFsBackendVtableMountsInAtlasVfs)
     EXPECT_FALSE(c_fs.mounted);
 }
 
+TEST(PlatformAdapters, NewlibBridgeLifecycleGenerationCheckAndQuiescence)
+{
+    struct sync_state
+    {
+        std::atomic<bool> in_open{false};
+        std::atomic<bool> release_open{false};
+        std::atomic<int> close_calls{0};
+    } st{};
+
+    compat::vfs_bridge bridge{};
+    bridge.ctx = &st;
+    bridge.open_fn = [](void* ctx, std::string_view, fs::open_flags) noexcept
+        -> core::result<vfs::file_handle> {
+        auto* s = static_cast<sync_state*>(ctx);
+        s->in_open.store(true, std::memory_order_release);
+        while (!s->release_open.load(std::memory_order_acquire))
+        {
+            std::this_thread::yield();
+        }
+        return vfs::file_handle{1U, 1U};
+    };
+    bridge.close_fn = [](void* ctx, vfs::file_handle) noexcept -> core::error {
+        static_cast<sync_state*>(ctx)->close_calls.fetch_add(1, std::memory_order_relaxed);
+        return core::error::ok;
+    };
+    bridge.read_fn = [](void*, vfs::file_handle, std::span<uint8_t>) noexcept
+        -> core::result<std::size_t> { return std::size_t{0U}; };
+    bridge.write_fn = [](void*, vfs::file_handle, std::span<const uint8_t>) noexcept
+        -> core::result<std::size_t> { return std::size_t{0U}; };
+    bridge.seek_fn = [](void*, vfs::file_handle, int64_t, fs::seek_origin) noexcept
+        -> core::result<uint64_t> { return uint64_t{0U}; };
+    bridge.stat_fn = [](void*, std::string_view) noexcept -> core::result<fs::file_status> {
+        return fs::file_status{};
+    };
+    bridge.unlink_fn = [](void*, std::string_view) noexcept -> core::error { return core::error::ok; };
+    bridge.rename_fn = [](void*, std::string_view, std::string_view) noexcept -> core::error {
+        return core::error::ok;
+    };
+    bridge.mkdir_fn = [](void*, std::string_view) noexcept -> core::error { return core::error::ok; };
+    bridge.rmdir_fn = [](void*, std::string_view) noexcept -> core::error { return core::error::ok; };
+
+    static posix_mutex sys_mtx;
+    static posix_condvar sys_cv;
+    std::array<uint8_t, 256U> arena{};
+    compat::register_syscall_bridge(&bridge, arena.data(), arena.size(), &sys_mtx, &sys_cv);
+
+    int open_fd = 0;
+    int open_errno = 0;
+    std::thread opener([&]() {
+        open_fd = compat::atlas_sys_open("/slow.bin", O_RDWR | O_CREAT, &open_errno);
+    });
+
+    while (!st.in_open.load(std::memory_order_acquire))
+    {
+        std::this_thread::yield();
+    }
+    EXPECT_GE(compat::syscall_in_flight_count(), 1U);
+
+    // Start unregistering from a second thread; it MUST wait until opener finishes.
+    std::atomic<bool> unreg_done{false};
+    std::thread unreg([&]() {
+        compat::unregister_syscall_bridge();
+        unreg_done.store(true, std::memory_order_release);
+    });
+
+    // Give unreg a moment to enter wait; it must NOT complete while open_fn is still blocked.
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    EXPECT_FALSE(unreg_done.load(std::memory_order_acquire));
+
+    // Release open_fn; opener MUST observe generation mismatch, close the orphaned handle, and fail with ENODEV.
+    st.release_open.store(true, std::memory_order_release);
+    opener.join();
+    unreg.join();
+
+    EXPECT_EQ(open_fd, -1);
+    EXPECT_EQ(open_errno, ENODEV);
+    EXPECT_EQ(st.close_calls.load(std::memory_order_relaxed), 1);
+    EXPECT_EQ(compat::syscall_in_flight_count(), 0U);
+}
+
 } // namespace
 
 } // namespace atlas::adapters

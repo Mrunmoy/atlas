@@ -299,13 +299,64 @@ void high_priority_task(void*)
     }
     g_high_unmount_done.store(true, std::memory_order_release);
 
+    // Phase 4: Multi-waiter, multi-priority broadcast test on freertos_condvar
+    {
+        static atlas::adapters::freertos_mutex bc_mtx;
+        static atlas::adapters::freertos_condvar bc_cv;
+        static std::atomic<bool> bc_go{false};
+        static std::atomic<int> bc_waiting{0};
+        static std::atomic<int> bc_woken{0};
+        static StaticTask_t tcb_w1, tcb_w2;
+        static StackType_t stk_w1[configMINIMAL_STACK_SIZE];
+        static StackType_t stk_w2[configMINIMAL_STACK_SIZE];
+
+        auto waiter_fn = [](void*) {
+            bc_mtx.lock();
+            bc_waiting.fetch_add(1, std::memory_order_release);
+            while (!bc_go.load(std::memory_order_acquire))
+            {
+                bc_cv.wait(bc_mtx);
+            }
+            bc_mtx.unlock();
+            bc_woken.fetch_add(1, std::memory_order_release);
+            vTaskDelete(nullptr);
+        };
+
+        // Spawn two simultaneous waiters at DIFFERENT priorities (+2 and +4)
+        xTaskCreateStatic(waiter_fn, "bc_w_med", configMINIMAL_STACK_SIZE, nullptr,
+                          tskIDLE_PRIORITY + 2, stk_w1, &tcb_w1);
+        xTaskCreateStatic(waiter_fn, "bc_w_hi", configMINIMAL_STACK_SIZE, nullptr,
+                          tskIDLE_PRIORITY + 4, stk_w2, &tcb_w2);
+
+        while (bc_waiting.load(std::memory_order_acquire) < 2)
+        {
+            vTaskDelay(1);
+        }
+        // Single broadcast MUST wake both waiters deterministically!
+        bc_mtx.lock();
+        bc_go.store(true, std::memory_order_release);
+        bc_cv.notify_all();
+        bc_mtx.unlock();
+
+        int wait_ticks = 0;
+        while (bc_woken.load(std::memory_order_acquire) < 2 && wait_ticks < 200)
+        {
+            vTaskDelay(1);
+            ++wait_ticks;
+        }
+        if (bc_woken.load(std::memory_order_acquire) != 2)
+        {
+            g_errors.fetch_add(1);
+        }
+    }
+
     const int errs = g_errors.load();
     if (errs == 0)
     {
         std::printf(
-            "[INTEGRATION] PASS: FreeRTOS V11.3.3 priority-safe quiescence "
+            "[INTEGRATION] PASS: FreeRTOS V11.3.3 priority-safe quiescence & multi-waiter broadcast "
             "(HIGH-prio close() & forced unmount() drained LOW-prio in-flight read without livelock; "
-            "priority-safe syscall bridge verified)\n");
+            "2 multi-priority waiters woken by single notify_all(); priority-safe syscall bridge verified)\n");
         std::fflush(stdout);
         std::_Exit(0);
     }
@@ -346,6 +397,7 @@ int main()
     static atlas::adapters::freertos_mutex vol_mtx;
     static atlas::adapters::freertos_mutex sys_mtx;
     static atlas::adapters::freertos_condvar quiesce_cv;
+    static atlas::adapters::freertos_condvar sys_cv;
     static atlas::vfs::vfs_instance<2U, 8U, 4U> vfs(&vfs_mtx, nullptr, nullptr, &quiesce_cv);
 
     g_vfs_mtx = &vfs_mtx;
@@ -363,14 +415,14 @@ int main()
     }
 
     g_bridge = atlas::compat::make_vfs_bridge(vfs);
-    atlas::compat::register_syscall_bridge(&g_bridge, nullptr, 0U, &sys_mtx);
+    atlas::compat::register_syscall_bridge(&g_bridge, nullptr, 0U, &sys_mtx, &sys_cv);
 
     xTaskCreateStatic(low_priority_task, "atlas_low", configMINIMAL_STACK_SIZE * 2, nullptr,
                       tskIDLE_PRIORITY + 1, g_stack_low, &g_tcb_low);
     xTaskCreateStatic(high_priority_task, "atlas_high", configMINIMAL_STACK_SIZE * 2, nullptr,
                       tskIDLE_PRIORITY + 3, g_stack_high, &g_tcb_high);
     xTaskCreateStatic(watchdog_task, "watchdog", configMINIMAL_STACK_SIZE, nullptr,
-                      tskIDLE_PRIORITY + 4, g_stack_watchdog, &g_tcb_watchdog);
+                      tskIDLE_PRIORITY + 5, g_stack_watchdog, &g_tcb_watchdog);
 
     vTaskStartScheduler();
     return 1;
