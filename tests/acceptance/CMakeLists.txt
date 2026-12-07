@@ -8,6 +8,7 @@ atlas_add_test_executable(test_atlas_acceptance
     DEPS
         atlas::adapters
         atlas::api
+        atlas::compat_syscalls
         atlas::vfs
         atlas::cache
         atlas::littlefs
