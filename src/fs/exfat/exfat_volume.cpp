@@ -2492,8 +2492,9 @@ core::error exfat_volume::format(partition::destructive_authorization auth,
                         : (static_cast<uint64_t>(bps) * 8ULL);
                 for (uint64_t b = 0U; b < bits_in_sec; ++b)
                 {
-                    m_arena.bitmap_buf[b >> 3U] =
-                        static_cast<uint8_t>(m_arena.bitmap_buf[b >> 3U] | (1U << (b & 7U)));
+                    const std::size_t byte_idx = static_cast<std::size_t>(b >> 3U);
+                    m_arena.bitmap_buf[byte_idx] =
+                        static_cast<uint8_t>(m_arena.bitmap_buf[byte_idx] | (1U << (b & 7U)));
                 }
             }
             const core::error err = write_sector_raw(base_lba + s, m_arena.bitmap_buf.data());
