@@ -94,3 +94,36 @@ target_link_libraries(atlas_integration_filex_bench PRIVATE
 )
 target_compile_options(atlas_integration_filex_bench PRIVATE -O2 -Wall -Wextra)
 add_test(NAME IntegrationFileXAndBench COMMAND atlas_integration_filex_bench)
+
+# 4. Eclipse ThreadX v6.5.2 (Linux POSIX port — requires 32-bit x86 toolchain, e.g. `nix develop .#threadx`)
+set(_atlas_default_threadx OFF)
+if(CMAKE_SIZEOF_VOID_P EQUAL 4)
+    set(_atlas_default_threadx ON)
+endif()
+option(ATLAS_BUILD_THREADX_INTEGRATION "Build Eclipse ThreadX Linux POSIX integration (requires 32-bit x86)" ${_atlas_default_threadx})
+
+if(ATLAS_BUILD_THREADX_INTEGRATION)
+    set(THREADX_ARCH "linux" CACHE STRING "" FORCE)
+    set(THREADX_TOOLCHAIN "gnu" CACHE STRING "" FORCE)
+
+    FetchContent_Declare(
+        eclipse_threadx
+        GIT_REPOSITORY https://github.com/eclipse-threadx/threadx.git
+        GIT_TAG        v6.5.2.202603_rel
+        GIT_SHALLOW    TRUE
+    )
+    FetchContent_MakeAvailable(eclipse_threadx)
+
+    add_executable(atlas_integration_threadx threadx/test_threadx_posix.cpp)
+    target_link_libraries(atlas_integration_threadx PRIVATE
+        azrtos::threadx
+        atlas::adapters
+        atlas::compat_syscalls
+        atlas::littlefs
+        atlas::sim
+        atlas::vfs
+        pthread
+    )
+    target_compile_options(atlas_integration_threadx PRIVATE -O2 -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wshadow -Werror)
+    add_test(NAME IntegrationThreadXPosix COMMAND atlas_integration_threadx)
+endif()
