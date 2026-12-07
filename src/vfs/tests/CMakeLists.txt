@@ -5,5 +5,6 @@ atlas_add_test_executable(test_atlas_vfs
     SOURCES
         test_vfs.cpp
         test_vfs_concurrency_edge.cpp
-    DEPS atlas::adapters atlas::vfs atlas::scheduler atlas::littlefs atlas::fat atlas::cache atlas::sim
+        test_vfs_page_cache.cpp
+    DEPS atlas::adapters atlas::vfs atlas::scheduler atlas::littlefs atlas::fat atlas::hfsplus atlas::cache atlas::sim
 )

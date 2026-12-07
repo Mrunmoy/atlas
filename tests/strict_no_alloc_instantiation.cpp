@@ -15,6 +15,8 @@
 #include "atlas/scheduler/request_scheduler.hpp"
 #include "atlas/sim/fault_block_device.hpp"
 #include "atlas/sim/ram_block_device.hpp"
+#include "atlas/vfs/page_cache.hpp"
+#include "atlas/vfs/stream_writer.hpp"
 #include "atlas/vfs/vfs.hpp"
 
 #include <array>
@@ -36,8 +38,9 @@ int verify_strict_templates_zero_alloc(fs::filesystem_backend& backend,
     (void)fault.write_sectors(0U, 1U, sec);
     (void)fault.sync();
 
+    vfs::vfs_page_cache<4U, 512U> pcache(vfs::cache_policy::write_back);
     vfs::vfs_instance<2U, 4U, 2U> vfs(nullptr, &metrics);
-    if (vfs.mount("/", backend) != core::error::ok)
+    if (vfs.mount("/", backend, vfs::mount_options{.page_cache = &pcache}) != core::error::ok)
     {
         return -1;
     }
@@ -57,11 +60,18 @@ int verify_strict_templates_zero_alloc(fs::filesystem_backend& backend,
         (void)fdt.close(fd, perr);
     }
 
-    // Exercise bounded request_scheduler
+    // Exercise bounded request_scheduler & sequential_stream_writer
     scheduler::request_scheduler<decltype(vfs), 4U, 64U> sched(vfs);
-    auto h = vfs.open("/test.bin", fs::open_flags::read);
+    auto h = vfs.open("/test.bin", fs::open_flags::read | fs::open_flags::write);
     if (h.has_value())
     {
+        vfs::sequential_stream_writer<decltype(vfs), 2U, 256U> sw(vfs, h.value());
+        auto lease = sw.acquire_lease();
+        if (lease.has_value())
+        {
+            (void)sw.commit_lease(lease.value(), 16U);
+            (void)sw.flush_and_sync();
+        }
         auto rid = sched.submit_sync(h.value());
         if (rid.has_value())
         {
