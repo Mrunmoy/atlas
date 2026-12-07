@@ -1,0 +1,83 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Mrunmoy <mrunmoy@gmail.com>
+
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  validate:
+    name: Validate Release Candidate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build dosfstools e2fsprogs exfatprogs gdisk
+
+      - name: Debug (Strict) + Zero-Alloc + Unit Tests
+        run: |
+          cmake --preset host-debug
+          cmake --build --preset host-debug
+          cmake --build --preset host-debug --target atlas_verify_no_alloc
+          ctest --preset host-debug --output-on-failure
+
+      - name: Release Build + Install + Independent Package Consumer
+        run: |
+          cmake -S . -B build/host-release -G Ninja \
+                -DCMAKE_BUILD_TYPE=Release \
+                -DATLAS_BUILD_TESTS=OFF
+          cmake --build build/host-release
+          cmake --install build/host-release --prefix /tmp/atlas-release-prefix
+          cmake -S tests/package_consumer -B build/package-consumer -G Ninja \
+                -DCMAKE_BUILD_TYPE=Release \
+                -DCMAKE_PREFIX_PATH=/tmp/atlas-release-prefix
+          cmake --build build/package-consumer
+          ./build/package-consumer/atlas_package_consumer
+
+  package:
+    name: Package Clean Source Tarballs & Checksums
+    needs: validate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Package deterministic source archives
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            ARCHIVE_BASE="atlas-${GITHUB_REF_NAME}"
+          else
+            SHORT_SHA="$(git rev-parse --short=12 HEAD)"
+            ARCHIVE_BASE="atlas-${SHORT_SHA}"
+          fi
+          ./scripts/package_source.sh --ref HEAD --output-dir dist --name "${ARCHIVE_BASE}"
+          ls -la dist/
+          cat dist/SHA256SUMS
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: atlas-source-release
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/SHA256SUMS
+
+      - name: Create GitHub Release (tag pushes only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/SHA256SUMS

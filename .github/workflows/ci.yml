@@ -9,19 +9,38 @@ on:
   pull_request:
 
 jobs:
-  host-gcc:
+  host-gcc-debug:
+    name: Host GCC Debug + Zero-Alloc + Hygiene
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
       - name: Install host tools
-        run: sudo apt-get update && sudo apt-get install -y ninja-build dosfstools gdisk libfuse3-dev pkg-config
+        run: sudo apt-get update && sudo apt-get install -y ninja-build dosfstools e2fsprogs exfatprogs gdisk
+
+      - name: Script Syntax & Static Hygiene Check
+        run: |
+          bash -n scripts/build.sh scripts/validate_matrix.sh scripts/package_source.sh
+          if grep -rn '#include.*\.\.' src/ tests/; then
+            echo "Relative includes are forbidden"
+            exit 1
+          fi
 
       - name: Host Debug (Strict) + Instantiated-Template Zero-Alloc Check
         run: |
           cmake --preset host-debug
           cmake --build --preset host-debug
+          cmake --build --preset host-debug --target atlas_verify_no_alloc
           ctest --preset host-debug --output-on-failure
+
+  host-gcc-sanitizers:
+    name: Host GCC ASan + UBSan + Soak
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install host tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build dosfstools e2fsprogs exfatprogs gdisk libfuse3-dev pkg-config
 
       - name: Host ASan + UBSan (Hybrid + FUSE3) + Soak
         run: |
@@ -31,26 +50,30 @@ jobs:
           ctest --test-dir build/host-sanitizers --output-on-failure
           ./build/host-sanitizers/tests/acceptance/atlas_soak --seed 0x2026 --threads 4 --ops 300 --fault-every 37
 
-      - name: Host ThreadSanitizer
+  host-gcc-tsan:
+    name: Host GCC ThreadSanitizer
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install host tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+
+      - name: Host ThreadSanitizer (setarch -R)
         run: |
           cmake --preset host-tsan
           setarch "$(uname -m)" -R cmake --build build/host-tsan --target test_atlas_vfs test_atlas_acceptance
           setarch "$(uname -m)" -R ./build/host-tsan/src/vfs/tests/test_atlas_vfs
           setarch "$(uname -m)" -R ./build/host-tsan/tests/acceptance/test_atlas_acceptance
 
-      - name: Installable CMake Package Verification
-        run: |
-          cmake -B build/host-release -G Ninja -DCMAKE_BUILD_TYPE=Release -DATLAS_BUILD_TESTS=OFF
-          cmake --build build/host-release
-          cmake --install build/host-release --prefix /tmp/atlas-prefix
-
   host-clang-and-fuzz:
+    name: Host Clang + Interop Tools + libFuzzer
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Clang and tools
-        run: sudo apt-get update && sudo apt-get install -y ninja-build clang dosfstools gdisk
+      - name: Install Clang and filesystem interop tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build clang dosfstools e2fsprogs exfatprogs gdisk
 
       - name: Host Clang (Standard Profile)
         run: |
@@ -70,13 +93,16 @@ jobs:
             ./build/host-fuzz/fuzz/$t -max_total_time=5
           done
 
-  arm-embedded:
+  cross-arm-and-aarch64:
+    name: Cross-Compile ARM Cortex-M/A + AArch64 + Zero-Alloc
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install ARM embedded toolchain
-        run: sudo apt-get update && sudo apt-get install -y ninja-build gcc-arm-none-eabi libnewlib-arm-none-eabi
+      - name: Install ARM and AArch64 toolchains
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build gcc-arm-none-eabi libnewlib-arm-none-eabi g++-aarch64-linux-gnu
 
       - name: Cross-Compile ARM Cortex-M0+/M4F/M7/A9 + Zero-Alloc + Newlib Syscalls
         run: |
@@ -85,9 +111,32 @@ jobs:
             cmake --build "build/$p" --target atlas_verify_no_alloc atlas_compat_syscalls
           done
 
-      - name: Static Hygiene Check
+      - name: Cross-Compile AArch64 + Zero-Alloc
         run: |
-          if grep -rn '#include.*\.\.' src/ tests/; then
-            echo "Relative includes are forbidden"
-            exit 1
-          fi
+          cmake --preset aarch64-linux-gnu
+          cmake --build build/aarch64-linux-gnu --target atlas_verify_no_alloc
+
+  package-consumer:
+    name: Standalone find_package(atlas REQUIRED) Consumer
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install host tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+
+      - name: Build and Install Atlas Package
+        run: |
+          cmake -S . -B build/host-release -G Ninja \
+                -DCMAKE_BUILD_TYPE=Release \
+                -DATLAS_BUILD_TESTS=OFF
+          cmake --build build/host-release
+          cmake --install build/host-release --prefix /tmp/atlas-prefix
+
+      - name: Configure, Build, and Run Independent Package Consumer
+        run: |
+          cmake -S tests/package_consumer -B build/package-consumer -G Ninja \
+                -DCMAKE_BUILD_TYPE=Release \
+                -DCMAKE_PREFIX_PATH=/tmp/atlas-prefix
+          cmake --build build/package-consumer
+          ./build/package-consumer/atlas_package_consumer
