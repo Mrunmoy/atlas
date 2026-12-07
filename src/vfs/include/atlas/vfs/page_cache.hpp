@@ -90,6 +90,7 @@ struct cache_read_probe
     bool hit{false};
     bool need_fill{false};
     std::size_t slot_index{0U};
+    uint64_t slot_gen{0U};
     std::size_t bytes_copied{0U};
     uint32_t valid_bytes{0U};
 };
@@ -99,6 +100,7 @@ struct dirty_page_snapshot
 {
     bool found{false};
     std::size_t slot_index{0U};
+    uint64_t slot_gen{0U};
     page_key key{};
     uint64_t version{0U};
     uint32_t valid_bytes{0U};
@@ -107,8 +109,8 @@ struct dirty_page_snapshot
 /// Abstract caller-owned VFS file-data page cache interface (zero heap, non-virtual protected dtor).
 ///
 /// Lock contract:
-/// - Internal `cache_mtx` is a leaf lock relative to `vfs_table_mtx` and is NEVER held across
-///   blocking backend I/O (`volume_mutex`).
+/// - Internal `cache_mtx` is a leaf lock relative to `vfs_table_mtx` and `volume_mutex`, and is
+///   NEVER held across blocking backend I/O (`volume_mutex`).
 class page_cache_interface
 {
 public:
@@ -131,8 +133,9 @@ public:
 
     /// Probe for a read of `[page_offset, page_offset + out.size())` within `key`.
     /// - If hit: copies bytes into `out` and sets `res.hit = true` (no backend I/O needed!).
-    /// - If miss: reserves a `filling` slot and sets `res.need_fill = true` + `res.slot_index`.
-    /// - If another thread is currently filling `key`: waits via `condvar_interface` then retries.
+    /// - If miss: reserves a `filling` slot and sets `res.need_fill = true` + `res.slot_index` + `res.slot_gen`.
+    /// - If another thread is currently filling `key`: waits via `condvar_interface` then retries
+    ///   (returns `core::error::busy` in single-threaded bare-metal mode where `mtx == nullptr`).
     /// - Returns `core::error::cache_full` if no clean victim exists to reserve for a fill.
     [[nodiscard]] virtual core::result<cache_read_probe> begin_read_page(
         page_key key,
@@ -140,9 +143,9 @@ public:
         std::span<uint8_t> out) noexcept = 0;
 
     /// Complete a page fill previously reserved by `begin_read_page()`.
-    /// Copies `filled_data` into the reserved slot, transitions `filling -> clean`, and wakes waiters.
-    /// If `fill_err != ok`, releases the slot to `empty` and wakes waiters.
+    /// Verifies `slot_gen` to prevent ABA corruption; respects `pending_invalidate`.
     virtual void complete_fill_page(std::size_t slot_index,
+                                    uint64_t slot_gen,
                                     std::span<const uint8_t> filled_data,
                                     core::error fill_err) noexcept = 0;
 
@@ -160,15 +163,16 @@ public:
                                                  uint32_t min_valid_bytes) noexcept = 0;
 
     /// Update an already-cached page in place (used by write-through / read-only coherence).
-    /// Does not allocate a new slot on miss; marks clean when `mark_clean` is true.
+    /// Does not allocate a new slot on miss; respects `error_indeterminate` and in-flight I/O.
     virtual void update_if_present(page_key key,
                                    std::size_t page_offset,
                                    std::span<const uint8_t> data,
                                    uint32_t min_valid_bytes) noexcept = 0;
 
-    /// Snapshot the lowest-index dirty page for `(mount_gen, file_id)` (or any file on `mount_gen`
-    /// when `filter_file_id == false`) into `snap_out` (must be >= `page_size()` bytes).
+    /// Snapshot the lowest-index dirty page for `(mount_gen, file_id)` into `snap_out`.
     /// Marks the slot `flushing` under `cache_mtx` and releases `cache_mtx` for lock-free I/O.
+    /// If no `dirty` page matches but a matching page is currently `flushing`, waits via `condvar`
+    /// so concurrent `sync()` callers never return early before durability is established!
     [[nodiscard]] virtual dirty_page_snapshot begin_flush_next_dirty(
         uint32_t mount_gen,
         bool filter_file_id,
@@ -176,10 +180,11 @@ public:
         std::span<uint8_t> snap_out) noexcept = 0;
 
     /// Finish a writeback started by `begin_flush_next_dirty()`.
-    /// - If `io_err == ok`: marks `clean` ONLY if `slot.version == snap_version`; if a concurrent
-    ///   writer mutated the page during writeback (`slot.version != snap_version`), keeps `dirty`!
-    /// - If `io_err != ok`: marks `error_indeterminate` (never silently drops dirty data!).
+    /// Verifies `slot_gen` (ABA-safe). If `io_err == ok`: marks `clean` ONLY if
+    /// `slot.version == snap_version`; if a concurrent writer mutated the page during writeback
+    /// (`slot.version != snap_version`), transitions `flushing -> dirty` so newer edits are flushed!
     virtual void complete_flush_page(std::size_t slot_index,
+                                     uint64_t slot_gen,
                                      uint64_t snap_version,
                                      core::error io_err) noexcept = 0;
 
@@ -205,6 +210,9 @@ public:
     [[nodiscard]] virtual bool has_errors(uint32_t mount_gen,
                                           bool filter_file_id = false,
                                           uint64_t file_id = 0U) const noexcept = 0;
+
+    /// Returns true if any page for `mount_gen` is currently `dirty` or `flushing`.
+    [[nodiscard]] virtual bool has_dirty_pages(uint32_t mount_gen) const noexcept = 0;
 
 protected:
     ~page_cache_interface() = default;
@@ -391,8 +399,10 @@ public:
                 page_slot& slot = m_pages[idx];
                 if (slot.state == page_state::filling)
                 {
-                    // Wait for the in-flight fill of THIS specific page without busy-waiting.
-                    wait_locked();
+                    if (!wait_locked())
+                    {
+                        return core::error::busy;
+                    }
                     continue;
                 }
                 if (slot.state == page_state::error_indeterminate)
@@ -415,6 +425,7 @@ public:
                     .hit = true,
                     .need_fill = false,
                     .slot_index = idx,
+                    .slot_gen = slot.slot_gen,
                     .bytes_copied = copied,
                     .valid_bytes = slot.valid_bytes,
                 };
@@ -434,6 +445,8 @@ public:
             page_slot& slot = m_pages[victim];
             slot.key = key;
             slot.state = page_state::filling;
+            slot.pending_invalidate = false;
+            slot.slot_gen = ++m_next_slot_gen;
             slot.valid_bytes = 0U;
             slot.version = 0U;
             slot.lru_tick = ++m_tick;
@@ -443,6 +456,7 @@ public:
                 .hit = false,
                 .need_fill = true,
                 .slot_index = victim,
+                .slot_gen = slot.slot_gen,
                 .bytes_copied = 0U,
                 .valid_bytes = 0U,
             };
@@ -450,6 +464,7 @@ public:
     }
 
     void complete_fill_page(std::size_t slot_index,
+                            uint64_t slot_gen,
                             std::span<const uint8_t> filled_data,
                             core::error fill_err) noexcept override
     {
@@ -459,15 +474,17 @@ public:
             return;
         }
         page_slot& slot = m_pages[slot_index];
-        if (slot.state != page_state::filling)
+        if (slot.state != page_state::filling || slot.slot_gen != slot_gen)
         {
             return;
         }
-        if (fill_err != core::error::ok)
+        if (fill_err != core::error::ok || slot.pending_invalidate)
         {
             slot.state = page_state::empty;
+            slot.pending_invalidate = false;
             slot.valid_bytes = 0U;
             slot.key = page_key{};
+            slot.slot_gen = ++m_next_slot_gen;
         }
         else
         {
@@ -510,14 +527,16 @@ public:
                 page_slot& slot = m_pages[idx];
                 if (slot.state == page_state::filling)
                 {
-                    wait_locked();
+                    if (!wait_locked())
+                    {
+                        return core::error::busy;
+                    }
                     continue;
                 }
                 if (slot.state == page_state::error_indeterminate)
                 {
                     return core::error::indeterminate_write;
                 }
-                // Zero-fill any gap between previous valid_bytes and page_offset.
                 if (page_offset > slot.valid_bytes)
                 {
                     std::memset(slot.data.data() + slot.valid_bytes, 0,
@@ -530,13 +549,20 @@ public:
                 const uint32_t end_off = static_cast<uint32_t>(page_offset + data.size());
                 slot.valid_bytes = std::max(slot.valid_bytes, std::max(end_off, min_valid_bytes));
                 // Increment version ALWAYS on mutation so any concurrent writeback with an older
-                // snapshot version will NOT clear dirty!
+                // snapshot version will transition `flushing -> dirty` instead of `clean`!
+                // CRITICAL: Keep `slot.state == page_state::flushing` if a writeback is currently
+                // in flight so a second concurrent writeback cannot overtake the first!
                 ++slot.version;
                 if (mark_dirty)
                 {
-                    // Even if slot.state was `flushing`, marking it `dirty` (with bumped version)
-                    // ensures complete_flush_page() preserves dirty state for the next sync!
-                    slot.state = page_state::dirty;
+                    if (slot.state != page_state::flushing)
+                    {
+                        slot.state = page_state::dirty;
+                    }
+                }
+                else if (is_full_page_overwrite && slot.state == page_state::dirty)
+                {
+                    slot.state = page_state::clean;
                 }
                 slot.lru_tick = ++m_tick;
                 ++m_stats.write_hits;
@@ -560,6 +586,8 @@ public:
             }
             page_slot& slot = m_pages[victim];
             slot.key = key;
+            slot.pending_invalidate = false;
+            slot.slot_gen = ++m_next_slot_gen;
             std::memset(slot.data.data(), 0, PageBytes);
             if (!data.empty())
             {
@@ -592,10 +620,14 @@ public:
             return;
         }
         page_slot& slot = m_pages[idx];
-        if (slot.state == page_state::filling)
+        if (slot.state == page_state::error_indeterminate)
         {
-            // Conservative coherence: invalidate if racing with a fill.
-            slot.state = page_state::empty;
+            return;
+        }
+        if (slot.state == page_state::filling || slot.state == page_state::flushing)
+        {
+            // Never recycle an in-flight slot directly (prevents ABA); defer invalidation to completion.
+            slot.pending_invalidate = true;
             return;
         }
         if (page_offset > slot.valid_bytes)
@@ -624,43 +656,68 @@ public:
             return snap;
         }
         const core::scoped_lock g(m_mtx);
-        // Select lowest page_index dirty page for ordered sequential writeback.
-        std::size_t best = MaxPages;
-        for (std::size_t i = 0; i < MaxPages; ++i)
+        for (;;)
         {
-            const page_slot& p = m_pages[i];
-            if (p.state != page_state::dirty || p.key.mount_gen != mount_gen)
+            // Select lowest page_index dirty page for ordered sequential writeback.
+            std::size_t best = MaxPages;
+            bool any_flushing = false;
+            for (std::size_t i = 0; i < MaxPages; ++i)
             {
+                const page_slot& p = m_pages[i];
+                if (p.key.mount_gen != mount_gen)
+                {
+                    continue;
+                }
+                if (filter_file_id && p.key.file_id != file_id)
+                {
+                    continue;
+                }
+                if (p.state == page_state::flushing)
+                {
+                    any_flushing = true;
+                    continue;
+                }
+                if (p.state != page_state::dirty)
+                {
+                    continue;
+                }
+                if (best == MaxPages ||
+                    p.key.file_id < m_pages[best].key.file_id ||
+                    (p.key.file_id == m_pages[best].key.file_id &&
+                     p.key.page_index < m_pages[best].key.page_index))
+                {
+                    best = i;
+                }
+            }
+            if (best != MaxPages)
+            {
+                page_slot& slot = m_pages[best];
+                std::memcpy(snap_out.data(), slot.data.data(), PageBytes);
+                slot.state = page_state::flushing;
+                snap.found = true;
+                snap.slot_index = best;
+                snap.slot_gen = slot.slot_gen;
+                snap.key = slot.key;
+                snap.version = slot.version;
+                snap.valid_bytes = slot.valid_bytes;
+                return snap;
+            }
+            // If another thread is currently flushing a matching page, wait until it finishes
+            // so concurrent sync()/close() never returns before durability is established!
+            if (any_flushing)
+            {
+                if (!wait_locked())
+                {
+                    return snap;
+                }
                 continue;
             }
-            if (filter_file_id && p.key.file_id != file_id)
-            {
-                continue;
-            }
-            if (best == MaxPages ||
-                p.key.file_id < m_pages[best].key.file_id ||
-                (p.key.file_id == m_pages[best].key.file_id &&
-                 p.key.page_index < m_pages[best].key.page_index))
-            {
-                best = i;
-            }
-        }
-        if (best == MaxPages)
-        {
             return snap;
         }
-        page_slot& slot = m_pages[best];
-        std::memcpy(snap_out.data(), slot.data.data(), PageBytes);
-        slot.state = page_state::flushing;
-        snap.found = true;
-        snap.slot_index = best;
-        snap.key = slot.key;
-        snap.version = slot.version;
-        snap.valid_bytes = slot.valid_bytes;
-        return snap;
     }
 
     void complete_flush_page(std::size_t slot_index,
+                             uint64_t slot_gen,
                              uint64_t snap_version,
                              core::error io_err) noexcept override
     {
@@ -670,26 +727,41 @@ public:
             return;
         }
         page_slot& slot = m_pages[slot_index];
+        if (slot.state != page_state::flushing || slot.slot_gen != slot_gen)
+        {
+            return;
+        }
         if (io_err != core::error::ok)
         {
             slot.state = page_state::error_indeterminate;
+            slot.pending_invalidate = false;
             ++m_stats.writeback_errors;
         }
         else
         {
             ++m_stats.writebacks;
-            // ONLY mark clean if no concurrent write mutated this page while writeback was in flight!
-            if (slot.state == page_state::flushing && slot.version == snap_version)
+            if (slot.pending_invalidate)
+            {
+                slot.state = page_state::empty;
+                slot.pending_invalidate = false;
+                slot.valid_bytes = 0U;
+                slot.key = page_key{};
+                slot.slot_gen = ++m_next_slot_gen;
+            }
+            else if (slot.version == snap_version)
             {
                 slot.state = page_state::clean;
                 if (slot.sequential)
                 {
-                    // Streaming pages become immediate eviction candidates once durable.
                     slot.lru_tick = 1U;
                 }
             }
-            // Otherwise slot.version != snap_version (or state was already re-dirtied / invalidated):
-            // leave slot.state untouched so newer dirty data will be flushed on the next barrier!
+            else
+            {
+                // Concurrent writer mutated this page while writeback was in flight:
+                // transition back to `dirty` so the newer data will be flushed!
+                slot.state = page_state::dirty;
+            }
         }
         if (m_cv != nullptr)
         {
@@ -720,15 +792,31 @@ public:
             if (p.key.page_index > boundary_page ||
                 (p.key.page_index == boundary_page && boundary_rem == 0U))
             {
-                p.state = page_state::empty;
-                p.valid_bytes = 0U;
+                if (p.state == page_state::filling || p.state == page_state::flushing)
+                {
+                    p.pending_invalidate = true;
+                }
+                else
+                {
+                    p.state = page_state::empty;
+                    p.valid_bytes = 0U;
+                    p.key = page_key{};
+                    p.slot_gen = ++m_next_slot_gen;
+                }
                 ++m_stats.invalidations;
             }
             else if (p.key.page_index == boundary_page && p.valid_bytes > boundary_rem)
             {
-                std::memset(p.data.data() + boundary_rem, 0, p.valid_bytes - boundary_rem);
-                p.valid_bytes = boundary_rem;
-                ++p.version;
+                if (p.state == page_state::filling || p.state == page_state::flushing)
+                {
+                    p.pending_invalidate = true;
+                }
+                else
+                {
+                    std::memset(p.data.data() + boundary_rem, 0, p.valid_bytes - boundary_rem);
+                    p.valid_bytes = boundary_rem;
+                    ++p.version;
+                }
             }
         }
         if (m_cv != nullptr)
@@ -763,8 +851,17 @@ public:
                         ++m_stats.writeback_errors;
                     }
                 }
-                p.state = page_state::empty;
-                p.valid_bytes = 0U;
+                if (p.state == page_state::filling || p.state == page_state::flushing)
+                {
+                    p.pending_invalidate = true;
+                }
+                else
+                {
+                    p.state = page_state::empty;
+                    p.valid_bytes = 0U;
+                    p.key = page_key{};
+                    p.slot_gen = ++m_next_slot_gen;
+                }
                 ++m_stats.invalidations;
             }
         }
@@ -799,8 +896,17 @@ public:
                         ++m_stats.writeback_errors;
                     }
                 }
-                p.state = page_state::empty;
-                p.valid_bytes = 0U;
+                if (p.state == page_state::filling || p.state == page_state::flushing)
+                {
+                    p.pending_invalidate = true;
+                }
+                else
+                {
+                    p.state = page_state::empty;
+                    p.valid_bytes = 0U;
+                    p.key = page_key{};
+                    p.slot_gen = ++m_next_slot_gen;
+                }
                 ++m_stats.invalidations;
             }
         }
@@ -814,13 +920,26 @@ public:
     void clear_errors(uint32_t mount_gen) noexcept override
     {
         const core::scoped_lock g(m_mtx);
+        for (auto& f : m_files)
+        {
+            if (f.in_use && f.mount_gen == mount_gen)
+            {
+                f.in_use = false;
+            }
+        }
         for (auto& p : m_pages)
         {
             if (p.state == page_state::error_indeterminate && p.key.mount_gen == mount_gen)
             {
                 p.state = page_state::empty;
                 p.valid_bytes = 0U;
+                p.key = page_key{};
+                p.slot_gen = ++m_next_slot_gen;
             }
+        }
+        if (m_cv != nullptr)
+        {
+            m_cv->notify_all();
         }
     }
 
@@ -840,11 +959,27 @@ public:
         return false;
     }
 
+    [[nodiscard]] bool has_dirty_pages(uint32_t mount_gen) const noexcept override
+    {
+        const core::scoped_lock g(m_mtx);
+        for (const auto& p : m_pages)
+        {
+            if (p.key.mount_gen == mount_gen &&
+                (p.state == page_state::dirty || p.state == page_state::flushing))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
 private:
     struct page_slot
     {
         page_key key{};
         page_state state{page_state::empty};
+        bool pending_invalidate{false};
+        uint64_t slot_gen{0U};
         uint32_t valid_bytes{0U};
         uint64_t version{0U};
         uint64_t lru_tick{0U};
@@ -864,7 +999,8 @@ private:
     {
         for (std::size_t i = 0; i < MaxPages; ++i)
         {
-            if (m_pages[i].state != page_state::empty && m_pages[i].key == key)
+            if (m_pages[i].state != page_state::empty && !m_pages[i].pending_invalidate &&
+                m_pages[i].key == key)
             {
                 return i;
             }
@@ -908,18 +1044,21 @@ private:
         return best;
     }
 
-    void wait_locked() noexcept
+    [[nodiscard]] bool wait_locked() noexcept
     {
-        if (m_cv != nullptr && m_mtx != nullptr)
+        if (m_mtx == nullptr)
+        {
+            return false;
+        }
+        if (m_cv != nullptr)
         {
             m_cv->wait(*m_mtx);
+            return true;
         }
-        else if (m_mtx != nullptr)
-        {
-            m_mtx->unlock();
-            m_mtx->yield();
-            m_mtx->lock();
-        }
+        m_mtx->unlock();
+        m_mtx->yield();
+        m_mtx->lock();
+        return true;
     }
 
     cache_policy m_policy{cache_policy::write_back};
@@ -927,6 +1066,7 @@ private:
     core::mutex_interface* m_mtx{nullptr};
     core::condvar_interface* m_cv{nullptr};
     uint64_t m_tick{0U};
+    uint64_t m_next_slot_gen{0U};
     page_cache_stats m_stats{};
     std::array<page_slot, MaxPages> m_pages{};
     std::array<file_size_entry, MaxTrackedFiles> m_files{};

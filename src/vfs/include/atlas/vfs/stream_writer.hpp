@@ -169,14 +169,17 @@ public:
     }
 
     /// Drain at most one queued lease to the VFS without holding `m_mtx` across I/O.
-    /// Returns `true` if a lease was drained, `false` if the queue was empty.
+    /// On `cache_full` or partial write, preserves the unwritten remainder at the head of the
+    /// queue rather than silently discarding committed stream data.
+    /// Returns `true` if a lease made progress, `false` if the queue was empty.
     [[nodiscard]] core::result<bool> drain_one() noexcept
     {
         uint16_t slot_idx = UINT16_MAX;
-        std::size_t used = 0U;
+        std::size_t offset = 0U;
+        std::size_t rem = 0U;
         {
             const core::scoped_lock g(m_mtx);
-            if (m_q_count == 0U)
+            if (m_q_count == 0U || m_writing_count > 0U)
             {
                 return false;
             }
@@ -184,26 +187,59 @@ public:
             m_q_head = (m_q_head + 1U) % MaxLeases;
             --m_q_count;
             m_slots[slot_idx].state = lease_state::writing;
-            used = m_slots[slot_idx].used_bytes;
+            ++m_writing_count;
+            offset = m_slots[slot_idx].written_offset;
+            rem = m_slots[slot_idx].used_bytes - offset;
         }
 
         const auto wres = m_vfs.write(
-            m_fh, std::span<const uint8_t>(m_slots[slot_idx].data.data(), used));
+            m_fh, std::span<const uint8_t>(m_slots[slot_idx].data.data() + offset, rem));
 
         {
             const core::scoped_lock g(m_mtx);
-            if (!wres.has_value() || wres.value() != used)
+            if (m_writing_count > 0U)
             {
+                --m_writing_count;
+            }
+            if (!wres.has_value())
+            {
+                if (wres.err() == core::error::cache_full || wres.err() == core::error::busy)
+                {
+                    // Re-queue at head so committed stream data is NEVER dropped on backpressure!
+                    m_q_head = (m_q_head + MaxLeases - 1U) % MaxLeases;
+                    m_queue[m_q_head] = slot_idx;
+                    ++m_q_count;
+                    m_slots[slot_idx].state = lease_state::queued;
+                    if (m_cv != nullptr)
+                    {
+                        m_cv->notify_all();
+                    }
+                    return wres.err();
+                }
                 ++m_stats.write_errors;
                 release_slot_locked(slot_idx);
                 if (m_cv != nullptr)
                 {
                     m_cv->notify_all();
                 }
-                return wres.has_value() ? core::error::partial_transfer : wres.err();
+                return wres.err();
+            }
+            m_stats.bytes_written += wres.value();
+            if (wres.value() < rem)
+            {
+                // Partial write: preserve unwritten tail at head of queue.
+                m_slots[slot_idx].written_offset = offset + wres.value();
+                m_q_head = (m_q_head + MaxLeases - 1U) % MaxLeases;
+                m_queue[m_q_head] = slot_idx;
+                ++m_q_count;
+                m_slots[slot_idx].state = lease_state::queued;
+                if (m_cv != nullptr)
+                {
+                    m_cv->notify_all();
+                }
+                return true;
             }
             ++m_stats.leases_written;
-            m_stats.bytes_written += wres.value();
             release_slot_locked(slot_idx);
             if (m_cv != nullptr)
             {
@@ -230,13 +266,35 @@ public:
         }
     }
 
-    /// Drain all queued leases AND execute a durability barrier (`vfs.sync(fh)`).
+    /// Drain all queued leases, wait for any active in-flight write, AND execute `vfs.sync(fh)`.
     [[nodiscard]] core::error flush_and_sync() noexcept
     {
-        const core::error derr = drain_all();
-        if (derr != core::error::ok)
+        for (;;)
         {
-            return derr;
+            const core::error derr = drain_all();
+            if (derr != core::error::ok)
+            {
+                return derr;
+            }
+            const core::scoped_lock g(m_mtx);
+            if (m_q_count == 0U && m_writing_count == 0U)
+            {
+                break;
+            }
+            if (m_cv != nullptr && m_mtx != nullptr)
+            {
+                m_cv->wait(*m_mtx);
+            }
+            else if (m_mtx != nullptr)
+            {
+                m_mtx->unlock();
+                m_mtx->yield();
+                m_mtx->lock();
+            }
+            else
+            {
+                return core::error::busy;
+            }
         }
         return m_vfs.sync(m_fh);
     }
@@ -291,6 +349,7 @@ private:
         lease_state state{lease_state::free};
         uint16_t generation{1U};
         std::size_t used_bytes{0U};
+        std::size_t written_offset{0U};
         std::array<uint8_t, BufferBytes> data{};
     };
 
@@ -298,6 +357,7 @@ private:
     {
         m_slots[idx].state = lease_state::free;
         m_slots[idx].used_bytes = 0U;
+        m_slots[idx].written_offset = 0U;
         ++m_slots[idx].generation;
     }
 
@@ -311,6 +371,7 @@ private:
     std::size_t m_q_head{0U};
     std::size_t m_q_tail{0U};
     std::size_t m_q_count{0U};
+    std::size_t m_writing_count{0U};
     stream_writer_stats m_stats{};
 };
 

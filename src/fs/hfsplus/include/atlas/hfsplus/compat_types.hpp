@@ -75,6 +75,7 @@ struct file_stat
     std::uint16_t mode{0U};
     std::uint32_t uid{0U};
     std::uint32_t gid{0U};
+    std::uint32_t cnid{0U};
 };
 
 struct dir_ent

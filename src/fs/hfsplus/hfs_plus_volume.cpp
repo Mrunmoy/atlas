@@ -1863,6 +1863,7 @@ std::int32_t hfs_plus_volume::stat(const char* path, file_stat& out)
     {
         return sr;
     }
+    out.cnid = cnid;
     if ((out.attributes & k_attr_directory) != 0)
     {
         return k_fs_ok;

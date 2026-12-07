@@ -286,6 +286,15 @@ public:
             m_mounts[idx].open_count = 0U;
         }
 
+        // On clean (non-forced) unmount, never silently discard dirty or indeterminate pages.
+        if (cache != nullptr && !force &&
+            (cache->has_errors(mgen) || cache->has_dirty_pages(mgen)))
+        {
+            const core::scoped_lock tguard(m_table_mtx);
+            m_mounts[idx].unmounting.store(false, std::memory_order_release);
+            return core::error::indeterminate_write;
+        }
+
         // Invalidate VFS page cache entries for this mount generation.
         if (cache != nullptr)
         {
@@ -334,8 +343,9 @@ public:
         return unmount_err;
     }
 
-    /// Mark a mounted volume as unexpectedly removed (rejects new I/O and invalidates VFS handles;
-    /// callers should subsequently call `unmount(mount_point, true)` to drain and release backend state).
+    /// Mark a mounted volume as unexpectedly removed (rejects new I/O and invalidates VFS handles
+    /// via generation bump while keeping slots active so subsequent `unmount(mount_point, true)`
+    /// cleanly closes all underlying backend handles without leaking).
     void notify_device_removed(std::string_view mount_point) noexcept
     {
         core::fixed_string<fs::k_max_path_len> norm_mp;
@@ -353,7 +363,22 @@ public:
                 m_mounts[idx].removed.store(true, std::memory_order_release);
                 cache = m_mounts[idx].cache_active ? m_mounts[idx].page_cache : nullptr;
                 mgen = m_mounts[idx].mount_gen;
-                invalidate_mount_handles_locked(idx);
+                // Bump generations immediately so stale handles are rejected while preserving
+                // `slot.active` for `unmount(mount_point, true)` to close backend handles.
+                for (file_slot& slot : m_files)
+                {
+                    if (slot.active && slot.mount_idx == idx)
+                    {
+                        ++slot.generation;
+                    }
+                }
+                for (dir_slot& slot : m_dirs)
+                {
+                    if (slot.active && slot.mount_idx == idx)
+                    {
+                        ++slot.generation;
+                    }
+                }
                 if (m_metrics != nullptr)
                 {
                     m_metrics->recovery_events.fetch_add(1U, std::memory_order_relaxed);
@@ -364,6 +389,56 @@ public:
         {
             (void)cache->invalidate_mount(mgen, true);
         }
+    }
+
+    /// Clear `error_indeterminate` page-cache state on a mounted volume after explicit recovery.
+    [[nodiscard]] core::error clear_cache_errors(std::string_view mount_point) noexcept
+    {
+        core::fixed_string<fs::k_max_path_len> norm_mp;
+        if (normalize_path(mount_point, norm_mp) != core::error::ok)
+        {
+            return core::error::invalid_argument;
+        }
+        page_cache_interface* cache = nullptr;
+        uint32_t mgen = 0U;
+        {
+            const core::scoped_lock tguard(m_table_mtx);
+            const std::size_t idx = find_exact_mount_locked(norm_mp.view());
+            if (idx >= MaxMounts)
+            {
+                return core::error::not_mounted;
+            }
+            cache = m_mounts[idx].cache_active ? m_mounts[idx].page_cache : nullptr;
+            mgen = m_mounts[idx].mount_gen;
+        }
+        if (cache != nullptr)
+        {
+            cache->clear_errors(mgen);
+        }
+        return core::error::ok;
+    }
+
+    /// Query whether any page-cache entries on `mount_point` are in `error_indeterminate` state.
+    [[nodiscard]] bool has_cache_errors(std::string_view mount_point) const noexcept
+    {
+        core::fixed_string<fs::k_max_path_len> norm_mp;
+        if (normalize_path(mount_point, norm_mp) != core::error::ok)
+        {
+            return false;
+        }
+        page_cache_interface* cache = nullptr;
+        uint32_t mgen = 0U;
+        {
+            const core::scoped_lock tguard(m_table_mtx);
+            const std::size_t idx = find_exact_mount_locked(norm_mp.view());
+            if (idx >= MaxMounts)
+            {
+                return false;
+            }
+            cache = m_mounts[idx].cache_active ? m_mounts[idx].page_cache : nullptr;
+            mgen = m_mounts[idx].mount_gen;
+        }
+        return (cache != nullptr) && cache->has_errors(mgen);
     }
 
     [[nodiscard]] std::size_t active_open_files() const noexcept
@@ -916,22 +991,28 @@ public:
         {
             return lerr;
         }
-        core::error err = core::error::device_removed;
+        core::error err = core::error::ok;
         if (lease.cache_enabled && lease.cache != nullptr)
         {
-            lease.cache->truncate_file(lease.mount_gen, lease.file_id, new_size);
-            (void)flush_file_dirty_pages(lease.cache, lease.mount_gen, lease.file_id,
+            err = flush_file_dirty_pages(lease.cache, lease.mount_gen, lease.file_id,
                                          lease.backend, lease.vmtx, lease.bh, lease.mount_idx);
-            if (lease.cached_pos > new_size)
-            {
-                update_slot_pos(lease.file_slot_idx, new_size);
-            }
         }
+        if (err == core::error::ok)
         {
+            err = core::error::device_removed;
             const core::scoped_lock vguard(lease.vmtx);
             if (lease.backend->is_mounted() && !m_mounts[lease.mount_idx].removed)
             {
                 err = lease.backend->truncate(lease.bh, new_size);
+                if (err == core::error::ok && lease.cache_enabled && lease.cache != nullptr)
+                {
+                    // Update page cache atomically inside volume_mutex ONLY after backend succeeds.
+                    lease.cache->truncate_file(lease.mount_gen, lease.file_id, new_size);
+                }
+            }
+            if (err == core::error::ok && lease.cache_enabled && lease.cached_pos > new_size)
+            {
+                update_slot_pos(lease.file_slot_idx, new_size);
             }
         }
         release_file_lease(lease);
@@ -949,8 +1030,24 @@ public:
         core::error err = core::error::ok;
         if (lease.cache_enabled && lease.cache != nullptr)
         {
-            err = flush_file_dirty_pages(lease.cache, lease.mount_gen, lease.file_id,
-                                         lease.backend, lease.vmtx, lease.bh, lease.mount_idx);
+            if (lease.has_write)
+            {
+                err = flush_file_dirty_pages(lease.cache, lease.mount_gen, lease.file_id,
+                                             lease.backend, lease.vmtx, lease.bh, lease.mount_idx);
+            }
+            else
+            {
+                // Read-only handle: flush via an active writable handle for the same file_id if one exists
+                // (never writeback through a read-only backend handle!).
+                op_lease wlease{};
+                if (acquire_writable_lease_for_file(lease.mount_idx, lease.file_id, wlease))
+                {
+                    err = flush_file_dirty_pages(wlease.cache, wlease.mount_gen, wlease.file_id,
+                                                 wlease.backend, wlease.vmtx, wlease.bh,
+                                                 wlease.mount_idx);
+                    release_file_lease(wlease);
+                }
+            }
         }
         if (err == core::error::ok)
         {
@@ -976,12 +1073,28 @@ public:
         {
             return rerr;
         }
+        page_cache_interface* cache = nullptr;
+        uint32_t mgen = 0U;
+        {
+            const core::scoped_lock tguard(m_table_mtx);
+            cache = m_mounts[ml.mount_idx].cache_active ? m_mounts[ml.mount_idx].page_cache : nullptr;
+            mgen = m_mounts[ml.mount_idx].mount_gen;
+        }
         core::result<fs::file_status> res = core::error::device_removed;
         {
             const core::scoped_lock vguard(ml.vmtx);
             if (ml.backend->is_mounted() && !m_mounts[ml.mount_idx].removed)
             {
                 res = ml.backend->stat(rel.view());
+                if (res.has_value() && cache != nullptr && res.value().file_id != 0U)
+                {
+                    uint64_t csz = 0U;
+                    if (cache->get_file_size(mgen, res.value().file_id, csz) &&
+                        csz > res.value().size)
+                    {
+                        res.value().size = csz;
+                    }
+                }
             }
         }
         release_mount_lease(ml.mount_idx);
@@ -1094,16 +1207,21 @@ public:
             if (ml.backend->is_mounted() && !m_mounts[ml.mount_idx].removed)
             {
                 uint64_t unlinked_fid = 0U;
+                uint32_t link_cnt = 1U;
                 if (cache != nullptr)
                 {
                     auto st = ml.backend->stat(rel.view());
                     if (st.has_value())
                     {
                         unlinked_fid = st.value().file_id;
+                        link_cnt = st.value().link_count;
                     }
                 }
                 err = ml.backend->unlink(rel.view());
-                if (err == core::error::ok && cache != nullptr && unlinked_fid != 0U)
+                // Only invalidate cached pages when this was the last directory link AND no open
+                // VFS handle still references the inode (preserves hard-link & delete_ok data!).
+                if (err == core::error::ok && cache != nullptr && unlinked_fid != 0U &&
+                    link_cnt <= 1U && !has_active_file_id(ml.mount_idx, unlinked_fid))
                 {
                     (void)cache->invalidate_file(mgen, unlinked_fid, false);
                 }
@@ -1126,6 +1244,8 @@ public:
         core::fixed_string<fs::k_max_path_len> rel_old;
         core::fixed_string<fs::k_max_path_len> rel_new;
         mount_lease ml{};
+        page_cache_interface* cache = nullptr;
+        uint32_t mgen = 0U;
 
         {
             const core::scoped_lock tguard(m_table_mtx);
@@ -1156,13 +1276,40 @@ public:
             ml.mount_idx = m_old;
             ml.backend = m_mounts[m_old].backend;
             ml.vmtx = m_mounts[m_old].volume_mtx;
+            cache = m_mounts[m_old].cache_active ? m_mounts[m_old].page_cache : nullptr;
+            mgen = m_mounts[m_old].mount_gen;
         }
         core::error err = core::error::device_removed;
         {
             const core::scoped_lock vguard(ml.vmtx);
             if (ml.backend->is_mounted() && !m_mounts[ml.mount_idx].removed)
             {
+                uint64_t src_fid = 0U;
+                uint64_t dst_fid = 0U;
+                uint32_t dst_links = 1U;
+                if (cache != nullptr)
+                {
+                    auto st_src = ml.backend->stat(rel_old.view());
+                    if (st_src.has_value())
+                    {
+                        src_fid = st_src.value().file_id;
+                    }
+                    auto st_dst = ml.backend->stat(rel_new.view());
+                    if (st_dst.has_value())
+                    {
+                        dst_fid = st_dst.value().file_id;
+                        dst_links = st_dst.value().link_count;
+                    }
+                }
                 err = ml.backend->rename(rel_old.view(), rel_new.view());
+                // If rename overwrote a distinct destination file whose last link was removed,
+                // invalidate its cached pages inside volume_mutex before inode reuse can occur!
+                if (err == core::error::ok && cache != nullptr && dst_fid != 0U &&
+                    dst_fid != src_fid && dst_links <= 1U &&
+                    !has_active_file_id(ml.mount_idx, dst_fid))
+                {
+                    (void)cache->invalidate_file(mgen, dst_fid, false);
+                }
             }
         }
         release_mount_lease(ml.mount_idx);
@@ -1429,6 +1576,58 @@ public:
 
     [[nodiscard]] core::error sync_all() noexcept
     {
+        // Phase 1: Flush dirty VFS page-cache pages for all open writable handles first.
+        std::array<op_lease, MaxOpenFiles> file_leases{};
+        std::size_t fn = 0U;
+        {
+            const core::scoped_lock tguard(m_table_mtx);
+            for (uint16_t i = 0; i < MaxOpenFiles; ++i)
+            {
+                file_slot& slot = m_files[i];
+                if (!slot.active || slot.closing || !slot.ready || !slot.has_write ||
+                    !slot.cache_enabled)
+                {
+                    continue;
+                }
+                mount_slot& ms = m_mounts[slot.mount_idx];
+                if (!ms.active || ms.unmounting || ms.removed || !ms.cache_active ||
+                    ms.page_cache == nullptr)
+                {
+                    continue;
+                }
+                ++slot.in_flight;
+                ++ms.in_flight;
+                file_leases[fn++] = op_lease{
+                    .file_slot_idx = i,
+                    .mount_idx = slot.mount_idx,
+                    .backend = ms.backend,
+                    .vmtx = ms.volume_mtx,
+                    .bh = slot.backend_h,
+                    .cache = ms.page_cache,
+                    .mount_gen = ms.mount_gen,
+                    .file_id = slot.file_id,
+                    .cached_pos = slot.cached_pos,
+                    .has_write = true,
+                    .append_mode = slot.append_mode,
+                    .cache_enabled = true,
+                };
+            }
+        }
+        core::error first_err = core::error::ok;
+        for (std::size_t i = 0; i < fn; ++i)
+        {
+            const core::error ferr = flush_file_dirty_pages(
+                file_leases[i].cache, file_leases[i].mount_gen, file_leases[i].file_id,
+                file_leases[i].backend, file_leases[i].vmtx, file_leases[i].bh,
+                file_leases[i].mount_idx);
+            release_file_lease(file_leases[i]);
+            if (ferr != core::error::ok && first_err == core::error::ok)
+            {
+                first_err = ferr;
+            }
+        }
+
+        // Phase 2: Sync all active mounted volumes at the backend/block-device layer.
         std::array<mount_lease, MaxMounts> leases{};
         std::size_t n = 0U;
         {
@@ -1447,7 +1646,6 @@ public:
                 }
             }
         }
-        core::error first_err = core::error::ok;
         for (std::size_t i = 0; i < n; ++i)
         {
             core::error err = core::error::ok;
@@ -1528,6 +1726,7 @@ private:
         uint32_t mount_gen{0U};
         uint64_t file_id{0U};
         uint64_t cached_pos{0U};
+        bool has_write{false};
         bool append_mode{false};
         bool cache_enabled{false};
     };
@@ -1710,9 +1909,60 @@ private:
         out.mount_gen = ms.mount_gen;
         out.file_id = slot.file_id;
         out.cached_pos = slot.cached_pos;
+        out.has_write = slot.has_write;
         out.append_mode = slot.append_mode;
         out.cache_enabled = slot.cache_enabled;
         return core::error::ok;
+    }
+
+    [[nodiscard]] bool has_active_file_id(std::size_t mount_idx, uint64_t fid) const noexcept
+    {
+        const core::scoped_lock tguard(m_table_mtx);
+        for (const file_slot& slot : m_files)
+        {
+            if (slot.active && !slot.closing && slot.mount_idx == mount_idx && slot.file_id == fid)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    [[nodiscard]] bool acquire_writable_lease_for_file(std::size_t mount_idx,
+                                                       uint64_t fid,
+                                                       op_lease& out) noexcept
+    {
+        const core::scoped_lock tguard(m_table_mtx);
+        mount_slot& ms = m_mounts[mount_idx];
+        if (!ms.active || ms.unmounting || ms.removed || !ms.cache_active ||
+            ms.page_cache == nullptr)
+        {
+            return false;
+        }
+        for (uint16_t i = 0; i < MaxOpenFiles; ++i)
+        {
+            file_slot& slot = m_files[i];
+            if (slot.active && !slot.closing && slot.ready && slot.mount_idx == mount_idx &&
+                slot.file_id == fid && slot.has_write && slot.cache_enabled)
+            {
+                ++slot.in_flight;
+                ++ms.in_flight;
+                out.file_slot_idx = i;
+                out.mount_idx = mount_idx;
+                out.backend = ms.backend;
+                out.vmtx = ms.volume_mtx;
+                out.bh = slot.backend_h;
+                out.cache = ms.page_cache;
+                out.mount_gen = ms.mount_gen;
+                out.file_id = slot.file_id;
+                out.cached_pos = slot.cached_pos;
+                out.has_write = true;
+                out.append_mode = slot.append_mode;
+                out.cache_enabled = true;
+                return true;
+            }
+        }
+        return false;
     }
 
     void update_slot_pos(uint16_t slot_idx, uint64_t new_pos) noexcept
@@ -1778,7 +2028,7 @@ private:
                 }
             }
         }
-        cache->complete_flush_page(snap.slot_index, snap.version, io_err);
+        cache->complete_flush_page(snap.slot_index, snap.slot_gen, snap.version, io_err);
         return (io_err != core::error::ok) ? core::error::indeterminate_write : core::error::ok;
     }
 
@@ -1825,6 +2075,11 @@ private:
 
         while (total < out.size())
         {
+            if (m_mounts[lease.mount_idx].removed.load(std::memory_order_acquire))
+            {
+                return (total > 0U) ? core::result<std::size_t>(total)
+                                    : core::result<std::size_t>(core::error::device_removed);
+            }
             const uint64_t page_idx = pos / static_cast<uint64_t>(psz);
             const std::size_t page_off = static_cast<std::size_t>(pos % static_cast<uint64_t>(psz));
             const std::size_t want = std::min(out.size() - total, psz - page_off);
@@ -1838,7 +2093,8 @@ private:
             if (!probe.has_value())
             {
                 if (probe.err() == core::error::cache_full &&
-                    lease.cache->backpressure() == cache_backpressure::flush_when_full)
+                    lease.cache->backpressure() == cache_backpressure::flush_when_full &&
+                    lease.has_write)
                 {
                     bool flushed = false;
                     const core::error ferr = flush_one_dirty_page(
@@ -1862,7 +2118,6 @@ private:
                 pos += probe.value().bytes_copied;
                 if (probe.value().bytes_copied < want)
                 {
-                    // Reached EOF within this page.
                     break;
                 }
                 continue;
@@ -1904,7 +2159,7 @@ private:
                 }
             }
 
-            lease.cache->complete_fill_page(probe.value().slot_index,
+            lease.cache->complete_fill_page(probe.value().slot_index, probe.value().slot_gen,
                                             std::span<const uint8_t>(fill_buf.data(), filled_n),
                                             fill_err);
             if (fill_err != core::error::ok)
@@ -1948,7 +2203,24 @@ private:
         const cache_policy pol = lease.cache->policy();
         const std::size_t psz = lease.cache->page_size();
         uint64_t cur_size = 0U;
-        (void)lease.cache->get_file_size(lease.mount_gen, lease.file_id, cur_size);
+        const bool need_exact_size =
+            lease.append_mode || ((lease.cached_pos % psz) != 0U) || ((data.size() % psz) != 0U);
+        if (!lease.cache->get_file_size(lease.mount_gen, lease.file_id, cur_size) &&
+            need_exact_size)
+        {
+            // Never assume 0 if file size was evicted from tracker table; query backend!
+            const core::scoped_lock vguard(lease.vmtx);
+            if (lease.backend->is_mounted() &&
+                !m_mounts[lease.mount_idx].removed.load(std::memory_order_acquire))
+            {
+                auto end_res = lease.backend->seek(lease.bh, 0, fs::seek_origin::end);
+                if (end_res.has_value())
+                {
+                    cur_size = end_res.value();
+                    lease.cache->register_file_size(lease.mount_gen, lease.file_id, cur_size);
+                }
+            }
+        }
         uint64_t pos = lease.append_mode ? cur_size : lease.cached_pos;
 
         // Read-only or write-through policy: synchronously persist to backend first, then keep cache coherent.
@@ -2012,8 +2284,14 @@ private:
 
         // Write-back or sequential-streaming policy: buffer into page cache WITHOUT holding volume_mutex!
         std::size_t total = 0U;
+        core::error stop_err = core::error::ok;
         while (total < data.size())
         {
+            if (m_mounts[lease.mount_idx].removed.load(std::memory_order_acquire))
+            {
+                stop_err = core::error::device_removed;
+                break;
+            }
             const uint64_t page_idx = pos / static_cast<uint64_t>(psz);
             const std::size_t page_off = static_cast<std::size_t>(pos % static_cast<uint64_t>(psz));
             const std::size_t chunk = std::min(data.size() - total, psz - page_off);
@@ -2061,8 +2339,8 @@ private:
                             continue;
                         }
                     }
-                    return (total > 0U) ? core::result<std::size_t>(total)
-                                        : core::result<std::size_t>(probe.err());
+                    stop_err = probe.err();
+                    break;
                 }
                 if (probe.value().need_fill)
                 {
@@ -2097,12 +2375,12 @@ private:
                         }
                     }
                     lease.cache->complete_fill_page(
-                        probe.value().slot_index,
+                        probe.value().slot_index, probe.value().slot_gen,
                         std::span<const uint8_t>(fill_buf.data(), filled_n), fill_err);
                     if (fill_err != core::error::ok)
                     {
-                        return (total > 0U) ? core::result<std::size_t>(total)
-                                            : core::result<std::size_t>(fill_err);
+                        stop_err = fill_err;
+                        break;
                     }
                 }
                 continue;
@@ -2121,16 +2399,17 @@ private:
                 }
             }
 
-            if (total > 0U)
-            {
-                break;
-            }
-            return werr;
+            stop_err = werr;
+            break;
         }
 
-        lease.cache->update_file_size_at_least(lease.mount_gen, lease.file_id, cur_size);
-        update_slot_pos(lease.file_slot_idx, pos);
-        return total;
+        if (total > 0U)
+        {
+            lease.cache->update_file_size_at_least(lease.mount_gen, lease.file_id, cur_size);
+            update_slot_pos(lease.file_slot_idx, pos);
+            return total;
+        }
+        return stop_err;
     }
 
     void release_file_lease(const op_lease& lease) noexcept

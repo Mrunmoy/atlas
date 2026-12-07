@@ -101,8 +101,13 @@ TEST(VfsPageCache, ConcurrentModificationDuringWritebackNeverMarksNewDirtyDataCl
     v2.fill(0x22U);
     ASSERT_EQ(cache.write_page(k, 0U, v2, true, false, 256U), core::error::ok);
 
-    // Older v1 writeback now finishes successfully -> MUST NOT clear dirty because version advanced!
-    cache.complete_flush_page(snap.slot_index, snap.version, core::error::ok);
+    // Stale/wrong slot_gen MUST be ignored (ABA immunity).
+    cache.complete_flush_page(snap.slot_index, snap.slot_gen + 999U, snap.version,
+                              core::error::io_error);
+    EXPECT_FALSE(cache.has_errors(1U));
+
+    // Older v1 writeback now finishes successfully -> transitions flushing -> dirty (NOT clean)!
+    cache.complete_flush_page(snap.slot_index, snap.slot_gen, snap.version, core::error::ok);
     EXPECT_EQ(cache.stats().dirty_pages, 1U);
 
     // Second flush MUST observe v2 and transition cleanly to 0 dirty pages.
@@ -110,7 +115,7 @@ TEST(VfsPageCache, ConcurrentModificationDuringWritebackNeverMarksNewDirtyDataCl
     const dirty_page_snapshot snap2 = cache.begin_flush_next_dirty(1U, true, 42U, snap_buf2);
     ASSERT_TRUE(snap2.found);
     EXPECT_EQ(snap_buf2[0], 0x22U);
-    cache.complete_flush_page(snap2.slot_index, snap2.version, core::error::ok);
+    cache.complete_flush_page(snap2.slot_index, snap2.slot_gen, snap2.version, core::error::ok);
     EXPECT_EQ(cache.stats().dirty_pages, 0U);
 }
 

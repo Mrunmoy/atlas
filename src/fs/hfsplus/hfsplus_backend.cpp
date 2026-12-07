@@ -190,6 +190,7 @@ core::result<fs::file_status> hfsplus_backend::stat(std::string_view path) noexc
         .size = st.size,
         .mtime_unix_s = 0U,
         .permissions = is_dir ? 0755U : 0644U,
+        .file_id = static_cast<uint64_t>(st.cnid),
     };
 }
 
