@@ -1520,4 +1520,488 @@ TEST(ExtInteropTest, Jbd2RejectsUnsupportedIncompatAndCorruptChecksum)
     }
 }
 
+// ── JBD2 Write-Transaction & Power-Loss Crash-Consistency Qualification ──────
+
+namespace
+{
+
+class PowerCutBlockDevice final : public block::block_device
+{
+public:
+    enum class cut_mode : uint8_t
+    {
+        none = 0U,
+        /// Allow JBD2_COMMIT_BLOCK (and its sync) to hit disk, then cut power before home checkpoint.
+        after_jbd2_commit = 1U,
+        /// Allow JBD2_DESCRIPTOR_BLOCK + 1 journaled block, then cut power before commit.
+        after_jbd2_descriptor_and_one_block = 2U,
+        /// Write only the first 512B sector of JBD2_DESCRIPTOR_BLOCK (torn write), then cut power.
+        torn_jbd2_descriptor = 3U,
+    };
+
+    explicit PowerCutBlockDevice(block::block_device& inner) noexcept
+        : m_inner(inner)
+    {
+    }
+
+    ~PowerCutBlockDevice() = default;
+
+    void arm(cut_mode mode) noexcept
+    {
+        m_mode = mode;
+        m_power_cut = false;
+        m_cut_pending_after_sync = false;
+        m_seen_descriptor = false;
+        m_blocks_after_descriptor = 0U;
+        m_commit_blocks_written = 0U;
+    }
+
+    void restore_power() noexcept
+    {
+        m_mode = cut_mode::none;
+        m_power_cut = false;
+        m_cut_pending_after_sync = false;
+        m_seen_descriptor = false;
+        m_blocks_after_descriptor = 0U;
+    }
+
+    [[nodiscard]] bool power_was_cut() const noexcept { return m_power_cut; }
+    [[nodiscard]] uint32_t commit_blocks_written() const noexcept { return m_commit_blocks_written; }
+
+    [[nodiscard]] block::block_device_info info() const noexcept override { return m_inner.info(); }
+    [[nodiscard]] bool is_present() const noexcept override { return m_inner.is_present(); }
+
+    [[nodiscard]] core::error read_sectors(uint64_t lba,
+                                           uint32_t count,
+                                           std::span<uint8_t> out) noexcept override
+    {
+        return m_inner.read_sectors(lba, count, out);
+    }
+
+    [[nodiscard]] core::error write_sectors(uint64_t lba,
+                                            uint32_t count,
+                                            std::span<const uint8_t> data) noexcept override
+    {
+        if (m_power_cut)
+        {
+            return core::error::io_error;
+        }
+
+        const bool is_jbd2_hdr =
+            (data.size() >= 12U) && (core::read_be32_unchecked(data.data()) == ext::k_jbd2_magic);
+        const uint32_t btype = is_jbd2_hdr ? core::read_be32_unchecked(data.data() + 4U) : 0U;
+
+        if (m_mode == cut_mode::torn_jbd2_descriptor && is_jbd2_hdr &&
+            btype == ext::jbd2::blocktype_descriptor)
+        {
+            // Simulate torn write: only first sector hits disk, tail CRC32c is missing!
+            const uint32_t sec_sz = m_inner.info().sector_size;
+            (void)m_inner.write_sectors(lba, 1U, data.subspan(0U, sec_sz));
+            (void)m_inner.sync();
+            m_power_cut = true;
+            return core::error::io_error;
+        }
+
+        if (m_mode == cut_mode::after_jbd2_descriptor_and_one_block)
+        {
+            if (is_jbd2_hdr && btype == ext::jbd2::blocktype_descriptor)
+            {
+                m_seen_descriptor = true;
+                m_blocks_after_descriptor = 0U;
+            }
+            else if (m_seen_descriptor)
+            {
+                ++m_blocks_after_descriptor;
+                if (m_blocks_after_descriptor >= 2U)
+                {
+                    m_power_cut = true;
+                    return core::error::io_error;
+                }
+            }
+        }
+
+        const core::error err = m_inner.write_sectors(lba, count, data);
+        if (err != core::error::ok)
+        {
+            return err;
+        }
+
+        if (is_jbd2_hdr && btype == ext::jbd2::blocktype_commit)
+        {
+            ++m_commit_blocks_written;
+            if (m_mode == cut_mode::after_jbd2_commit)
+            {
+                // Allow the commit sync() to succeed, then cut power before home checkpoint writes!
+                m_cut_pending_after_sync = true;
+            }
+        }
+
+        return core::error::ok;
+    }
+
+    [[nodiscard]] core::error sync() noexcept override
+    {
+        if (m_power_cut)
+        {
+            return core::error::io_error;
+        }
+        const core::error err = m_inner.sync();
+        if (m_cut_pending_after_sync)
+        {
+            m_cut_pending_after_sync = false;
+            m_power_cut = true;
+        }
+        return err;
+    }
+
+private:
+    block::block_device& m_inner;
+    cut_mode m_mode{cut_mode::none};
+    bool m_power_cut{false};
+    bool m_cut_pending_after_sync{false};
+    bool m_seen_descriptor{false};
+    uint32_t m_blocks_after_descriptor{0U};
+    uint32_t m_commit_blocks_written{0U};
+};
+
+} // namespace
+
+// Case C: Normal clean journaled ext4 format + multi-file CRUD + sync + unmount -> e2fsck 0 errors
+TEST(ExtJbd2WriteTest, FormatExt4WithJournalMultiFileCrudPassesE2fsck)
+{
+    if (!has_e2fsprogs())
+    {
+        GTEST_SKIP() << "e2fsprogs not available";
+    }
+
+    for (const uint64_t img_mb : {uint64_t{2U}, uint64_t{16U}})
+    {
+        TempFile img("atlas_ext4_jbd2_clean");
+        ASSERT_FALSE(img.path.empty());
+
+        sim::file_block_device fdev;
+        ASSERT_EQ(fdev.open_or_create(img.path.c_str(), (img_mb * 1024U * 1024U) / 512U, 512U),
+                  core::error::ok);
+        PowerCutBlockDevice pcdev(fdev);
+
+        ext::ext_arena arena{};
+        ext::ext_volume vol(pcdev, arena);
+        ASSERT_EQ(vol.format_ext4(partition::destructive_authorization::authorize(), true),
+                  core::error::ok);
+        ASSERT_EQ(vol.mount(false), core::error::ok);
+
+        // Verify journaled metadata & durability capability
+        EXPECT_TRUE(vol.get_superblock().has_journal());
+        EXPECT_EQ(vol.get_superblock().journal_inum, ext::k_journal_inode);
+        EXPECT_TRUE(vol.journal_status().present);
+        EXPECT_TRUE(vol.journal_status().valid);
+        EXPECT_FALSE(vol.journal_status().dirty);
+        EXPECT_TRUE(vol.journal_status().has_csum_v3());
+        EXPECT_TRUE(vol.journal_status().is_64bit());
+        EXPECT_EQ(vol.journal_status().uuid, vol.get_superblock().uuid);
+        EXPECT_EQ(vol.capabilities().durability, fs::durability_model::power_loss_atomic);
+
+        const uint32_t bsz = vol.get_superblock().block_size();
+        const uint32_t seq_start = vol.journal_status().sequence;
+
+        // Multi-file CRUD: mkdir, create, write, rename, truncate, unlink, symlink, hardlink, sync
+        ASSERT_EQ(vol.mkdir("/app"), core::error::ok);
+        ASSERT_EQ(vol.mkdir("/app/logs"), core::error::ok);
+
+        auto h1 = vol.open("/app/config.txt",
+                           fs::open_flags::read | fs::open_flags::write | fs::open_flags::create);
+        ASSERT_TRUE(h1.has_value());
+        const std::string cfg = "journaled=true\nmode=metadata_ordered\n";
+        ASSERT_TRUE(vol.write(h1.value(),
+                              std::span<const uint8_t>(
+                                  reinterpret_cast<const uint8_t*>(cfg.data()), cfg.size()))
+                        .has_value());
+        ASSERT_EQ(vol.sync_file(h1.value()), core::error::ok);
+        ASSERT_EQ(vol.close(h1.value()), core::error::ok);
+
+        // Multi-block file + truncate
+        auto h2 = vol.open("/app/logs/data.bin",
+                           fs::open_flags::read | fs::open_flags::write | fs::open_flags::create);
+        ASSERT_TRUE(h2.has_value());
+        std::vector<uint8_t> payload(6U * bsz, 0x5AU);
+        ASSERT_TRUE(vol.write(h2.value(), payload).has_value());
+        ASSERT_EQ(vol.truncate(h2.value(), 2U * bsz + 77U), core::error::ok);
+        ASSERT_EQ(vol.close(h2.value()), core::error::ok);
+
+        // Rename + unlink + symlink + hardlink
+        ASSERT_EQ(vol.rename("/app/logs/data.bin", "/app/logs/data_renamed.bin"), core::error::ok);
+        auto h3 = vol.open("/app/ephemeral.tmp",
+                           fs::open_flags::read | fs::open_flags::write | fs::open_flags::create);
+        ASSERT_TRUE(h3.has_value());
+        ASSERT_TRUE(vol.write(h3.value(), std::span<const uint8_t>(payload.data(), bsz))
+                        .has_value());
+        ASSERT_EQ(vol.close(h3.value()), core::error::ok);
+        ASSERT_EQ(vol.unlink("/app/ephemeral.tmp"), core::error::ok);
+
+        ASSERT_EQ(vol.symlink("/app/config.txt", "/app/cfg_link"), core::error::ok);
+        ASSERT_EQ(vol.link("/app/config.txt", "/app/config_hard.txt"), core::error::ok);
+        ASSERT_EQ(vol.sync_volume(), core::error::ok);
+
+        // Confirm real JBD2 transactions were committed and sequence advanced
+        EXPECT_GT(pcdev.commit_blocks_written(), 5U);
+        EXPECT_GT(vol.journal_status().sequence, seq_start);
+        EXPECT_FALSE(vol.journal_status().dirty);
+        EXPECT_EQ(vol.journal_status().start, 0U);
+        EXPECT_EQ(vol.get_superblock().feature_incompat & ext::incompat_flags::recover, 0U);
+
+        ASSERT_EQ(vol.unmount(), core::error::ok);
+        fdev.close();
+
+        // Verify with real e2fsck -f -n (0 errors required!)
+        const auto fsck = run_cmd("/usr/sbin/e2fsck -f -n " + img.path);
+        EXPECT_EQ(fsck.exit_code, 0) << "e2fsck failed for " << img_mb
+                                     << " MiB journaled ext4 image:\n"
+                                     << fsck.output;
+    }
+}
+
+// Case A: Crash AFTER JBD2 commit, BEFORE home-block checkpoint -> replay restores exact state!
+TEST(ExtJbd2WriteTest, CrashAfterJbd2CommitBeforeCheckpointRecoversAndPassesE2fsck)
+{
+    if (!has_e2fsprogs())
+    {
+        GTEST_SKIP() << "e2fsprogs not available";
+    }
+
+    TempFile img("atlas_ext4_jbd2_case_a");
+    ASSERT_FALSE(img.path.empty());
+
+    sim::file_block_device fdev;
+    ASSERT_EQ(fdev.open_or_create(img.path.c_str(), (16ULL * 1024ULL * 1024ULL) / 512U, 512U),
+              core::error::ok);
+    PowerCutBlockDevice pcdev(fdev);
+
+    // 1. Format journaled ext4 and create a baseline file cleanly
+    {
+        ext::ext_arena arena{};
+        ext::ext_volume vol(pcdev, arena);
+        ASSERT_EQ(vol.format_ext4(partition::destructive_authorization::authorize(), true),
+                  core::error::ok);
+        ASSERT_EQ(vol.mount(false), core::error::ok);
+
+        auto h = vol.open("/baseline.txt",
+                          fs::open_flags::read | fs::open_flags::write | fs::open_flags::create);
+        ASSERT_TRUE(h.has_value());
+        const std::string base = "BASELINE_CONTENT_OK";
+        ASSERT_TRUE(vol.write(h.value(),
+                              std::span<const uint8_t>(
+                                  reinterpret_cast<const uint8_t*>(base.data()), base.size()))
+                        .has_value());
+        ASSERT_EQ(vol.close(h.value()), core::error::ok);
+
+        // Pre-create target file, then arm power cut AFTER JBD2 commit on write()!
+        auto h2 = vol.open("/committed_after_crash.txt",
+                           fs::open_flags::read | fs::open_flags::write | fs::open_flags::create);
+        ASSERT_TRUE(h2.has_value());
+
+        const std::string committed_payload =
+            "DURABLY_COMMITTED_IN_JBD2_BEFORE_CHECKPOINT_POWER_LOSS!";
+        pcdev.arm(PowerCutBlockDevice::cut_mode::after_jbd2_commit);
+        const auto wres = vol.write(
+            h2.value(),
+            std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(committed_payload.data()),
+                                     committed_payload.size()));
+        EXPECT_FALSE(wres.has_value());
+        EXPECT_EQ(wres.err(), core::error::io_error);
+        EXPECT_TRUE(pcdev.power_was_cut());
+        EXPECT_EQ(pcdev.commit_blocks_written(), 1U);
+        // Simulate abrupt power loss (unmount fails due to cut power; volume dropped)
+        (void)vol.unmount();
+    }
+
+    // 2. Restore power and verify RO inspection sees dirty journal (home checkpoint never ran!)
+    pcdev.restore_power();
+    {
+        ext::ext_arena arena{};
+        ext::ext_volume vol(pcdev, arena);
+        ASSERT_EQ(vol.mount(true), core::error::ok);
+        EXPECT_TRUE(vol.journal_status().dirty);
+        EXPECT_NE(vol.journal_status().start, 0U);
+        EXPECT_NE(vol.get_superblock().feature_incompat & ext::incompat_flags::recover, 0U);
+        // Before replay, home inode size is still 0!
+        const auto st = vol.stat("/committed_after_crash.txt");
+        ASSERT_TRUE(st.has_value());
+        EXPECT_EQ(st.value().size, 0U);
+        ASSERT_EQ(vol.unmount(), core::error::ok);
+    }
+
+    // 3. Remount RW in Atlas -> replay_journal() replays committed transaction & restores exact state!
+    {
+        ext::ext_arena arena{};
+        ext::ext_volume vol(pcdev, arena);
+        ASSERT_EQ(vol.mount(false), core::error::ok);
+        EXPECT_FALSE(vol.journal_status().dirty);
+        EXPECT_EQ(vol.journal_status().start, 0U);
+        EXPECT_EQ(vol.get_superblock().feature_incompat & ext::incompat_flags::recover, 0U);
+
+        const std::string expected = "DURABLY_COMMITTED_IN_JBD2_BEFORE_CHECKPOINT_POWER_LOSS!";
+        auto h = vol.open("/committed_after_crash.txt", fs::open_flags::read);
+        ASSERT_TRUE(h.has_value());
+        std::array<uint8_t, 128U> buf{};
+        const auto r = vol.read(h.value(), buf);
+        ASSERT_TRUE(r.has_value());
+        EXPECT_EQ(std::string(reinterpret_cast<const char*>(buf.data()), r.value()), expected);
+        ASSERT_EQ(vol.close(h.value()), core::error::ok);
+
+        // Baseline file also intact
+        auto hb = vol.open("/baseline.txt", fs::open_flags::read);
+        ASSERT_TRUE(hb.has_value());
+        const auto rb = vol.read(hb.value(), buf);
+        ASSERT_TRUE(rb.has_value());
+        EXPECT_EQ(std::string(reinterpret_cast<const char*>(buf.data()), rb.value()),
+                  "BASELINE_CONTENT_OK");
+        ASSERT_EQ(vol.close(hb.value()), core::error::ok);
+
+        ASSERT_EQ(vol.unmount(), core::error::ok);
+    }
+    fdev.close();
+
+    // 4. Verify with real e2fsck -f -n (0 errors required!)
+    const auto fsck = run_cmd("/usr/sbin/e2fsck -f -n " + img.path);
+    EXPECT_EQ(fsck.exit_code, 0) << "e2fsck failed after Case A recovery:\n" << fsck.output;
+}
+
+// Case B: Crash MID-TRANSACTION before JBD2 commit -> uncommitted tx ignored & e2fsck 0 errors!
+TEST(ExtJbd2WriteTest, CrashMidTransactionBeforeCommitDiscardsTxAndPassesE2fsck)
+{
+    if (!has_e2fsprogs())
+    {
+        GTEST_SKIP() << "e2fsprogs not available";
+    }
+
+    for (const auto mode :
+         {PowerCutBlockDevice::cut_mode::after_jbd2_descriptor_and_one_block,
+          PowerCutBlockDevice::cut_mode::torn_jbd2_descriptor})
+    {
+        TempFile img("atlas_ext4_jbd2_case_b");
+        ASSERT_FALSE(img.path.empty());
+
+        sim::file_block_device fdev;
+        ASSERT_EQ(fdev.open_or_create(img.path.c_str(), (16ULL * 1024ULL * 1024ULL) / 512U, 512U),
+                  core::error::ok);
+        PowerCutBlockDevice pcdev(fdev);
+
+        // 1. Format journaled ext4 and write baseline file cleanly
+        {
+            ext::ext_arena arena{};
+            ext::ext_volume vol(pcdev, arena);
+            ASSERT_EQ(vol.format_ext4(partition::destructive_authorization::authorize(), true),
+                      core::error::ok);
+            ASSERT_EQ(vol.mount(false), core::error::ok);
+
+            auto h = vol.open("/keep_me.txt",
+                              fs::open_flags::read | fs::open_flags::write |
+                                  fs::open_flags::create);
+            ASSERT_TRUE(h.has_value());
+            const std::string base = "MUST_SURVIVE_UNCOMMITTED_CRASH";
+            ASSERT_TRUE(vol.write(h.value(),
+                                  std::span<const uint8_t>(
+                                      reinterpret_cast<const uint8_t*>(base.data()), base.size()))
+                            .has_value());
+            ASSERT_EQ(vol.close(h.value()), core::error::ok);
+
+            // Arm mid-transaction power cut BEFORE commit block hits disk!
+            pcdev.arm(mode);
+            const core::error rerr = vol.rename("/keep_me.txt", "/should_not_exist.txt");
+            EXPECT_EQ(rerr, core::error::io_error);
+            EXPECT_TRUE(pcdev.power_was_cut());
+            EXPECT_EQ(pcdev.commit_blocks_written(), 0U);
+            (void)vol.unmount();
+        }
+
+        // 2. Restore power and remount RW -> uncommitted tx cleanly ignored!
+        pcdev.restore_power();
+        {
+            ext::ext_arena arena{};
+            ext::ext_volume vol(pcdev, arena);
+            ASSERT_EQ(vol.mount(false), core::error::ok);
+            EXPECT_FALSE(vol.journal_status().dirty);
+            EXPECT_EQ(vol.journal_status().start, 0U);
+            EXPECT_EQ(vol.get_superblock().feature_incompat & ext::incompat_flags::recover, 0U);
+
+            // Original file still exists with exact content; uncommitted rename did not take effect
+            EXPECT_EQ(vol.stat("/should_not_exist.txt").err(), core::error::not_found);
+            auto h = vol.open("/keep_me.txt", fs::open_flags::read);
+            ASSERT_TRUE(h.has_value());
+            std::array<uint8_t, 64U> buf{};
+            const auto r = vol.read(h.value(), buf);
+            ASSERT_TRUE(r.has_value());
+            EXPECT_EQ(std::string(reinterpret_cast<const char*>(buf.data()), r.value()),
+                      "MUST_SURVIVE_UNCOMMITTED_CRASH");
+            ASSERT_EQ(vol.close(h.value()), core::error::ok);
+
+            ASSERT_EQ(vol.unmount(), core::error::ok);
+        }
+        fdev.close();
+
+        // 3. Verify with real e2fsck -f -n (0 errors required!)
+        const auto fsck = run_cmd("/usr/sbin/e2fsck -f -n " + img.path);
+        EXPECT_EQ(fsck.exit_code, 0) << "e2fsck failed after Case B recovery:\n" << fsck.output;
+    }
+}
+
+// Case D: Journaled metadata block starting with JBD2 magic (0xC03B3998) escaped & recovered!
+TEST(ExtJbd2WriteTest, CrashAfterCommitWithEscapeMagicBlockRestoresMagicAndPassesE2fsck)
+{
+    if (!has_e2fsprogs())
+    {
+        GTEST_SKIP() << "e2fsprogs not available";
+    }
+
+    TempFile img("atlas_ext4_jbd2_escape");
+    ASSERT_FALSE(img.path.empty());
+
+    sim::file_block_device fdev;
+    ASSERT_EQ(fdev.open_or_create(img.path.c_str(), (16ULL * 1024ULL * 1024ULL) / 512U, 512U),
+              core::error::ok);
+    PowerCutBlockDevice pcdev(fdev);
+
+    // Slow symlink target (>60 bytes) starting with JBD2 magic bytes 0xC0 0x3B 0x39 0x98
+    std::string escape_target;
+    escape_target.push_back(static_cast<char>(0xC0));
+    escape_target.push_back(static_cast<char>(0x3B));
+    escape_target.push_back(static_cast<char>(0x39));
+    escape_target.push_back(static_cast<char>(0x98));
+    escape_target += "_slow_symlink_target_exceeding_60_bytes_to_trigger_jbd2_flag_escape_in_tx";
+    ASSERT_GT(escape_target.size(), ext::k_fast_symlink_max);
+
+    {
+        ext::ext_arena arena{};
+        ext::ext_volume vol(pcdev, arena);
+        ASSERT_EQ(vol.format_ext4(partition::destructive_authorization::authorize(), true),
+                  core::error::ok);
+        ASSERT_EQ(vol.mount(false), core::error::ok);
+
+        pcdev.arm(PowerCutBlockDevice::cut_mode::after_jbd2_commit);
+        EXPECT_EQ(vol.symlink(escape_target, "/escape_sym"), core::error::io_error);
+        EXPECT_TRUE(pcdev.power_was_cut());
+        EXPECT_EQ(pcdev.commit_blocks_written(), 1U);
+        (void)vol.unmount();
+    }
+
+    pcdev.restore_power();
+    {
+        ext::ext_arena arena{};
+        ext::ext_volume vol(pcdev, arena);
+        ASSERT_EQ(vol.mount(false), core::error::ok);
+
+        std::array<char, 256U> out{};
+        const auto rl = vol.readlink("/escape_sym", out);
+        ASSERT_TRUE(rl.has_value());
+        EXPECT_EQ(std::string(out.data(), rl.value()), escape_target);
+
+        ASSERT_EQ(vol.unmount(), core::error::ok);
+    }
+    fdev.close();
+
+    const auto fsck = run_cmd("/usr/sbin/e2fsck -f -n " + img.path);
+    EXPECT_EQ(fsck.exit_code, 0) << "e2fsck failed after JBD2 escape-magic recovery:\n"
+                                 << fsck.output;
+}
+
 } // namespace
