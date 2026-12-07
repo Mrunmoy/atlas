@@ -32,6 +32,8 @@
               git
               pkg-config
               dosfstools
+              exfatprogs
+              e2fsprogs
               mtools
               gptfdisk
               hfsprogs
@@ -53,6 +55,19 @@
               cmake
               ninja
               python3
+            ];
+          };
+        } // pkgs.lib.optionalAttrs (system == "x86_64-linux" || system == "i686-linux") {
+          # 32-bit x86 shell for Eclipse ThreadX Linux POSIX port (`ports/linux/gnu`).
+          threadx = pkgs.mkShellNoCC {
+            name = "atlas-threadx";
+
+            packages = [
+              pkgs.pkgsi686Linux.gcc
+              pkgs.cmake
+              pkgs.ninja
+              pkgs.git
+              pkgs.python3
             ];
           };
         };
