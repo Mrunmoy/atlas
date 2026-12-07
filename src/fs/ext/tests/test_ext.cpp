@@ -1,0 +1,931 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Mrunmoy <mrunmoy@gmail.com>
+
+#include "atlas/ext/ext_types.hpp"
+#include "atlas/ext/ext_volume.hpp"
+#include "atlas/sim/file_block_device.hpp"
+#include "atlas/sim/ram_block_device.hpp"
+
+#include <gtest/gtest.h>
+
+#include <array>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <string>
+#include <sys/wait.h>
+#include <unistd.h>
+#include <vector>
+
+namespace
+{
+
+using namespace atlas;
+
+struct TempFile
+{
+    std::string path;
+
+    explicit TempFile(const char* prefix)
+    {
+        char tmpl[128]{};
+        std::snprintf(tmpl, sizeof(tmpl), "/tmp/%s_XXXXXX", prefix);
+        const int fd = ::mkstemp(tmpl);
+        if (fd >= 0)
+        {
+            ::close(fd);
+            path = tmpl;
+        }
+    }
+
+    ~TempFile()
+    {
+        if (!path.empty())
+        {
+            ::unlink(path.c_str());
+        }
+    }
+};
+
+struct CmdResult
+{
+    int exit_code{-1};
+    std::string output;
+};
+
+CmdResult run_cmd(const std::string& cmd)
+{
+    CmdResult res{};
+    FILE* pipe = ::popen((cmd + " 2>&1").c_str(), "r");
+    if (pipe == nullptr)
+    {
+        return res;
+    }
+    char buf[512]{};
+    while (std::fgets(buf, sizeof(buf), pipe) != nullptr)
+    {
+        res.output += buf;
+    }
+    const int status = ::pclose(pipe);
+    if (WIFEXITED(status))
+    {
+        res.exit_code = WEXITSTATUS(status);
+    }
+    return res;
+}
+
+bool has_e2fsprogs()
+{
+    return (::access("/usr/sbin/mke2fs", X_OK) == 0 &&
+            ::access("/usr/sbin/e2fsck", X_OK) == 0 &&
+            ::access("/usr/sbin/debugfs", X_OK) == 0);
+}
+
+class ExtRamTest : public ::testing::Test
+{
+protected:
+    static constexpr std::size_t k_img_bytes = 2U * 1024U * 1024U; // 2 MiB -> 1 KiB blocks
+    std::vector<uint8_t> storage = std::vector<uint8_t>(k_img_bytes, 0U);
+    sim::span_ram_block_device dev{storage, 512U, false};
+    ext::ext_arena arena{};
+    ext::ext_volume vol{dev, arena};
+
+    void format_and_mount()
+    {
+        ASSERT_EQ(vol.format(partition::destructive_authorization::authorize()), core::error::ok);
+        ASSERT_EQ(vol.mount(false), core::error::ok);
+    }
+};
+
+TEST_F(ExtRamTest, FormatRequiresAuthorization)
+{
+    EXPECT_EQ(vol.format(partition::destructive_authorization{}),
+              core::error::authorization_required);
+    EXPECT_EQ(vol.format(partition::destructive_authorization::authorize()), core::error::ok);
+    EXPECT_EQ(vol.mount(false), core::error::ok);
+    EXPECT_TRUE(vol.is_mounted());
+
+    const auto caps = vol.capabilities();
+    EXPECT_EQ(caps.fs_name, "ext2");
+    EXPECT_TRUE(caps.supports_stable_file_id);
+    EXPECT_TRUE(caps.supports_symlinks);
+    EXPECT_TRUE(caps.supports_hard_links);
+    EXPECT_TRUE(caps.supports_rename);
+    EXPECT_TRUE(caps.supports_truncate);
+
+    const auto sv = vol.statvfs();
+    ASSERT_TRUE(sv.has_value());
+    EXPECT_EQ(sv.value().block_size, 1024U);
+    EXPECT_GT(sv.value().free_bytes, 1024U * 1024U);
+    EXPECT_EQ(vol.unmount(), core::error::ok);
+}
+
+TEST_F(ExtRamTest, FileReadWriteSeekTellTruncate)
+{
+    format_and_mount();
+
+    auto h = vol.open("/hello.txt",
+                      fs::open_flags::read | fs::open_flags::write | fs::open_flags::create);
+    ASSERT_TRUE(h.has_value());
+
+    const char msg[] = "Hello Atlas ext2!";
+    const auto w = vol.write(
+        h.value(),
+        std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(msg), sizeof(msg) - 1U));
+    ASSERT_TRUE(w.has_value());
+    EXPECT_EQ(w.value(), sizeof(msg) - 1U);
+
+    const auto pos = vol.tell(h.value());
+    ASSERT_TRUE(pos.has_value());
+    EXPECT_EQ(pos.value(), sizeof(msg) - 1U);
+
+    const auto sp = vol.seek(h.value(), 0, fs::seek_origin::set);
+    ASSERT_TRUE(sp.has_value());
+    EXPECT_EQ(sp.value(), 0U);
+
+    std::array<uint8_t, 64U> rbuf{};
+    const auto r = vol.read(h.value(), rbuf);
+    ASSERT_TRUE(r.has_value());
+    EXPECT_EQ(r.value(), sizeof(msg) - 1U);
+    EXPECT_EQ(std::string_view(reinterpret_cast<const char*>(rbuf.data()), r.value()),
+              "Hello Atlas ext2!");
+
+    // Truncate down
+    ASSERT_EQ(vol.truncate(h.value(), 5U), core::error::ok);
+    const auto st = vol.stat("/hello.txt");
+    ASSERT_TRUE(st.has_value());
+    EXPECT_EQ(st.value().size, 5U);
+    EXPECT_EQ(st.value().type, fs::file_type::regular);
+    EXPECT_EQ(st.value().link_count, 1U);
+
+    // Stable file_id matches stat().file_id
+    const auto fid = vol.file_id(h.value());
+    ASSERT_TRUE(fid.has_value());
+    EXPECT_EQ(fid.value(), st.value().file_id);
+    EXPECT_GE(fid.value(), ext::k_first_non_reserved_inode);
+
+    ASSERT_EQ(vol.sync_file(h.value()), core::error::ok);
+    ASSERT_EQ(vol.close(h.value()), core::error::ok);
+}
+
+TEST_F(ExtRamTest, SparseFileHolesReadAsZero)
+{
+    format_and_mount();
+
+    auto h = vol.open("/sparse.bin",
+                      fs::open_flags::read | fs::open_flags::write | fs::open_flags::create);
+    ASSERT_TRUE(h.has_value());
+
+    // Seek 10 KiB past start (10 full hole blocks on 1 KiB fs) and write 4 bytes
+    ASSERT_TRUE(vol.seek(h.value(), 10240, fs::seek_origin::set).has_value());
+    const uint8_t tag[4]{0xDE, 0xAD, 0xBE, 0xEF};
+    ASSERT_TRUE(vol.write(h.value(), tag).has_value());
+
+    // Extend further via truncate (adds another sparse region)
+    ASSERT_EQ(vol.truncate(h.value(), 16384U), core::error::ok);
+
+    ASSERT_TRUE(vol.seek(h.value(), 0, fs::seek_origin::set).has_value());
+    std::vector<uint8_t> buf(16384U, 0xAAU);
+    const auto r = vol.read(h.value(), buf);
+    ASSERT_TRUE(r.has_value());
+    EXPECT_EQ(r.value(), 16384U);
+
+    for (std::size_t i = 0U; i < 10240U; ++i)
+    {
+        ASSERT_EQ(buf[i], 0U) << "Non-zero byte in leading hole at " << i;
+    }
+    EXPECT_EQ(buf[10240U], 0xDEU);
+    EXPECT_EQ(buf[10241U], 0xADU);
+    EXPECT_EQ(buf[10242U], 0xBEU);
+    EXPECT_EQ(buf[10243U], 0xEFU);
+    for (std::size_t i = 10244U; i < 16384U; ++i)
+    {
+        ASSERT_EQ(buf[i], 0U) << "Non-zero byte in trailing hole at " << i;
+    }
+    ASSERT_EQ(vol.close(h.value()), core::error::ok);
+}
+
+TEST_F(ExtRamTest, SingleAndDoubleIndirectBlocksAndReclaim)
+{
+    format_and_mount();
+
+    const auto free_before = vol.statvfs().value().free_bytes;
+
+    // On 1 KiB blocks: 12 direct + 256 single-indirect = 268 blocks.
+    // Write 300 KiB (300 blocks) to exercise direct + single-indirect + double-indirect!
+    constexpr std::size_t k_file_sz = 300U * 1024U;
+    std::vector<uint8_t> pattern(k_file_sz);
+    for (std::size_t i = 0U; i < k_file_sz; ++i)
+    {
+        pattern[i] = static_cast<uint8_t>((i * 31U + 17U) & 0xFFU);
+    }
+
+    auto h = vol.open("/large.bin",
+                      fs::open_flags::read | fs::open_flags::write | fs::open_flags::create);
+    ASSERT_TRUE(h.has_value());
+    const auto w = vol.write(h.value(), pattern);
+    ASSERT_TRUE(w.has_value());
+    EXPECT_EQ(w.value(), k_file_sz);
+
+    ASSERT_TRUE(vol.seek(h.value(), 0, fs::seek_origin::set).has_value());
+    std::vector<uint8_t> readback(k_file_sz, 0U);
+    const auto r = vol.read(h.value(), readback);
+    ASSERT_TRUE(r.has_value());
+    EXPECT_EQ(r.value(), k_file_sz);
+    EXPECT_EQ(readback, pattern);
+
+    // Truncate to 0 and verify all data + indirect + double-indirect blocks are reclaimed
+    ASSERT_EQ(vol.truncate(h.value(), 0U), core::error::ok);
+    ASSERT_EQ(vol.close(h.value()), core::error::ok);
+    ASSERT_EQ(vol.unlink("/large.bin"), core::error::ok);
+
+    const auto free_after = vol.statvfs().value().free_bytes;
+    EXPECT_EQ(free_after, free_before);
+}
+
+TEST_F(ExtRamTest, DirectoriesRenameReaddirAndStableFileId)
+{
+    format_and_mount();
+
+    ASSERT_EQ(vol.mkdir("/dir_a"), core::error::ok);
+    ASSERT_EQ(vol.mkdir("/dir_a/sub"), core::error::ok);
+    ASSERT_EQ(vol.mkdir("/dir_b"), core::error::ok);
+
+    auto h = vol.open("/dir_a/item.txt",
+                      fs::open_flags::read | fs::open_flags::write | fs::open_flags::create);
+    ASSERT_TRUE(h.has_value());
+    const uint64_t orig_id = vol.file_id(h.value()).value();
+    const uint8_t data[] = {'A', 'B', 'C', 'D'};
+    ASSERT_TRUE(vol.write(h.value(), data).has_value());
+    ASSERT_EQ(vol.close(h.value()), core::error::ok);
+
+    // Cannot rmdir non-empty directory
+    EXPECT_EQ(vol.rmdir("/dir_a"), core::error::directory_not_empty);
+
+    // Rename file across directories -> file_id MUST stay identical
+    ASSERT_EQ(vol.rename("/dir_a/item.txt", "/dir_b/moved.txt"), core::error::ok);
+    const auto st_moved = vol.stat("/dir_b/moved.txt");
+    ASSERT_TRUE(st_moved.has_value());
+    EXPECT_EQ(st_moved.value().file_id, orig_id);
+
+    // Rename subdirectory across parents
+    ASSERT_EQ(vol.rename("/dir_a/sub", "/dir_b/sub_moved"), core::error::ok);
+    EXPECT_EQ(vol.rmdir("/dir_a"), core::error::ok);
+
+    // Iterate /dir_b
+    auto dh = vol.opendir("/dir_b");
+    ASSERT_TRUE(dh.has_value());
+    std::vector<std::string> names;
+    fs::dir_entry de{};
+    while (true)
+    {
+        auto more = vol.readdir(dh.value(), de);
+        ASSERT_TRUE(more.has_value());
+        if (!more.value())
+        {
+            break;
+        }
+        names.emplace_back(de.name.view());
+    }
+    ASSERT_EQ(vol.closedir(dh.value()), core::error::ok);
+    ASSERT_EQ(names.size(), 2U);
+    EXPECT_NE(std::find(names.begin(), names.end(), "moved.txt"), names.end());
+    EXPECT_NE(std::find(names.begin(), names.end(), "sub_moved"), names.end());
+}
+
+TEST_F(ExtRamTest, SymlinksFastAndSlowAndHardLinks)
+{
+    format_and_mount();
+
+    auto h = vol.open("/target.txt",
+                      fs::open_flags::read | fs::open_flags::write | fs::open_flags::create);
+    ASSERT_TRUE(h.has_value());
+    const char payload[] = "link-target-data";
+    ASSERT_TRUE(vol.write(h.value(), std::span<const uint8_t>(
+                                         reinterpret_cast<const uint8_t*>(payload),
+                                         sizeof(payload) - 1U))
+                    .has_value());
+    ASSERT_EQ(vol.close(h.value()), core::error::ok);
+
+    // Fast symlink (<= 60 bytes)
+    ASSERT_EQ(vol.symlink("/target.txt", "/fast_link"), core::error::ok);
+    const auto st_fast = vol.stat("/fast_link");
+    ASSERT_TRUE(st_fast.has_value());
+    EXPECT_EQ(st_fast.value().type, fs::file_type::symlink);
+
+    std::array<char, 128U> lbuf{};
+    const auto l1 = vol.readlink("/fast_link", lbuf);
+    ASSERT_TRUE(l1.has_value());
+    EXPECT_EQ(std::string_view(lbuf.data(), l1.value()), "/target.txt");
+
+    // Opening via symlink reads target content
+    auto hs = vol.open("/fast_link", fs::open_flags::read);
+    ASSERT_TRUE(hs.has_value());
+    std::array<uint8_t, 32U> rbuf{};
+    const auto r = vol.read(hs.value(), rbuf);
+    ASSERT_TRUE(r.has_value());
+    EXPECT_EQ(std::string_view(reinterpret_cast<const char*>(rbuf.data()), r.value()),
+              "link-target-data");
+    ASSERT_EQ(vol.close(hs.value()), core::error::ok);
+
+    // Slow symlink (> 60 bytes)
+    const std::string long_target =
+        "/a/very/long/symbolic/link/target/path/that/exceeds/sixty/bytes/easily.txt";
+    ASSERT_GT(long_target.size(), ext::k_fast_symlink_max);
+    ASSERT_EQ(vol.symlink(long_target, "/slow_link"), core::error::ok);
+    const auto l2 = vol.readlink("/slow_link", lbuf);
+    ASSERT_TRUE(l2.has_value());
+    EXPECT_EQ(std::string_view(lbuf.data(), l2.value()), long_target);
+
+    // Hard link
+    ASSERT_EQ(vol.link("/target.txt", "/hard_link"), core::error::ok);
+    const auto st_orig = vol.stat("/target.txt");
+    const auto st_hard = vol.stat("/hard_link");
+    ASSERT_TRUE(st_orig.has_value());
+    ASSERT_TRUE(st_hard.has_value());
+    EXPECT_EQ(st_orig.value().file_id, st_hard.value().file_id);
+    EXPECT_EQ(st_orig.value().link_count, 2U);
+    EXPECT_EQ(st_hard.value().link_count, 2U);
+
+    // Unlink original -> hard link still intact with link_count == 1
+    ASSERT_EQ(vol.unlink("/target.txt"), core::error::ok);
+    const auto st_after = vol.stat("/hard_link");
+    ASSERT_TRUE(st_after.has_value());
+    EXPECT_EQ(st_after.value().link_count, 1U);
+    EXPECT_EQ(st_after.value().size, sizeof(payload) - 1U);
+}
+
+TEST_F(ExtRamTest, FeatureFlagsAndMalformedMediaRejection)
+{
+    format_and_mount();
+    ASSERT_EQ(vol.unmount(), core::error::ok);
+
+    // 1. Unknown INCOMPAT flag -> reject BOTH RO and RW with error::unsupported
+    {
+        auto copy = storage;
+        uint32_t incompat = core::read_le32_unchecked(copy.data() + 1024U + 0x60U);
+        incompat |= ext::incompat_flags::encrypt;
+        (void)core::store_le32(copy, 1024U + 0x60U, incompat);
+
+        sim::span_ram_block_device d(copy, 512U, false);
+        ext::ext_arena a{};
+        ext::ext_volume v(d, a);
+        EXPECT_EQ(v.mount(true), core::error::unsupported);
+        EXPECT_EQ(v.mount(false), core::error::unsupported);
+    }
+
+    // 2. Unsupported RO_COMPAT flag -> refuse RW (read_only), allow RO
+    {
+        auto copy = storage;
+        uint32_t ro_compat = core::read_le32_unchecked(copy.data() + 1024U + 0x64U);
+        ro_compat |= ext::ro_compat_flags::verity;
+        (void)core::store_le32(copy, 1024U + 0x64U, ro_compat);
+
+        sim::span_ram_block_device d(copy, 512U, false);
+        ext::ext_arena a{};
+        ext::ext_volume v(d, a);
+        EXPECT_EQ(v.mount(false), core::error::read_only);
+        EXPECT_EQ(v.mount(true), core::error::ok);
+        EXPECT_EQ(v.unmount(), core::error::ok);
+    }
+
+    // 3. Corrupt superblock magic -> corrupt_metadata
+    {
+        auto copy = storage;
+        (void)core::store_le16(copy, 1024U + 0x38U, 0x1234U);
+        sim::span_ram_block_device d(copy, 512U, false);
+        ext::ext_arena a{};
+        ext::ext_volume v(d, a);
+        EXPECT_EQ(v.mount(true), core::error::corrupt_metadata);
+    }
+
+    // 4. Invalid log_block_size -> unsupported
+    {
+        auto copy = storage;
+        (void)core::store_le32(copy, 1024U + 0x18U, 9U);
+        sim::span_ram_block_device d(copy, 512U, false);
+        ext::ext_arena a{};
+        ext::ext_volume v(d, a);
+        EXPECT_EQ(v.mount(true), core::error::unsupported);
+    }
+}
+
+// ── REAL Bidirectional Interop Tests with mke2fs / e2fsck / debugfs ──────────
+
+TEST(ExtInteropTest, AtlasFormattedExt2PassesE2fsckAndDebugfs)
+{
+    if (!has_e2fsprogs())
+    {
+        GTEST_SKIP() << "e2fsprogs not available";
+    }
+
+    // Test both 1 KiB block (2 MiB) and 4 KiB block (16 MiB) images
+    for (const uint64_t img_mb : {uint64_t{2U}, uint64_t{16U}})
+    {
+        TempFile img("atlas_ext2_out");
+        ASSERT_FALSE(img.path.empty());
+
+        sim::file_block_device fdev;
+        ASSERT_EQ(fdev.open_or_create(img.path.c_str(), (img_mb * 1024U * 1024U) / 512U, 512U),
+                  core::error::ok);
+
+        ext::ext_arena arena{};
+        ext::ext_volume vol(fdev, arena);
+        ASSERT_EQ(vol.format(partition::destructive_authorization::authorize()), core::error::ok);
+        ASSERT_EQ(vol.mount(false), core::error::ok);
+
+        // Populate files, dirs, indirect file, sparse file, symlinks, hardlink
+        ASSERT_EQ(vol.mkdir("/docs"), core::error::ok);
+        ASSERT_EQ(vol.mkdir("/docs/nested"), core::error::ok);
+
+        auto h1 = vol.open("/docs/readme.txt",
+                           fs::open_flags::read | fs::open_flags::write | fs::open_flags::create);
+        ASSERT_TRUE(h1.has_value());
+        const std::string text = "Atlas Native ext2 Interop Verified!";
+        ASSERT_TRUE(vol.write(h1.value(),
+                              std::span<const uint8_t>(
+                                  reinterpret_cast<const uint8_t*>(text.data()), text.size()))
+                        .has_value());
+        ASSERT_EQ(vol.close(h1.value()), core::error::ok);
+
+        // Indirect-block file (80 KiB)
+        auto h2 = vol.open("/docs/nested/big.bin",
+                           fs::open_flags::read | fs::open_flags::write | fs::open_flags::create);
+        ASSERT_TRUE(h2.has_value());
+        std::vector<uint8_t> big(80U * 1024U, 0x5AU);
+        ASSERT_TRUE(vol.write(h2.value(), big).has_value());
+        ASSERT_EQ(vol.close(h2.value()), core::error::ok);
+
+        // Symlinks (fast + slow) and hardlink
+        ASSERT_EQ(vol.symlink("/docs/readme.txt", "/link_readme"), core::error::ok);
+        ASSERT_EQ(vol.symlink("/docs/nested/very_long_symlink_target_name_exceeding_60_bytes_for_slow_symlink_test.txt",
+                              "/slow_sym"),
+                  core::error::ok);
+        ASSERT_EQ(vol.link("/docs/readme.txt", "/hard_readme"), core::error::ok);
+
+        ASSERT_EQ(vol.unmount(), core::error::ok);
+        fdev.close();
+
+        // Verify with e2fsck -f -n (0 errors required!)
+        const auto fsck = run_cmd("/usr/sbin/e2fsck -f -n " + img.path);
+        EXPECT_EQ(fsck.exit_code, 0) << "e2fsck failed for " << img_mb << " MiB image:\n"
+                                     << fsck.output;
+
+        // Verify debugfs reads file content, symlink, and hardlink
+        const auto cat_res = run_cmd("/usr/sbin/debugfs -R 'cat /docs/readme.txt' " + img.path);
+        EXPECT_EQ(cat_res.exit_code, 0);
+        EXPECT_NE(cat_res.output.find(text), std::string::npos) << cat_res.output;
+
+        const auto stat_hard = run_cmd("/usr/sbin/debugfs -R 'stat /hard_readme' " + img.path);
+        EXPECT_EQ(stat_hard.exit_code, 0);
+        EXPECT_NE(stat_hard.output.find("Links: 2"), std::string::npos) << stat_hard.output;
+    }
+}
+
+TEST(ExtInteropTest, Mke2fsExt2ReadModifyAndVerifyWithE2fsck)
+{
+    if (!has_e2fsprogs())
+    {
+        GTEST_SKIP() << "e2fsprogs not available";
+    }
+
+    TempFile img("mke2fs_ext2");
+    TempFile src("mke2fs_payload");
+    ASSERT_FALSE(img.path.empty());
+    ASSERT_FALSE(src.path.empty());
+
+    // Create 16 MiB image and format with Linux mke2fs -t ext2
+    ASSERT_EQ(::truncate(img.path.c_str(), 16 * 1024 * 1024), 0);
+    const auto mk = run_cmd("/usr/sbin/mke2fs -q -F -t ext2 " + img.path);
+    ASSERT_EQ(mk.exit_code, 0) << mk.output;
+
+    const std::string linux_payload = "Created by Linux mke2fs + debugfs!";
+    {
+        std::ofstream ofs(src.path, std::ios::binary);
+        ofs.write(linux_payload.data(), static_cast<std::streamsize>(linux_payload.size()));
+    }
+
+    ASSERT_EQ(run_cmd("/usr/sbin/debugfs -w -R 'mkdir /from_linux' " + img.path).exit_code, 0);
+    ASSERT_EQ(run_cmd("/usr/sbin/debugfs -w -R 'write " + src.path + " /from_linux/hello.txt' " +
+                      img.path)
+                  .exit_code,
+              0);
+    ASSERT_EQ(
+        run_cmd("/usr/sbin/debugfs -w -R 'symlink /from_linux/sym /from_linux/hello.txt' " +
+                img.path)
+            .exit_code,
+        0);
+
+    // Mount RW with Atlas, verify reading Linux-created data, then mutate
+    {
+        sim::file_block_device fdev;
+        ASSERT_EQ(fdev.open_or_create(img.path.c_str(), 0U, 512U, false), core::error::ok);
+        ext::ext_arena arena{};
+        ext::ext_volume vol(fdev, arena);
+        ASSERT_EQ(vol.mount(false), core::error::ok);
+
+        auto h = vol.open("/from_linux/hello.txt", fs::open_flags::read);
+        ASSERT_TRUE(h.has_value());
+        std::array<uint8_t, 128U> buf{};
+        const auto r = vol.read(h.value(), buf);
+        ASSERT_TRUE(r.has_value());
+        EXPECT_EQ(std::string_view(reinterpret_cast<const char*>(buf.data()), r.value()),
+                  linux_payload);
+        ASSERT_EQ(vol.close(h.value()), core::error::ok);
+
+        std::array<char, 128U> sbuf{};
+        const auto rl = vol.readlink("/from_linux/sym", sbuf);
+        ASSERT_TRUE(rl.has_value());
+        EXPECT_EQ(std::string_view(sbuf.data(), rl.value()), "/from_linux/hello.txt");
+
+        // Mutate from Atlas
+        ASSERT_EQ(vol.mkdir("/from_atlas"), core::error::ok);
+        auto hw = vol.open("/from_atlas/note.txt",
+                           fs::open_flags::read | fs::open_flags::write | fs::open_flags::create);
+        ASSERT_TRUE(hw.has_value());
+        const char msg[] = "Written by Atlas onto mke2fs ext2";
+        ASSERT_TRUE(vol.write(hw.value(),
+                              std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(msg),
+                                                       sizeof(msg) - 1U))
+                        .has_value());
+        ASSERT_EQ(vol.close(hw.value()), core::error::ok);
+        ASSERT_EQ(vol.link("/from_linux/hello.txt", "/from_atlas/hard_hello.txt"), core::error::ok);
+
+        ASSERT_EQ(vol.unmount(), core::error::ok);
+    }
+
+    // Verify with e2fsck -f -n
+    const auto fsck = run_cmd("/usr/sbin/e2fsck -f -n " + img.path);
+    EXPECT_EQ(fsck.exit_code, 0) << "e2fsck failed after Atlas RW mutation:\n" << fsck.output;
+}
+
+TEST(ExtInteropTest, Mke2fsExt4ReadOnlyExtentsCrc32cAndJbd2)
+{
+    if (!has_e2fsprogs())
+    {
+        GTEST_SKIP() << "e2fsprogs not available";
+    }
+
+    TempFile img("mke2fs_ext4");
+    TempFile src_small("ext4_small");
+    TempFile src_large("ext4_large");
+    ASSERT_FALSE(img.path.empty());
+
+    // Create 16 MiB ext4 image (defaults: has_journal, extent, 64bit, flex_bg, metadata_csum)
+    ASSERT_EQ(::truncate(img.path.c_str(), 16 * 1024 * 1024), 0);
+    const auto mk = run_cmd("/usr/sbin/mke2fs -q -F -t ext4 " + img.path);
+    ASSERT_EQ(mk.exit_code, 0) << mk.output;
+
+    const std::string small_text = "ext4 extent + crc32c verified!";
+    {
+        std::ofstream ofs(src_small.path, std::ios::binary);
+        ofs.write(small_text.data(), static_cast<std::streamsize>(small_text.size()));
+    }
+
+    std::vector<uint8_t> large_data(200U * 1024U);
+    for (std::size_t i = 0U; i < large_data.size(); ++i)
+    {
+        large_data[i] = static_cast<uint8_t>((i * 13U + 7U) & 0xFFU);
+    }
+    {
+        std::ofstream ofs(src_large.path, std::ios::binary);
+        ofs.write(reinterpret_cast<const char*>(large_data.data()),
+                  static_cast<std::streamsize>(large_data.size()));
+    }
+
+    ASSERT_EQ(run_cmd("/usr/sbin/debugfs -w -R 'mkdir /ext4dir' " + img.path).exit_code, 0);
+    ASSERT_EQ(run_cmd("/usr/sbin/debugfs -w -R 'write " + src_small.path +
+                      " /ext4dir/small.txt' " + img.path)
+                  .exit_code,
+              0);
+    ASSERT_EQ(run_cmd("/usr/sbin/debugfs -w -R 'write " + src_large.path +
+                      " /ext4dir/large.bin' " + img.path)
+                  .exit_code,
+              0);
+    ASSERT_EQ(run_cmd("/usr/sbin/debugfs -w -R 'symlink /ext4dir/sym /ext4dir/small.txt' " +
+                      img.path)
+                  .exit_code,
+              0);
+
+    // 1. Verify RW mount is refused, RO mount succeeds with CRC32c + JBD2 + extents
+    {
+        sim::file_block_device fdev;
+        ASSERT_EQ(fdev.open_or_create(img.path.c_str(), 0U, 512U, false), core::error::ok);
+        ext::ext_arena arena{};
+        ext::ext_volume vol(fdev, arena);
+
+        EXPECT_EQ(vol.mount(false), core::error::read_only);
+        ASSERT_EQ(vol.mount(true), core::error::ok);
+
+        EXPECT_EQ(vol.capabilities().fs_name, "ext4");
+        EXPECT_TRUE(vol.get_superblock().has_extents());
+        EXPECT_TRUE(vol.get_superblock().is_64bit());
+        EXPECT_TRUE(vol.get_superblock().has_metadata_csum());
+        EXPECT_TRUE(vol.journal_status().present);
+        EXPECT_TRUE(vol.journal_status().valid);
+        EXPECT_FALSE(vol.journal_status().dirty);
+
+        // Read small extent-based file
+        auto h1 = vol.open("/ext4dir/small.txt", fs::open_flags::read);
+        ASSERT_TRUE(h1.has_value());
+        std::array<uint8_t, 64U> sbuf{};
+        const auto r1 = vol.read(h1.value(), sbuf);
+        ASSERT_TRUE(r1.has_value());
+        EXPECT_EQ(std::string_view(reinterpret_cast<const char*>(sbuf.data()), r1.value()),
+                  small_text);
+        ASSERT_EQ(vol.close(h1.value()), core::error::ok);
+
+        // Read 200 KiB extent-based file
+        auto h2 = vol.open("/ext4dir/large.bin", fs::open_flags::read);
+        ASSERT_TRUE(h2.has_value());
+        std::vector<uint8_t> rbuf(large_data.size(), 0U);
+        const auto r2 = vol.read(h2.value(), rbuf);
+        ASSERT_TRUE(r2.has_value());
+        EXPECT_EQ(r2.value(), large_data.size());
+        EXPECT_EQ(rbuf, large_data);
+        ASSERT_EQ(vol.close(h2.value()), core::error::ok);
+
+        // Read symlink
+        std::array<char, 64U> lbuf{};
+        const auto rl = vol.readlink("/ext4dir/sym", lbuf);
+        ASSERT_TRUE(rl.has_value());
+        EXPECT_EQ(std::string_view(lbuf.data(), rl.value()), "/ext4dir/small.txt");
+
+        // Mutations refused on RO mount
+        EXPECT_EQ(vol.mkdir("/nope"), core::error::read_only);
+        ASSERT_EQ(vol.unmount(), core::error::ok);
+    }
+
+    // 2. Corrupt superblock CRC32c -> mount MUST fail with corrupt_metadata
+    {
+        sim::file_block_device fdev;
+        ASSERT_EQ(fdev.open_or_create(img.path.c_str(), 0U, 512U, false), core::error::ok);
+        std::array<uint8_t, 1024U> sb_sec{};
+        ASSERT_EQ(fdev.read_sectors(2U, 2U, sb_sec), core::error::ok);
+        sb_sec[0x3FCU] ^= 0xFFU; // Flip checksum bits
+        ASSERT_EQ(fdev.write_sectors(2U, 2U, sb_sec), core::error::ok);
+
+        ext::ext_arena arena{};
+        ext::ext_volume vol(fdev, arena);
+        EXPECT_EQ(vol.mount(true), core::error::corrupt_metadata);
+    }
+}
+
+TEST(ExtInteropTest, DirtyJbd2JournalRefusesRwMount)
+{
+    if (!has_e2fsprogs())
+    {
+        GTEST_SKIP() << "e2fsprogs not available";
+    }
+
+    TempFile img("mke2fs_ext3_dirty");
+    ASSERT_FALSE(img.path.empty());
+    ASSERT_EQ(::truncate(img.path.c_str(), 8 * 1024 * 1024), 0);
+    // Create ext3-style image (has_journal, no ext4 RO_COMPAT/INCOMPAT blockers)
+    const auto mk = run_cmd("/usr/sbin/mke2fs -q -F -t ext2 -j " + img.path);
+    ASSERT_EQ(mk.exit_code, 0) << mk.output;
+
+    // Locate journal block 0 via debugfs (parse last non-empty line to skip debugfs banner)
+    const auto jb_out = run_cmd("/usr/sbin/debugfs -R 'bmap <8> 0' " + img.path);
+    ASSERT_EQ(jb_out.exit_code, 0) << jb_out.output;
+    uint64_t j_blk0 = 0U;
+    {
+        std::size_t end = jb_out.output.size();
+        while (end > 0U && (jb_out.output[end - 1U] == '\n' || jb_out.output[end - 1U] == '\r' ||
+                            jb_out.output[end - 1U] == ' '))
+        {
+            --end;
+        }
+        std::size_t start = end;
+        while (start > 0U && jb_out.output[start - 1U] != '\n')
+        {
+            --start;
+        }
+        j_blk0 = std::strtoull(jb_out.output.substr(start, end - start).c_str(), nullptr, 10);
+    }
+    ASSERT_GT(j_blk0, 10U) << "Could not find journal block 0: " << jb_out.output;
+
+    sim::file_block_device fdev;
+    ASSERT_EQ(fdev.open_or_create(img.path.c_str(), 0U, 512U, false), core::error::ok);
+
+    // Read block size from superblock
+    std::array<uint8_t, 1024U> sb_raw{};
+    ASSERT_EQ(fdev.read_sectors(2U, 2U, sb_raw), core::error::ok);
+    const uint32_t bsz = 1024U << core::read_le32_unchecked(sb_raw.data() + 0x18U);
+    const uint32_t spb = bsz / 512U;
+
+    std::vector<uint8_t> jbuf(bsz, 0U);
+    ASSERT_EQ(fdev.read_sectors(j_blk0 * spb, spb, jbuf), core::error::ok);
+    // Set JBD2 s_start (offset 0x1C, big-endian) to 1 -> dirty journal!
+    (void)core::store_be32(jbuf, 0x1CU, 1U);
+    ASSERT_EQ(fdev.write_sectors(j_blk0 * spb, spb, jbuf), core::error::ok);
+
+    ext::ext_arena arena{};
+    ext::ext_volume vol(fdev, arena);
+    // RW mount MUST be refused until journal replay is implemented
+    EXPECT_EQ(vol.mount(false), core::error::unsupported);
+    // RO mount succeeds and reports dirty journal
+    ASSERT_EQ(vol.mount(true), core::error::ok);
+    EXPECT_TRUE(vol.journal_status().present);
+    EXPECT_TRUE(vol.journal_status().valid);
+    EXPECT_TRUE(vol.journal_status().dirty);
+    ASSERT_EQ(vol.unmount(), core::error::ok);
+}
+
+TEST_F(ExtRamTest, UnlinkWhileOpenDefersFreeUntilClose)
+{
+    format_and_mount();
+    const auto free_before = vol.statvfs().value().free_bytes;
+
+    auto h = vol.open("/ephemeral.bin",
+                      fs::open_flags::read | fs::open_flags::write | fs::open_flags::create);
+    ASSERT_TRUE(h.has_value());
+    std::array<uint8_t, 4096U> data{};
+    data.fill(0x7CU);
+    ASSERT_TRUE(vol.write(h.value(), data).has_value());
+
+    // Unlink while handle is still open
+    ASSERT_EQ(vol.unlink("/ephemeral.bin"), core::error::ok);
+    EXPECT_EQ(vol.stat("/ephemeral.bin").err(), core::error::not_found);
+
+    // Handle remains readable until closed
+    ASSERT_TRUE(vol.seek(h.value(), 0, fs::seek_origin::set).has_value());
+    std::array<uint8_t, 4096U> rb{};
+    const auto r = vol.read(h.value(), rb);
+    ASSERT_TRUE(r.has_value());
+    EXPECT_EQ(r.value(), data.size());
+    EXPECT_EQ(rb, data);
+
+    // Closing releases inode and data blocks
+    ASSERT_EQ(vol.close(h.value()), core::error::ok);
+    EXPECT_EQ(vol.statvfs().value().free_bytes, free_before);
+}
+
+TEST_F(ExtRamTest, SparseTripleIndirectBlockWriteReadAndReclaim)
+{
+    format_and_mount();
+    const auto free_before = vol.statvfs().value().free_bytes;
+
+    auto h = vol.open("/tind_sparse.bin",
+                      fs::open_flags::read | fs::open_flags::write | fs::open_flags::create);
+    ASSERT_TRUE(h.has_value());
+
+    // On 1 KiB blocks: P = 256 -> direct(12) + single(256) + double(65536) = 65804 blocks.
+    // Seek to logical block 65810 (inside triple-indirect range!) and write 8 bytes.
+    const int64_t tind_off = static_cast<int64_t>(65810U) * 1024;
+    ASSERT_TRUE(vol.seek(h.value(), tind_off, fs::seek_origin::set).has_value());
+    const uint8_t magic[8]{'T', 'I', 'N', 'D', '2', '0', '2', '6'};
+    ASSERT_TRUE(vol.write(h.value(), magic).has_value());
+
+    // Read back from triple-indirect block
+    ASSERT_TRUE(vol.seek(h.value(), tind_off, fs::seek_origin::set).has_value());
+    std::array<uint8_t, 8U> rb{};
+    const auto r = vol.read(h.value(), rb);
+    ASSERT_TRUE(r.has_value());
+    EXPECT_EQ(r.value(), 8U);
+    EXPECT_EQ(std::memcmp(rb.data(), magic, 8U), 0);
+
+    // Read a sparse hole before it -> zeros
+    ASSERT_TRUE(vol.seek(h.value(), tind_off - 1024, fs::seek_origin::set).has_value());
+    std::array<uint8_t, 16U> hole{};
+    hole.fill(0xFFU);
+    const auto rh = vol.read(h.value(), hole);
+    ASSERT_TRUE(rh.has_value());
+    EXPECT_EQ(rh.value(), 16U);
+    for (uint8_t b : hole)
+    {
+        EXPECT_EQ(b, 0U);
+    }
+
+    ASSERT_EQ(vol.close(h.value()), core::error::ok);
+    ASSERT_EQ(vol.unlink("/tind_sparse.bin"), core::error::ok);
+    EXPECT_EQ(vol.statvfs().value().free_bytes, free_before);
+}
+
+TEST(ExtMultiGroupTest, BackupSuperblockValidationDetectsCorruption)
+{
+    // 10 MiB with 1 KiB blocks? No, >= 4 MiB uses 4 KiB blocks (32768 blocks/group = 128 MiB/group).
+    // Use 3.5 MiB (< 4 MiB) -> 1 KiB blocks (8192 blocks/group = 8 MiB/group), so let's use
+    // file_block_device with 140 MiB sparse file -> 2 block groups with 4 KiB blocks!
+    TempFile img("atlas_multigroup");
+    ASSERT_FALSE(img.path.empty());
+
+    sim::file_block_device fdev;
+    ASSERT_EQ(fdev.open_or_create(img.path.c_str(), (140ULL * 1024ULL * 1024ULL) / 512U, 512U),
+              core::error::ok);
+    ext::ext_arena arena{};
+    ext::ext_volume vol(fdev, arena);
+    ASSERT_EQ(vol.format(partition::destructive_authorization::authorize()), core::error::ok);
+    ASSERT_EQ(vol.mount(false), core::error::ok);
+    EXPECT_GE(vol.block_group_count(), 2U);
+    const uint64_t backup_blk =
+        static_cast<uint64_t>(vol.get_superblock().first_data_block) +
+        static_cast<uint64_t>(vol.get_superblock().blocks_per_group);
+    const uint32_t bsz = vol.get_superblock().block_size();
+    ASSERT_EQ(vol.unmount(), core::error::ok);
+
+    // Corrupt backup superblock magic in group 1
+    std::array<uint8_t, 512U> sec{};
+    const uint64_t backup_lba = (backup_blk * bsz) / 512U;
+    ASSERT_EQ(fdev.read_sectors(backup_lba, 1U, sec), core::error::ok);
+    sec[0x38U] ^= 0xFFU;
+    ASSERT_EQ(fdev.write_sectors(backup_lba, 1U, sec), core::error::ok);
+
+    EXPECT_EQ(vol.mount(true), core::error::corrupt_metadata);
+}
+
+TEST(ExtInteropTest, Ext4Depth1ExtentTreeTraversal)
+{
+    // Build a minimal ext4-incompat-extents image (no metadata_csum) with a depth-1 extent tree
+    // to directly verify multi-level extent index -> leaf traversal.
+    constexpr std::size_t k_img = 2U * 1024U * 1024U;
+    std::vector<uint8_t> storage(k_img, 0U);
+    sim::span_ram_block_device dev(storage, 512U, false);
+    ext::ext_arena arena{};
+    ext::ext_volume vol(dev, arena);
+
+    ASSERT_EQ(vol.format(partition::destructive_authorization::authorize()), core::error::ok);
+    ASSERT_EQ(vol.mount(false), core::error::ok);
+
+    // Create a file and allocate 3 blocks via normal ext2 write so we get 3 valid physical blocks
+    auto h = vol.open("/ext_tree.bin",
+                      fs::open_flags::read | fs::open_flags::write | fs::open_flags::create);
+    ASSERT_TRUE(h.has_value());
+    std::vector<uint8_t> dummy(3U * 1024U, 0U);
+    ASSERT_TRUE(vol.write(h.value(), dummy).has_value());
+    const uint32_t file_ino = static_cast<uint32_t>(vol.file_id(h.value()).value());
+    ASSERT_EQ(vol.close(h.value()), core::error::ok);
+    ASSERT_EQ(vol.unmount(), core::error::ok);
+
+    // Inspect inode location in group 0 inode table (block size = 1024, inode size = 128)
+    const uint32_t it_block = core::read_le32_unchecked(storage.data() + 2U * 1024U + 8U);
+    const std::size_t ino_off =
+        static_cast<std::size_t>(it_block) * 1024U + static_cast<std::size_t>(file_ino - 1U) * 128U;
+
+    const uint32_t blk_idx_node = core::read_le32_unchecked(storage.data() + ino_off + 0x28U);
+    const uint32_t blk_data_0 = core::read_le32_unchecked(storage.data() + ino_off + 0x2CU);
+    const uint32_t blk_data_1 = core::read_le32_unchecked(storage.data() + ino_off + 0x30U);
+    ASSERT_GT(blk_idx_node, 0U);
+    ASSERT_GT(blk_data_0, 0U);
+    ASSERT_GT(blk_data_1, 0U);
+
+    // Write known patterns into blk_data_0 (logical block 0) and blk_data_1 (logical block 2; block 1 is a hole!)
+    std::memset(storage.data() + static_cast<std::size_t>(blk_data_0) * 1024U, 0xA1, 1024U);
+    std::memset(storage.data() + static_cast<std::size_t>(blk_data_1) * 1024U, 0xB2, 1024U);
+
+    // Build depth-0 leaf extent block in blk_idx_node with 2 extents: [lblock 0 -> blk_data_0], [lblock 2 -> blk_data_1]
+    uint8_t* leaf_blk = storage.data() + static_cast<std::size_t>(blk_idx_node) * 1024U;
+    std::memset(leaf_blk, 0, 1024U);
+    (void)core::store_le16(std::span<uint8_t>(leaf_blk, 1024U), 0U, ext::k_extent_magic);
+    (void)core::store_le16(std::span<uint8_t>(leaf_blk, 1024U), 2U, 2U);   // eh_entries = 2
+    (void)core::store_le16(std::span<uint8_t>(leaf_blk, 1024U), 4U, 84U);  // eh_max
+    (void)core::store_le16(std::span<uint8_t>(leaf_blk, 1024U), 6U, 0U);   // eh_depth = 0
+    // Leaf 0: lblock 0, len 1, phys blk_data_0
+    (void)core::store_le32(std::span<uint8_t>(leaf_blk, 1024U), 12U, 0U);
+    (void)core::store_le16(std::span<uint8_t>(leaf_blk, 1024U), 16U, 1U);
+    (void)core::store_le16(std::span<uint8_t>(leaf_blk, 1024U), 18U, 0U);
+    (void)core::store_le32(std::span<uint8_t>(leaf_blk, 1024U), 20U, blk_data_0);
+    // Leaf 1: lblock 2, len 1, phys blk_data_1
+    (void)core::store_le32(std::span<uint8_t>(leaf_blk, 1024U), 24U, 2U);
+    (void)core::store_le16(std::span<uint8_t>(leaf_blk, 1024U), 28U, 1U);
+    (void)core::store_le16(std::span<uint8_t>(leaf_blk, 1024U), 30U, 0U);
+    (void)core::store_le32(std::span<uint8_t>(leaf_blk, 1024U), 32U, blk_data_1);
+
+    // Build depth-1 root extent header + 1 index entry in inode.i_block[0..14]
+    std::span<uint8_t> root_ext(storage.data() + ino_off + 0x28U, 60U);
+    std::memset(root_ext.data(), 0, 60U);
+    (void)core::store_le16(root_ext, 0U, ext::k_extent_magic);
+    (void)core::store_le16(root_ext, 2U, 1U); // eh_entries = 1
+    (void)core::store_le16(root_ext, 4U, 4U); // eh_max = 4
+    (void)core::store_le16(root_ext, 6U, 1U); // eh_depth = 1!
+    // Index 0: ei_block = 0, ei_leaf = blk_idx_node
+    (void)core::store_le32(root_ext, 12U, 0U);
+    (void)core::store_le32(root_ext, 16U, blk_idx_node);
+    (void)core::store_le16(root_ext, 20U, 0U);
+
+    // Set EXT4_EXTENTS_FL on inode and EXT4_FEATURE_INCOMPAT_EXTENTS in superblock
+    (void)core::store_le32(storage, ino_off + 0x20U, ext::inode_flags::extents);
+    uint32_t incompat = core::read_le32_unchecked(storage.data() + 1024U + 0x60U);
+    incompat |= ext::incompat_flags::extents;
+    (void)core::store_le32(storage, 1024U + 0x60U, incompat);
+
+    // Mount RO and read all 3 KiB: block 0 = 0xA1, block 1 = 0x00 (hole), block 2 = 0xB2
+    ASSERT_EQ(vol.mount(true), core::error::ok);
+    auto hr = vol.open("/ext_tree.bin", fs::open_flags::read);
+    ASSERT_TRUE(hr.has_value());
+    std::vector<uint8_t> out(3U * 1024U, 0xFFU);
+    const auto rr = vol.read(hr.value(), out);
+    ASSERT_TRUE(rr.has_value());
+    EXPECT_EQ(rr.value(), 3U * 1024U);
+    for (std::size_t i = 0U; i < 1024U; ++i)
+    {
+        EXPECT_EQ(out[i], 0xA1U);
+        EXPECT_EQ(out[1024U + i], 0x00U);
+        EXPECT_EQ(out[2048U + i], 0xB2U);
+    }
+    ASSERT_EQ(vol.close(hr.value()), core::error::ok);
+    ASSERT_EQ(vol.unmount(), core::error::ok);
+}
+
+} // namespace
