@@ -6,10 +6,12 @@
 #include "atlas/adapters/posix_linux.hpp"
 #include "atlas/cache/block_cache.hpp"
 #include "atlas/core/crc.hpp"
+#include "atlas/ext/ext_volume.hpp"
 #include "atlas/fat/fat_volume.hpp"
 #include "atlas/hfsplus/hfsplus_backend.hpp"
 #include "atlas/littlefs/littlefs_volume.hpp"
 #include "atlas/sim/ram_block_device.hpp"
+#include "atlas/vfs/page_cache.hpp"
 #include "atlas/vfs/vfs.hpp"
 
 #include <array>
@@ -183,18 +185,45 @@ int main(int argc, char** argv)
         return 1;
     }
 
+    std::vector<uint8_t> ext_mem(8192U * 512U, 0U);
+    sim::span_ram_block_device ram_ext(ext_mem);
+    auto ext_arena = std::make_unique<ext::ext_arena>();
+    auto ext_vol = std::make_unique<ext::ext_volume>(ram_ext, *ext_arena);
+    if (ext_vol->format(partition::destructive_authorization::authorize()) != core::error::ok)
+    {
+        std::fprintf(stderr, "Failed to format ext2\n");
+        return 1;
+    }
+
     adapters::posix_mutex tbl_mtx;
     adapters::posix_condvar quiesce_cv;
     adapters::posix_mutex lfs_mtx;
     adapters::posix_mutex fat_mtx;
     adapters::posix_mutex hfs_mtx;
+    adapters::posix_mutex ext_mtx;
+    adapters::posix_mutex hfs_pc_mtx;
+    adapters::posix_condvar hfs_pc_cv;
+    adapters::posix_mutex ext_pc_mtx;
+    adapters::posix_condvar ext_pc_cv;
     adapters::posix_monotonic_clock clk;
     observability::storage_metrics metrics;
 
-    vfs::vfs_instance<4U, 64U, 16U> vfs(&tbl_mtx, &metrics, &clk, &quiesce_cv);
+    vfs::vfs_page_cache<16U, 512U> hfs_pcache(vfs::cache_policy::write_back,
+                                              vfs::cache_backpressure::flush_when_full,
+                                              &hfs_pc_mtx, &hfs_pc_cv);
+    vfs::vfs_page_cache<16U, 512U> ext_pcache(vfs::cache_policy::write_back,
+                                              vfs::cache_backpressure::flush_when_full,
+                                              &ext_pc_mtx, &ext_pc_cv);
+
+    vfs::vfs_instance<6U, 64U, 16U> vfs(&tbl_mtx, &metrics, &clk, &quiesce_cv);
     if (vfs.mount("/lfs", lfs, vfs::mount_options{.volume_mutex = &lfs_mtx}) != core::error::ok ||
         vfs.mount("/fat", fat_vol, vfs::mount_options{.volume_mutex = &fat_mtx}) != core::error::ok ||
-        vfs.mount("/hfs", *hfs_vol, vfs::mount_options{.volume_mutex = &hfs_mtx}) != core::error::ok)
+        vfs.mount("/hfs", *hfs_vol,
+                  vfs::mount_options{.volume_mutex = &hfs_mtx, .page_cache = &hfs_pcache}) !=
+            core::error::ok ||
+        vfs.mount("/ext", *ext_vol,
+                  vfs::mount_options{.volume_mutex = &ext_mtx, .page_cache = &ext_pcache}) !=
+            core::error::ok)
     {
         std::fprintf(stderr, "Failed to mount soak volumes\n");
         return 1;
@@ -248,7 +277,14 @@ int main(int argc, char** argv)
         threads.emplace_back([&, tid]() {
             std::mt19937 rng(seed ^ static_cast<uint32_t>(tid * 2654435761U));
             const char* prefix = "/lfs";
-            if (num_threads >= 3)
+            if (num_threads >= 4)
+            {
+                const int bucket = tid % 4;
+                prefix = (bucket == 0) ? "/lfs"
+                                       : ((bucket == 1) ? "/fat"
+                                                        : ((bucket == 2) ? "/hfs" : "/ext"));
+            }
+            else if (num_threads >= 3)
             {
                 const int bucket = tid % 3;
                 prefix = (bucket == 0) ? "/lfs" : ((bucket == 1) ? "/fat" : "/hfs");
@@ -357,6 +393,7 @@ int main(int argc, char** argv)
     (void)vfs.unmount("/lfs", false);
     (void)vfs.unmount("/fat", false);
     (void)vfs.unmount("/hfs", false);
+    (void)vfs.unmount("/ext", false);
 
     std::printf(
         "atlas_soak: seed=0x%x threads=%d duration_s=%llu completed=%llu errors_handled=%llu "

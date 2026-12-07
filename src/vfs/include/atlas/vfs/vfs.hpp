@@ -530,6 +530,16 @@ public:
                                 (void)backend->seek(bh.value(), 0, fs::seek_origin::set);
                             }
                         }
+                        if (fs::has_flag(flags, fs::open_flags::truncate))
+                        {
+                            mcache->truncate_file(mgen, fid, 0U);
+                            init_size = 0U;
+                        }
+                        else
+                        {
+                            mcache->register_file_size(mgen, fid, init_size);
+                            (void)mcache->get_file_size(mgen, fid, init_size);
+                        }
                     }
                 }
             }
@@ -538,20 +548,6 @@ public:
                 bh = m_mounts[mount_idx].removed.load(std::memory_order_acquire)
                          ? core::error::device_removed
                          : core::error::not_mounted;
-            }
-        }
-
-        if (bh.has_value() && fid_ok && mcache != nullptr)
-        {
-            if (fs::has_flag(flags, fs::open_flags::truncate))
-            {
-                mcache->truncate_file(mgen, fid, 0U);
-                init_size = 0U;
-            }
-            else
-            {
-                mcache->register_file_size(mgen, fid, init_size);
-                (void)mcache->get_file_size(mgen, fid, init_size);
             }
         }
 
@@ -1093,11 +1089,11 @@ public:
             mgen = m_mounts[midx].mount_gen;
         }
         core::error err = core::error::device_removed;
-        uint64_t unlinked_fid = 0U;
         {
             const core::scoped_lock vguard(ml.vmtx);
             if (ml.backend->is_mounted() && !m_mounts[ml.mount_idx].removed)
             {
+                uint64_t unlinked_fid = 0U;
                 if (cache != nullptr)
                 {
                     auto st = ml.backend->stat(rel.view());
@@ -1107,11 +1103,11 @@ public:
                     }
                 }
                 err = ml.backend->unlink(rel.view());
+                if (err == core::error::ok && cache != nullptr && unlinked_fid != 0U)
+                {
+                    (void)cache->invalidate_file(mgen, unlinked_fid, false);
+                }
             }
-        }
-        if (err == core::error::ok && cache != nullptr && unlinked_fid != 0U)
-        {
-            (void)cache->invalidate_file(mgen, unlinked_fid, false);
         }
         release_mount_lease(ml.mount_idx);
         return err;

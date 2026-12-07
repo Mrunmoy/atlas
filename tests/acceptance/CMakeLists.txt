@@ -26,6 +26,7 @@ target_link_libraries(atlas_soak PRIVATE
     atlas::littlefs
     atlas::fat
     atlas::hfsplus
+    atlas::ext
     atlas::sim
 )
 target_compile_options(atlas_soak PRIVATE -Wall -Wextra -Werror)
