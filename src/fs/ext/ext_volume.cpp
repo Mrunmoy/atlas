@@ -127,13 +127,16 @@ fs::backend_capabilities ext_volume::capabilities() const noexcept
     {
         name = "ext4";
     }
+    const bool is_journaled =
+        m_mounted && m_sb.has_journal() && m_journal.present && m_journal.valid;
     const uint64_t p = m_mounted ? static_cast<uint64_t>(m_ptrs_per_block) : 1024U;
     const uint64_t bsz = m_mounted ? static_cast<uint64_t>(m_block_size) : 4096U;
     const uint64_t max_blocks = k_direct_blocks + p + (p * p) + (p * p * p);
     return fs::backend_capabilities{
         .fs_name = name,
         .concurrency = fs::concurrency_mode::volume_serialized,
-        .durability = fs::durability_model::non_journaled,
+        .durability = is_journaled ? fs::durability_model::power_loss_atomic
+                                   : fs::durability_model::non_journaled,
         .max_file_size = max_blocks * bsz,
         .max_name_len = static_cast<uint32_t>(fs::k_max_name_len),
         .supports_rename = true,
@@ -256,7 +259,7 @@ core::error ext_volume::write_bytes_raw(uint64_t byte_offset,
     return core::error::ok;
 }
 
-core::error ext_volume::read_block(uint64_t block_num, std::span<uint8_t> out) noexcept
+core::error ext_volume::read_block_raw(uint64_t block_num, std::span<uint8_t> out) noexcept
 {
     if (block_num >= m_sb.blocks_count || out.size() < m_block_size)
     {
@@ -271,7 +274,7 @@ core::error ext_volume::read_block(uint64_t block_num, std::span<uint8_t> out) n
                           out.subspan(0U, m_block_size));
 }
 
-core::error ext_volume::write_block(uint64_t block_num, std::span<const uint8_t> data) noexcept
+core::error ext_volume::write_block_raw(uint64_t block_num, std::span<const uint8_t> data) noexcept
 {
     if (m_read_only)
     {
@@ -290,6 +293,50 @@ core::error ext_volume::write_block(uint64_t block_num, std::span<const uint8_t>
                            data.subspan(0U, m_block_size));
 }
 
+core::error ext_volume::zero_block_raw(uint64_t block_num) noexcept
+{
+    std::memset(m_arena.data_block.data(), 0, m_block_size);
+    return write_block_raw(
+        block_num, std::span<const uint8_t>(m_arena.data_block.data(), m_block_size));
+}
+
+core::error ext_volume::read_block(uint64_t block_num, std::span<uint8_t> out) noexcept
+{
+    if (block_num >= m_sb.blocks_count || out.size() < m_block_size)
+    {
+        return core::error::out_of_range;
+    }
+    if (m_tx_active)
+    {
+        for (std::size_t i = 0U; i < m_tx_count; ++i)
+        {
+            if (m_arena.jbd2_tx_fs_blocks[i] == block_num)
+            {
+                std::memcpy(out.data(), m_arena.jbd2_tx_data[i].data(), m_block_size);
+                return core::error::ok;
+            }
+        }
+    }
+    return read_block_raw(block_num, out);
+}
+
+core::error ext_volume::write_block(uint64_t block_num, std::span<const uint8_t> data) noexcept
+{
+    if (m_read_only)
+    {
+        return core::error::read_only;
+    }
+    if (block_num >= m_sb.blocks_count || data.size() < m_block_size)
+    {
+        return core::error::out_of_range;
+    }
+    if (m_tx_active)
+    {
+        return jbd2_journal_block(block_num, data.data());
+    }
+    return write_block_raw(block_num, data);
+}
+
 core::error ext_volume::zero_block(uint64_t block_num) noexcept
 {
     std::memset(m_arena.data_block.data(), 0, m_block_size);
@@ -303,6 +350,20 @@ core::error ext_volume::flush_superblock() noexcept
         return core::error::read_only;
     }
     serialize_superblock(m_sb, m_arena.superblock_buf);
+    if (m_tx_active)
+    {
+        const uint64_t sb_block = (m_block_size == k_min_block_size) ? 1U : 0U;
+        const std::size_t sb_off = (m_block_size == k_min_block_size) ? 0U : k_superblock_offset;
+        const core::error err = read_block(sb_block, m_arena.jbd2_scratch);
+        if (err != core::error::ok)
+        {
+            return err;
+        }
+        std::memcpy(m_arena.jbd2_scratch.data() + sb_off,
+                    m_arena.superblock_buf.data(),
+                    k_superblock_size);
+        return jbd2_journal_block(sb_block, m_arena.jbd2_scratch.data());
+    }
     return write_bytes_raw(k_superblock_offset, m_arena.superblock_buf);
 }
 
@@ -355,6 +416,7 @@ core::error ext_volume::validate_backup_superblock() noexcept
 core::error ext_volume::inspect_journal() noexcept
 {
     m_journal = jbd2_superblock{};
+    m_journal_ino = inode{};
     if (!m_sb.has_journal())
     {
         return core::error::ok;
@@ -407,6 +469,7 @@ core::error ext_volume::inspect_journal() noexcept
             return core::error::corrupt_metadata;
         }
     }
+    m_journal_ino = j_ino;
     return core::error::ok;
 }
 
@@ -544,22 +607,28 @@ core::error ext_volume::replay_journal() noexcept
                 {
                     if (has_csum && !verify_jbd2_block_tail_checksum(j_csum_seed, blk))
                     {
-                        return core::error::corrupt_metadata;
+                        break;
                     }
                     std::size_t off = 12U;
                     uint32_t tag_count = 0U;
+                    bool tag_ok = true;
                     while (off + tag_base_size <= desc_limit)
                     {
                         parsed_tag tag{};
                         if (!parse_tag_at(blk, off, tag))
                         {
-                            return core::error::corrupt_metadata;
+                            tag_ok = false;
+                            break;
                         }
                         ++tag_count;
                         if ((tag.flags & jbd2::flag_last_tag) != 0U)
                         {
                             break;
                         }
+                    }
+                    if (!tag_ok)
+                    {
+                        break;
                     }
                     cur = wrap_next(cur);
                     ++scanned;
@@ -573,7 +642,7 @@ core::error ext_volume::replay_journal() noexcept
                 {
                     if (has_csum && !verify_jbd2_block_tail_checksum(j_csum_seed, blk))
                     {
-                        return core::error::corrupt_metadata;
+                        break;
                     }
                     cur = wrap_next(cur);
                     ++scanned;
@@ -582,7 +651,7 @@ core::error ext_volume::replay_journal() noexcept
                 {
                     if (has_csum && !verify_jbd2_commit_checksum(j_csum_seed, blk))
                     {
-                        return core::error::corrupt_metadata;
+                        break;
                     }
                     any_committed = true;
                     last_committed_seq = expected_seq;
@@ -870,6 +939,443 @@ core::error ext_volume::replay_journal() noexcept
     return m_dev.sync();
 }
 
+// ── JBD2 write transactions ──────────────────────────────────────────────────
+
+bool ext_volume::jbd2_journaling_active() const noexcept
+{
+    return m_mounted && !m_read_only && m_sb.has_journal() && m_journal.present && m_journal.valid;
+}
+
+core::error ext_volume::jbd2_begin_tx() noexcept
+{
+    if (!jbd2_journaling_active())
+    {
+        return core::error::unsupported;
+    }
+    if (m_tx_active)
+    {
+        return core::error::busy;
+    }
+    m_tx_active = true;
+    m_tx_committed = false;
+    m_tx_count = 0U;
+    m_tx_saved_sb = m_sb;
+    return core::error::ok;
+}
+
+core::error ext_volume::jbd2_journal_block(uint64_t fs_block, const uint8_t* data) noexcept
+{
+    if (!m_tx_active || data == nullptr)
+    {
+        return core::error::invalid_argument;
+    }
+    if (fs_block >= m_sb.blocks_count)
+    {
+        return core::error::out_of_range;
+    }
+    for (std::size_t i = 0U; i < m_tx_count; ++i)
+    {
+        if (m_arena.jbd2_tx_fs_blocks[i] == fs_block)
+        {
+            std::memcpy(m_arena.jbd2_tx_data[i].data(), data, m_block_size);
+            return core::error::ok;
+        }
+    }
+    if (m_tx_count >= ext_arena::k_max_jbd2_tx_blocks)
+    {
+        return core::error::no_space;
+    }
+    m_arena.jbd2_tx_fs_blocks[m_tx_count] = fs_block;
+    std::memcpy(m_arena.jbd2_tx_data[m_tx_count].data(), data, m_block_size);
+    ++m_tx_count;
+    return core::error::ok;
+}
+
+void ext_volume::jbd2_abort_tx() noexcept
+{
+    if (!m_tx_active)
+    {
+        return;
+    }
+    m_sb = m_tx_saved_sb;
+    serialize_superblock(m_sb, m_arena.superblock_buf);
+    m_tx_active = false;
+    m_tx_committed = false;
+    m_tx_count = 0U;
+}
+
+core::error ext_volume::jbd2_commit_tx() noexcept
+{
+    if (!m_tx_active)
+    {
+        return core::error::invalid_argument;
+    }
+    if (m_tx_count == 0U)
+    {
+        m_tx_active = false;
+        m_tx_committed = false;
+        return core::error::ok;
+    }
+
+    const uint32_t tx_start = m_journal.first;
+    const uint32_t tx_seq = m_journal.sequence;
+    const uint32_t needed_jblks = static_cast<uint32_t>(m_tx_count) + 2U;
+    if (m_journal.maxlen <= tx_start || needed_jblks > (m_journal.maxlen - tx_start))
+    {
+        return core::error::no_space;
+    }
+
+    const bool has_csum = m_journal.has_csum();
+    const bool csum_v3 = m_journal.has_csum_v3();
+    const bool is_64 = m_journal.is_64bit();
+    const uint32_t j_csum_seed =
+        crc32c_raw(~uint32_t{0U}, std::span<const uint8_t>(m_journal.uuid.data(), 16U));
+    const std::size_t tag_size = csum_v3 ? 16U : (is_64 ? 12U : 8U);
+    const std::size_t desc_limit = has_csum ? (m_block_size - 4U) : m_block_size;
+    if (12U + m_tx_count * tag_size > desc_limit)
+    {
+        return core::error::no_space;
+    }
+
+    auto write_jblk = [&](uint32_t jblk, std::span<const uint8_t> src) noexcept -> core::error {
+        uint64_t phys = 0U;
+        const core::error merr = map_block(m_journal_ino, jblk, phys);
+        if (merr != core::error::ok)
+        {
+            return merr;
+        }
+        if (phys == 0U || phys >= m_sb.blocks_count)
+        {
+            return core::error::corrupt_metadata;
+        }
+        return write_block_raw(phys, src);
+    };
+
+    // 1. Mark JBD2 superblock active (s_start = tx_start, s_sequence = tx_seq) and set
+    //    INCOMPAT_RECOVER on the on-disk primary superblock before writing journal records.
+    uint64_t j_block0 = 0U;
+    core::error err = map_block(m_journal_ino, 0U, j_block0);
+    if (err != core::error::ok || j_block0 == 0U)
+    {
+        return (err != core::error::ok) ? err : core::error::corrupt_metadata;
+    }
+    err = read_block_raw(j_block0, m_arena.jbd2_scratch);
+    if (err != core::error::ok)
+    {
+        return err;
+    }
+    const std::span<uint8_t> jsb_buf(m_arena.jbd2_scratch.data(), m_block_size);
+    (void)core::store_be32(jsb_buf, 0x18U, tx_seq);
+    (void)core::store_be32(jsb_buf, 0x1CU, tx_start);
+    if (has_csum)
+    {
+        const uint32_t csum = compute_jbd2_superblock_checksum(jsb_buf);
+        (void)core::store_be32(jsb_buf, 0xFCU, csum);
+        m_journal.checksum = csum;
+    }
+    err = write_block_raw(j_block0, jsb_buf);
+    if (err != core::error::ok)
+    {
+        return err;
+    }
+
+    // Set INCOMPAT_RECOVER on current on-disk pre-transaction primary superblock
+    const std::span<uint8_t> sb_raw(m_arena.jbd2_scratch.data(), k_superblock_size);
+    err = read_bytes_raw(k_superblock_offset, sb_raw);
+    if (err != core::error::ok)
+    {
+        return err;
+    }
+    uint32_t disk_incompat = core::read_le32_unchecked(sb_raw.data() + 0x60U);
+    if ((disk_incompat & incompat_flags::recover) == 0U)
+    {
+        disk_incompat |= incompat_flags::recover;
+        (void)core::store_le32(sb_raw, 0x60U, disk_incompat);
+        if (m_sb.has_metadata_csum())
+        {
+            const uint32_t sb_csum = compute_superblock_checksum(sb_raw);
+            (void)core::store_le32(sb_raw, 0x3FCU, sb_csum);
+        }
+        err = write_bytes_raw(k_superblock_offset, sb_raw);
+        if (err != core::error::ok)
+        {
+            return err;
+        }
+    }
+
+    // Also keep INCOMPAT_RECOVER set in staged superblock block until checkpoint completes
+    const uint64_t sb_block = (m_block_size == k_min_block_size) ? 1U : 0U;
+    const std::size_t sb_off = (m_block_size == k_min_block_size) ? 0U : k_superblock_offset;
+    for (std::size_t i = 0U; i < m_tx_count; ++i)
+    {
+        if (m_arena.jbd2_tx_fs_blocks[i] == sb_block)
+        {
+            const std::span<uint8_t> staged_sb(m_arena.jbd2_tx_data[i].data() + sb_off,
+                                               k_superblock_size);
+            uint32_t staged_incompat = core::read_le32_unchecked(staged_sb.data() + 0x60U);
+            staged_incompat |= incompat_flags::recover;
+            (void)core::store_le32(staged_sb, 0x60U, staged_incompat);
+            if (m_sb.has_metadata_csum())
+            {
+                const uint32_t csum = compute_superblock_checksum(staged_sb);
+                (void)core::store_le32(staged_sb, 0x3FCU, csum);
+            }
+            break;
+        }
+    }
+
+    // Flush data=ordered payload blocks + s_start + INCOMPAT_RECOVER before writing tx records
+    err = m_dev.sync();
+    if (err != core::error::ok)
+    {
+        return err;
+    }
+
+    // 2. Build and write JBD2_DESCRIPTOR_BLOCK at tx_start
+    std::memset(m_arena.jbd2_scratch.data(), 0, m_block_size);
+    const std::span<uint8_t> desc(m_arena.jbd2_scratch.data(), m_block_size);
+    (void)core::store_be32(desc, 0U, k_jbd2_magic);
+    (void)core::store_be32(desc, 4U, jbd2::blocktype_descriptor);
+    (void)core::store_be32(desc, 8U, tx_seq);
+
+    std::size_t off = 12U;
+    for (std::size_t i = 0U; i < m_tx_count; ++i)
+    {
+        const uint64_t fs_blk = m_arena.jbd2_tx_fs_blocks[i];
+        const uint8_t* blk_ptr = m_arena.jbd2_tx_data[i].data();
+        const bool escape = (core::read_be32_unchecked(blk_ptr) == k_jbd2_magic);
+
+        uint32_t flags = jbd2::flag_same_uuid;
+        if (escape)
+        {
+            flags |= jbd2::flag_escape;
+        }
+        if (i + 1U == m_tx_count)
+        {
+            flags |= jbd2::flag_last_tag;
+        }
+
+        uint32_t tag_csum = 0U;
+        if (has_csum)
+        {
+            uint8_t be_seq[4]{};
+            (void)core::store_be32(be_seq, 0U, tx_seq);
+            uint32_t crc = crc32c_raw(j_csum_seed, be_seq);
+            if (escape)
+            {
+                const uint8_t zero4[4]{0U, 0U, 0U, 0U};
+                crc = crc32c_raw(crc, zero4);
+                crc = crc32c_raw(crc, std::span<const uint8_t>(blk_ptr + 4U, m_block_size - 4U));
+            }
+            else
+            {
+                crc = crc32c_raw(crc, std::span<const uint8_t>(blk_ptr, m_block_size));
+            }
+            tag_csum = csum_v3 ? crc : (crc & 0xFFFFU);
+        }
+
+        if (csum_v3)
+        {
+            (void)core::store_be32(desc, off + 0U, static_cast<uint32_t>(fs_blk & 0xFFFFFFFFU));
+            (void)core::store_be32(desc, off + 4U, flags);
+            (void)core::store_be32(desc, off + 8U, static_cast<uint32_t>(fs_blk >> 32U));
+            (void)core::store_be32(desc, off + 12U, tag_csum);
+        }
+        else if (is_64)
+        {
+            (void)core::store_be32(desc, off + 0U, static_cast<uint32_t>(fs_blk & 0xFFFFFFFFU));
+            (void)core::store_be16(desc, off + 4U, static_cast<uint16_t>(tag_csum & 0xFFFFU));
+            (void)core::store_be16(desc, off + 6U, static_cast<uint16_t>(flags & 0xFFFFU));
+            (void)core::store_be32(desc, off + 8U, static_cast<uint32_t>(fs_blk >> 32U));
+        }
+        else
+        {
+            (void)core::store_be32(desc, off + 0U, static_cast<uint32_t>(fs_blk & 0xFFFFFFFFU));
+            (void)core::store_be16(desc, off + 4U, static_cast<uint16_t>(tag_csum & 0xFFFFU));
+            (void)core::store_be16(desc, off + 6U, static_cast<uint16_t>(flags & 0xFFFFU));
+        }
+        off += tag_size;
+    }
+
+    if (has_csum)
+    {
+        const uint32_t tail_csum = crc32c_raw(j_csum_seed, desc);
+        (void)core::store_be32(desc, m_block_size - 4U, tail_csum);
+    }
+
+    err = write_jblk(tx_start, desc);
+    if (err != core::error::ok)
+    {
+        return err;
+    }
+
+    // 3. Write all journaled metadata blocks (escaping 0xC03B3998 magic if present)
+    for (std::size_t i = 0U; i < m_tx_count; ++i)
+    {
+        const uint32_t jblk = tx_start + 1U + static_cast<uint32_t>(i);
+        const uint8_t* blk_ptr = m_arena.jbd2_tx_data[i].data();
+        if (core::read_be32_unchecked(blk_ptr) == k_jbd2_magic)
+        {
+            std::memcpy(m_arena.jbd2_scratch.data(), blk_ptr, m_block_size);
+            std::memset(m_arena.jbd2_scratch.data(), 0, 4U);
+            err = write_jblk(jblk,
+                             std::span<const uint8_t>(m_arena.jbd2_scratch.data(), m_block_size));
+        }
+        else
+        {
+            err = write_jblk(jblk, std::span<const uint8_t>(blk_ptr, m_block_size));
+        }
+        if (err != core::error::ok)
+        {
+            return err;
+        }
+    }
+
+    // Sync descriptor + journaled blocks before writing commit block
+    err = m_dev.sync();
+    if (err != core::error::ok)
+    {
+        return err;
+    }
+
+    // 4. Build and write JBD2_COMMIT_BLOCK
+    std::memset(m_arena.jbd2_scratch.data(), 0, m_block_size);
+    const std::span<uint8_t> com(m_arena.jbd2_scratch.data(), m_block_size);
+    (void)core::store_be32(com, 0U, k_jbd2_magic);
+    (void)core::store_be32(com, 4U, jbd2::blocktype_commit);
+    (void)core::store_be32(com, 8U, tx_seq);
+    if (has_csum)
+    {
+        const uint32_t com_csum = crc32c_raw(j_csum_seed, com);
+        (void)core::store_be32(com, 0x10U, com_csum);
+    }
+
+    err = write_jblk(tx_start + 1U + static_cast<uint32_t>(m_tx_count), com);
+    if (err != core::error::ok)
+    {
+        return err;
+    }
+
+    // Sync commit block — transaction is now durably committed!
+    err = m_dev.sync();
+    if (err != core::error::ok)
+    {
+        return err;
+    }
+
+    m_journal.start = tx_start;
+    m_journal.dirty = true;
+    m_tx_committed = true;
+    return core::error::ok;
+}
+
+core::error ext_volume::jbd2_checkpoint_and_reset() noexcept
+{
+    if (!m_tx_active || !m_tx_committed)
+    {
+        return core::error::invalid_argument;
+    }
+
+    // 1. Write all committed metadata blocks to their home filesystem locations
+    for (std::size_t i = 0U; i < m_tx_count; ++i)
+    {
+        const core::error err = write_block_raw(
+            m_arena.jbd2_tx_fs_blocks[i],
+            std::span<const uint8_t>(m_arena.jbd2_tx_data[i].data(), m_block_size));
+        if (err != core::error::ok)
+        {
+            return err;
+        }
+    }
+
+    core::error err = m_dev.sync();
+    if (err != core::error::ok)
+    {
+        return err;
+    }
+
+    // 2. Clear JBD2 superblock s_start and advance s_sequence
+    uint64_t j_block0 = 0U;
+    err = map_block(m_journal_ino, 0U, j_block0);
+    if (err != core::error::ok || j_block0 == 0U)
+    {
+        return (err != core::error::ok) ? err : core::error::corrupt_metadata;
+    }
+    err = read_block_raw(j_block0, m_arena.jbd2_scratch);
+    if (err != core::error::ok)
+    {
+        return err;
+    }
+    const std::span<uint8_t> jsb_buf(m_arena.jbd2_scratch.data(), m_block_size);
+    const uint32_t next_seq = m_journal.sequence + 1U;
+    (void)core::store_be32(jsb_buf, 0x18U, next_seq);
+    (void)core::store_be32(jsb_buf, 0x1CU, 0U);
+    if (m_journal.has_csum())
+    {
+        const uint32_t csum = compute_jbd2_superblock_checksum(jsb_buf);
+        (void)core::store_be32(jsb_buf, 0xFCU, csum);
+        m_journal.checksum = csum;
+    }
+    err = write_block_raw(j_block0, jsb_buf);
+    if (err != core::error::ok)
+    {
+        return err;
+    }
+
+    m_journal.sequence = next_seq;
+    m_journal.start = 0U;
+    m_journal.dirty = false;
+
+    // 3. Clear INCOMPAT_RECOVER on primary ext4 superblock and flush
+    m_sb.feature_incompat &= ~incompat_flags::recover;
+    serialize_superblock(m_sb, m_arena.superblock_buf);
+    err = write_bytes_raw(k_superblock_offset, m_arena.superblock_buf);
+    if (err != core::error::ok)
+    {
+        return err;
+    }
+
+    err = m_dev.sync();
+    if (err != core::error::ok)
+    {
+        return err;
+    }
+
+    m_tx_active = false;
+    m_tx_committed = false;
+    m_tx_count = 0U;
+    return core::error::ok;
+}
+
+core::error ext_volume::jbd2_commit_and_checkpoint() noexcept
+{
+    if (!m_tx_active)
+    {
+        return core::error::ok;
+    }
+    if (m_tx_count == 0U)
+    {
+        m_tx_active = false;
+        m_tx_committed = false;
+        return core::error::ok;
+    }
+    core::error err = jbd2_commit_tx();
+    if (err != core::error::ok)
+    {
+        jbd2_abort_tx();
+        return err;
+    }
+    err = jbd2_checkpoint_and_reset();
+    if (err != core::error::ok)
+    {
+        m_tx_active = false;
+        m_tx_committed = false;
+        m_tx_count = 0U;
+        return err;
+    }
+    return core::error::ok;
+}
+
 core::error ext_volume::mount(bool read_only) noexcept
 {
     if (m_mounted)
@@ -1059,6 +1565,9 @@ core::error ext_volume::mount(bool read_only) noexcept
 
     m_files = {};
     m_dirs = {};
+    m_tx_active = false;
+    m_tx_committed = false;
+    m_tx_count = 0U;
     m_mounted = true;
     return core::error::ok;
 }
@@ -1079,6 +1588,10 @@ core::error ext_volume::unmount() noexcept
     m_mounted = false;
     m_read_only = false;
     m_journal = jbd2_superblock{};
+    m_journal_ino = inode{};
+    m_tx_active = false;
+    m_tx_committed = false;
+    m_tx_count = 0U;
     return err;
 }
 
@@ -1089,16 +1602,18 @@ bool ext_volume::is_mounted() const noexcept
 
 core::error ext_volume::format(partition::destructive_authorization auth) noexcept
 {
-    return format_impl(auth, false);
+    return format_impl(auth, false, false);
 }
 
-core::error ext_volume::format_ext4(partition::destructive_authorization auth) noexcept
+core::error ext_volume::format_ext4(partition::destructive_authorization auth,
+                                    bool enable_journal) noexcept
 {
-    return format_impl(auth, true);
+    return format_impl(auth, true, enable_journal);
 }
 
 core::error ext_volume::format_impl(partition::destructive_authorization auth,
-                                    bool ext4_mode) noexcept
+                                    bool ext4_mode,
+                                    bool enable_journal) noexcept
 {
     if (!auth.confirmed)
     {
@@ -1128,20 +1643,27 @@ core::error ext_volume::format_impl(partition::destructive_authorization auth,
         return core::error::no_space;
     }
 
-    const uint32_t log_bsz = (cap < (4ULL * 1024ULL * 1024ULL)) ? 0U : 2U;
+    // JBD2 requires at least 1024 blocks for e2fsck compatibility; use 1 KiB blocks below 8 MiB
+    // when journaling is enabled so 2 MiB and 4 MiB images have room for a 1024-block (1 MiB) journal.
+    const bool use_journal = ext4_mode && enable_journal;
+    const uint64_t bsz_threshold =
+        use_journal ? (8ULL * 1024ULL * 1024ULL) : (4ULL * 1024ULL * 1024ULL);
+    const uint32_t log_bsz = (cap < bsz_threshold) ? 0U : 2U;
     const uint32_t bsz = k_min_block_size << log_bsz;
     const uint32_t first_data_block = (bsz == 1024U) ? 1U : 0U;
     const uint32_t blocks_per_group = bsz * 8U;
     const uint16_t inode_size = ext4_mode ? k_inode_size_ext4 : k_inode_size_rev0;
     const uint16_t desc_size = ext4_mode ? k_bgd_size_64 : k_bgd_size_32;
     const uint32_t inodes_per_block = bsz / inode_size;
+    constexpr uint32_t k_default_journal_blocks = 1024U;
+    const uint32_t journal_blocks = use_journal ? k_default_journal_blocks : 0U;
 
     uint64_t total_blocks_u64 = cap / bsz;
     if (total_blocks_u64 > UINT32_MAX)
     {
         total_blocks_u64 = UINT32_MAX;
     }
-    if (total_blocks_u64 <= first_data_block + 16U)
+    if (total_blocks_u64 <= first_data_block + 16U + journal_blocks)
     {
         return core::error::no_space;
     }
@@ -1191,7 +1713,7 @@ core::error ext_volume::format_impl(partition::destructive_authorization auth,
     const uint32_t g0_meta = 1U + gdt_blocks + 2U + inode_table_blocks;
     const uint32_t g0_blocks =
         (group_count == 1U) ? usable_blocks : blocks_per_group;
-    if (g0_blocks <= g0_meta + 2U)
+    if (g0_blocks <= g0_meta + 2U + journal_blocks)
     {
         return core::error::no_space;
     }
@@ -1203,6 +1725,9 @@ core::error ext_volume::format_impl(partition::destructive_authorization auth,
     m_group_count = group_count;
     m_gdt_start_block = first_data_block + 1U;
     m_read_only = false;
+    m_tx_active = false;
+    m_tx_committed = false;
+    m_tx_count = 0U;
 
     m_sb = superblock{};
     m_sb.inodes_count = inodes_per_group * group_count;
@@ -1222,7 +1747,8 @@ core::error ext_volume::format_impl(partition::destructive_authorization auth,
     m_sb.rev_level = k_rev_dynamic;
     m_sb.first_ino = k_first_non_reserved_inode;
     m_sb.inode_size = inode_size;
-    m_sb.feature_compat = 0U;
+    m_sb.feature_compat = use_journal ? compat_flags::has_journal : 0U;
+    m_sb.journal_inum = use_journal ? k_journal_inode : 0U;
     m_sb.desc_size = desc_size;
 
     if (ext4_mode)
@@ -1274,6 +1800,7 @@ core::error ext_volume::format_impl(partition::destructive_authorization auth,
     uint64_t total_free_blocks = 0U;
     uint32_t total_free_inodes = 0U;
     uint32_t root_dir_block = 0U;
+    uint32_t journal_start_block = 0U;
 
     for (uint32_t g = 0U; g < group_count; ++g)
     {
@@ -1304,6 +1831,15 @@ core::error ext_volume::format_impl(partition::destructive_authorization auth,
             root_dir_block = group_start + meta_blocks;
             bitmap_set(bbm, meta_blocks);
             ++used_blocks;
+            if (use_journal)
+            {
+                journal_start_block = root_dir_block + 1U;
+                for (uint32_t jb = 0U; jb < journal_blocks; ++jb)
+                {
+                    bitmap_set(bbm, meta_blocks + 1U + jb);
+                }
+                used_blocks += journal_blocks;
+            }
             used_dirs = 1U;
         }
         // Pad trailing bits beyond group_blocks with 1 (required by e2fsck)
@@ -1445,6 +1981,80 @@ core::error ext_volume::format_impl(partition::destructive_authorization auth,
     if (err != core::error::ok)
     {
         return err;
+    }
+
+    // Initialize JBD2 v2 CSUM_V3 + 64BIT journal in inode 8 if requested
+    if (use_journal)
+    {
+        std::memset(m_arena.jbd2_scratch.data(), 0, bsz);
+        const std::span<uint8_t> jsb(m_arena.jbd2_scratch.data(), bsz);
+        (void)core::store_be32(jsb, 0x00U, k_jbd2_magic);
+        (void)core::store_be32(jsb, 0x04U, jbd2::blocktype_superblock_v2);
+        (void)core::store_be32(jsb, 0x08U, 0U);
+        (void)core::store_be32(jsb, 0x0CU, bsz);
+        (void)core::store_be32(jsb, 0x10U, journal_blocks);
+        (void)core::store_be32(jsb, 0x14U, 1U); // s_first
+        (void)core::store_be32(jsb, 0x18U, 1U); // s_sequence
+        (void)core::store_be32(jsb, 0x1CU, 0U); // s_start (clean)
+        (void)core::store_be32(jsb, 0x20U, 0U); // s_errno
+        (void)core::store_be32(jsb, 0x24U, 0U); // s_feature_compat
+        const uint32_t j_incompat =
+            jbd2::incompat_revoke | jbd2::incompat_64bit | jbd2::incompat_csum_v3;
+        (void)core::store_be32(jsb, 0x28U, j_incompat);
+        (void)core::store_be32(jsb, 0x2CU, 0U); // s_feature_ro_compat
+        std::memcpy(jsb.data() + 0x30U, m_sb.uuid.data(), m_sb.uuid.size());
+        (void)core::store_be32(jsb, 0x40U, 1U); // s_nr_users
+        jsb[0x50U] = jbd2::csum_type_crc32c;
+        const uint32_t jsb_csum = compute_jbd2_superblock_checksum(jsb);
+        (void)core::store_be32(jsb, 0xFCU, jsb_csum);
+
+        err = write_block_raw(journal_start_block, jsb);
+        if (err != core::error::ok)
+        {
+            return err;
+        }
+
+        // Zero remaining journal data blocks
+        for (uint32_t jb = 1U; jb < journal_blocks; ++jb)
+        {
+            err = zero_block_raw(journal_start_block + jb);
+            if (err != core::error::ok)
+            {
+                return err;
+            }
+        }
+
+        // Write journal inode (inode 8) with single contiguous extent
+        inode j_ino{};
+        init_new_inode(j_ino, static_cast<uint16_t>(inode_mode::ifreg | 0600U), true);
+        j_ino.size = static_cast<uint64_t>(journal_blocks) * bsz;
+        j_ino.links_count = 1U;
+        j_ino.blocks_lo =
+            static_cast<uint32_t>((static_cast<uint64_t>(journal_blocks) * bsz) / 512U);
+        uint8_t j_ext[60]{};
+        const extent_header j_eh{
+            .magic = k_extent_magic,
+            .entries = 1U,
+            .max_entries = 4U,
+            .depth = 0U,
+            .generation = 0U,
+        };
+        const extent_leaf j_leaf{
+            .block = 0U,
+            .len = static_cast<uint16_t>(journal_blocks),
+            .start = journal_start_block,
+        };
+        serialize_extent_header(j_eh, std::span<uint8_t>(j_ext, 12U));
+        serialize_extent_leaf(j_leaf, std::span<uint8_t>(j_ext + 12U, 12U));
+        for (std::size_t i = 0U; i < k_n_blocks; ++i)
+        {
+            j_ino.block[i] = core::read_le32_unchecked(j_ext + i * 4U);
+        }
+        err = write_inode(k_journal_inode, j_ino, true);
+        if (err != core::error::ok)
+        {
+            return err;
+        }
     }
 
     // Write primary superblock
@@ -1766,7 +2376,7 @@ core::error ext_volume::alloc_inode(uint32_t preferred_group,
                     static_cast<uint64_t>(m_sb.inodes_per_group) * m_sb.inode_size, m_block_size));
                 for (uint32_t t = 0U; t < it_blocks; ++t)
                 {
-                    err = zero_block(bgd.inode_table + t);
+                    err = zero_block_raw(bgd.inode_table + t);
                     if (err != core::error::ok)
                     {
                         return err;
@@ -2283,7 +2893,7 @@ core::error ext_volume::extent_get_or_alloc_block(uint32_t ino_num,
     {
         return err;
     }
-    err = zero_block(new_blk);
+    err = zero_block_raw(new_blk);
     if (err != core::error::ok)
     {
         (void)free_block(new_blk);
@@ -4278,7 +4888,18 @@ core::result<fs::backend_handle> ext_volume::open(std::string_view path,
         }
         if (fs::has_flag(flags, fs::open_flags::truncate))
         {
+            jbd2_tx_guard tx(*this);
+            err = tx.begin();
+            if (err != core::error::ok)
+            {
+                return err;
+            }
             err = truncate_inode(ino_num, ino, 0U);
+            if (err != core::error::ok)
+            {
+                return err;
+            }
+            err = tx.commit();
             if (err != core::error::ok)
             {
                 return err;
@@ -4313,6 +4934,13 @@ core::result<fs::backend_handle> ext_volume::open(std::string_view path,
         return err;
     }
 
+    jbd2_tx_guard tx(*this);
+    err = tx.begin();
+    if (err != core::error::ok)
+    {
+        return err;
+    }
+
     const uint32_t pref_group = (parent_ino_num - 1U) / m_sb.inodes_per_group;
     err = alloc_inode(pref_group, false, ino_num);
     if (err != core::error::ok)
@@ -4325,13 +4953,24 @@ core::result<fs::backend_handle> ext_volume::open(std::string_view path,
     err = write_inode(ino_num, new_ino, true);
     if (err != core::error::ok)
     {
-        (void)free_inode(ino_num, false);
+        if (!tx.active)
+        {
+            (void)free_inode(ino_num, false);
+        }
         return err;
     }
     err = dir_add_entry(parent_ino_num, parent_ino, leaf, ino_num, dir_ft::reg_file);
     if (err != core::error::ok)
     {
-        (void)free_inode(ino_num, false);
+        if (!tx.active)
+        {
+            (void)free_inode(ino_num, false);
+        }
+        return err;
+    }
+    err = tx.commit();
+    if (err != core::error::ok)
+    {
         return err;
     }
 
@@ -4360,10 +4999,21 @@ core::error ext_volume::close(fs::backend_handle h) noexcept
     if (!m_read_only && !is_inode_open(ino_num))
     {
         inode ino{};
-        const core::error err = read_inode(ino_num, ino);
+        core::error err = read_inode(ino_num, ino);
         if (err == core::error::ok && ino.links_count == 0U)
         {
-            return destroy_inode_if_unlinked(ino_num, ino);
+            jbd2_tx_guard tx(*this);
+            err = tx.begin();
+            if (err != core::error::ok)
+            {
+                return err;
+            }
+            err = destroy_inode_if_unlinked(ino_num, ino);
+            if (err != core::error::ok)
+            {
+                return err;
+            }
+            return tx.commit();
         }
     }
     return core::error::ok;
@@ -4471,9 +5121,40 @@ core::result<std::size_t> ext_volume::write(fs::backend_handle h,
         fh.position = ino.size;
     }
 
+    jbd2_tx_guard tx(*this);
+    err = tx.begin();
+    if (err != core::error::ok)
+    {
+        return err;
+    }
+
     std::size_t done = 0U;
     while (done < data.size())
     {
+        // Flush batch before staging buffer approaches capacity on large multi-group writes
+        if (tx.active && m_tx_count >= (ext_arena::k_max_jbd2_tx_blocks - 6U))
+        {
+            if (fh.position + done > ino.size)
+            {
+                ino.size = fh.position + done;
+                err = write_inode(fh.inode_num, ino);
+                if (err != core::error::ok)
+                {
+                    return err;
+                }
+            }
+            err = tx.commit();
+            if (err != core::error::ok)
+            {
+                return err;
+            }
+            err = tx.begin();
+            if (err != core::error::ok)
+            {
+                return err;
+            }
+        }
+
         const uint64_t pos = fh.position + done;
         const uint32_t lb = static_cast<uint32_t>(pos / m_block_size);
         const std::size_t in_blk = static_cast<std::size_t>(pos % m_block_size);
@@ -4491,23 +5172,25 @@ core::result<std::size_t> ext_volume::write(fs::backend_handle h,
                     ino.size = fh.position;
                     (void)write_inode(fh.inode_num, ino);
                 }
+                (void)tx.commit();
                 return done;
             }
             return err;
         }
 
+        // data=ordered: write file payload directly to home block before metadata commit
         if (in_blk == 0U && chunk == m_block_size)
         {
-            err = write_block(phys, data.subspan(done, m_block_size));
+            err = write_block_raw(phys, data.subspan(done, m_block_size));
         }
         else
         {
-            err = read_block(phys, m_arena.data_block);
+            err = read_block_raw(phys, m_arena.data_block);
             if (err == core::error::ok)
             {
                 std::memcpy(m_arena.data_block.data() + in_blk, data.data() + done, chunk);
-                err = write_block(phys,
-                                  std::span<const uint8_t>(m_arena.data_block.data(), m_block_size));
+                err = write_block_raw(
+                    phys, std::span<const uint8_t>(m_arena.data_block.data(), m_block_size));
             }
         }
         if (err != core::error::ok)
@@ -4526,6 +5209,11 @@ core::result<std::size_t> ext_volume::write(fs::backend_handle h,
         {
             return err;
         }
+    }
+    err = tx.commit();
+    if (err != core::error::ok)
+    {
+        return err;
     }
     return done;
 }
@@ -4609,12 +5297,23 @@ core::error ext_volume::truncate(fs::backend_handle h, uint64_t new_size) noexce
         return core::error::permission_denied;
     }
     inode ino{};
-    const core::error err = read_inode(fh.inode_num, ino);
+    core::error err = read_inode(fh.inode_num, ino);
     if (err != core::error::ok)
     {
         return err;
     }
-    return truncate_inode(fh.inode_num, ino, new_size);
+    jbd2_tx_guard tx(*this);
+    err = tx.begin();
+    if (err != core::error::ok)
+    {
+        return err;
+    }
+    err = truncate_inode(fh.inode_num, ino, new_size);
+    if (err != core::error::ok)
+    {
+        return err;
+    }
+    return tx.commit();
 }
 
 core::error ext_volume::sync_file(fs::backend_handle h) noexcept
@@ -4627,6 +5326,14 @@ core::error ext_volume::sync_file(fs::backend_handle h) noexcept
     {
         return core::error::invalid_argument;
     }
+    if (m_tx_active)
+    {
+        const core::error err = jbd2_commit_and_checkpoint();
+        if (err != core::error::ok)
+        {
+            return err;
+        }
+    }
     return m_dev.sync();
 }
 
@@ -4636,7 +5343,15 @@ core::error ext_volume::sync_volume() noexcept
     {
         return core::error::not_mounted;
     }
-    if (!m_read_only)
+    if (m_tx_active)
+    {
+        const core::error err = jbd2_commit_and_checkpoint();
+        if (err != core::error::ok)
+        {
+            return err;
+        }
+    }
+    else if (!m_read_only && !jbd2_journaling_active())
     {
         const core::error err = flush_superblock();
         if (err != core::error::ok)
@@ -4679,6 +5394,13 @@ core::error ext_volume::mkdir(std::string_view path) noexcept
         return core::error::already_exists;
     }
 
+    jbd2_tx_guard tx(*this);
+    err = tx.begin();
+    if (err != core::error::ok)
+    {
+        return err;
+    }
+
     const uint32_t pref_group = (parent_ino_num - 1U) / m_sb.inodes_per_group;
     uint32_t new_ino_num = 0U;
     err = alloc_inode(pref_group, true, new_ino_num);
@@ -4691,7 +5413,10 @@ core::error ext_volume::mkdir(std::string_view path) noexcept
     err = alloc_block(pref_group, dir_blk);
     if (err != core::error::ok)
     {
-        (void)free_inode(new_ino_num, true);
+        if (!tx.active)
+        {
+            (void)free_inode(new_ino_num, true);
+        }
         return err;
     }
 
@@ -4719,8 +5444,11 @@ core::error ext_volume::mkdir(std::string_view path) noexcept
     err = write_block(dir_blk, db);
     if (err != core::error::ok)
     {
-        (void)free_block(dir_blk);
-        (void)free_inode(new_ino_num, true);
+        if (!tx.active)
+        {
+            (void)free_block(dir_blk);
+            (void)free_inode(new_ino_num, true);
+        }
         return err;
     }
 
@@ -4758,21 +5486,32 @@ core::error ext_volume::mkdir(std::string_view path) noexcept
     err = write_inode(new_ino_num, new_dir, true);
     if (err != core::error::ok)
     {
-        (void)free_block(dir_blk);
-        (void)free_inode(new_ino_num, true);
+        if (!tx.active)
+        {
+            (void)free_block(dir_blk);
+            (void)free_inode(new_ino_num, true);
+        }
         return err;
     }
 
     err = dir_add_entry(parent_ino_num, parent_ino, leaf, new_ino_num, dir_ft::dir);
     if (err != core::error::ok)
     {
-        (void)free_block(dir_blk);
-        (void)free_inode(new_ino_num, true);
+        if (!tx.active)
+        {
+            (void)free_block(dir_blk);
+            (void)free_inode(new_ino_num, true);
+        }
         return err;
     }
 
     ++parent_ino.links_count;
-    return write_inode(parent_ino_num, parent_ino);
+    err = write_inode(parent_ino_num, parent_ino);
+    if (err != core::error::ok)
+    {
+        return err;
+    }
+    return tx.commit();
 }
 
 core::error ext_volume::rmdir(std::string_view path) noexcept
@@ -4834,6 +5573,13 @@ core::error ext_volume::rmdir(std::string_view path) noexcept
         return core::error::directory_not_empty;
     }
 
+    jbd2_tx_guard tx(*this);
+    err = tx.begin();
+    if (err != core::error::ok)
+    {
+        return err;
+    }
+
     err = dir_remove_entry(parent_ino_num, parent_ino, leaf);
     if (err != core::error::ok)
     {
@@ -4850,7 +5596,12 @@ core::error ext_volume::rmdir(std::string_view path) noexcept
     }
 
     target_ino.links_count = 0U;
-    return destroy_inode_if_unlinked(target_ino_num, target_ino);
+    err = destroy_inode_if_unlinked(target_ino_num, target_ino);
+    if (err != core::error::ok)
+    {
+        return err;
+    }
+    return tx.commit();
 }
 
 core::error ext_volume::unlink(std::string_view path) noexcept
@@ -4897,6 +5648,13 @@ core::error ext_volume::unlink(std::string_view path) noexcept
         return core::error::is_a_directory;
     }
 
+    jbd2_tx_guard tx(*this);
+    err = tx.begin();
+    if (err != core::error::ok)
+    {
+        return err;
+    }
+
     err = dir_remove_entry(parent_ino_num, parent_ino, leaf);
     if (err != core::error::ok)
     {
@@ -4912,7 +5670,12 @@ core::error ext_volume::unlink(std::string_view path) noexcept
     {
         return err;
     }
-    return destroy_inode_if_unlinked(target_ino_num, target_ino);
+    err = destroy_inode_if_unlinked(target_ino_num, target_ino);
+    if (err != core::error::ok)
+    {
+        return err;
+    }
+    return tx.commit();
 }
 
 core::error ext_volume::rename(std::string_view old_path, std::string_view new_path) noexcept
@@ -5011,6 +5774,7 @@ core::error ext_volume::rename(std::string_view old_path, std::string_view new_p
 
     uint32_t dst_ino_num = 0U;
     const core::error dst_lookup = dir_lookup(new_parent, new_leaf, dst_ino_num);
+    jbd2_tx_guard tx(*this);
     if (dst_lookup == core::error::ok)
     {
         if (dst_ino_num == src_ino_num)
@@ -5043,6 +5807,12 @@ core::error ext_volume::rename(std::string_view old_path, std::string_view new_p
             {
                 return core::error::directory_not_empty;
             }
+        }
+
+        err = tx.begin();
+        if (err != core::error::ok)
+        {
+            return err;
         }
 
         // Replace existing entry in-place to avoid allocating extra space
@@ -5080,6 +5850,11 @@ core::error ext_volume::rename(std::string_view old_path, std::string_view new_p
     }
     else if (dst_lookup == core::error::not_found)
     {
+        err = tx.begin();
+        if (err != core::error::ok)
+        {
+            return err;
+        }
         err = dir_add_entry(
             new_parent_num, new_parent, new_leaf, src_ino_num, mode_to_dir_ft(src_ino.mode));
         if (err != core::error::ok)
@@ -5156,7 +5931,7 @@ core::error ext_volume::rename(std::string_view old_path, std::string_view new_p
         }
     }
 
-    return core::error::ok;
+    return tx.commit();
 }
 
 core::result<fs::backend_handle> ext_volume::opendir(std::string_view path) noexcept
@@ -5361,6 +6136,13 @@ core::error ext_volume::symlink(std::string_view target, std::string_view link_p
         return core::error::already_exists;
     }
 
+    jbd2_tx_guard tx(*this);
+    err = tx.begin();
+    if (err != core::error::ok)
+    {
+        return err;
+    }
+
     const uint32_t pref_group = (parent_ino_num - 1U) / m_sb.inodes_per_group;
     uint32_t new_ino_num = 0U;
     err = alloc_inode(pref_group, false, new_ino_num);
@@ -5389,7 +6171,10 @@ core::error ext_volume::symlink(std::string_view target, std::string_view link_p
         err = write_inode(new_ino_num, sym_ino, true);
         if (err != core::error::ok)
         {
-            (void)free_inode(new_ino_num, false);
+            if (!tx.active)
+            {
+                (void)free_inode(new_ino_num, false);
+            }
             return err;
         }
     }
@@ -5399,7 +6184,10 @@ core::error ext_volume::symlink(std::string_view target, std::string_view link_p
         err = write_inode(new_ino_num, sym_ino, true);
         if (err != core::error::ok)
         {
-            (void)free_inode(new_ino_num, false);
+            if (!tx.active)
+            {
+                (void)free_inode(new_ino_num, false);
+            }
             return err;
         }
         std::size_t done = 0U;
@@ -5411,8 +6199,11 @@ core::error ext_volume::symlink(std::string_view target, std::string_view link_p
             err = get_or_alloc_block(new_ino_num, sym_ino, lb, phys);
             if (err != core::error::ok)
             {
-                (void)free_inode_blocks_from(new_ino_num, sym_ino, 0U);
-                (void)free_inode(new_ino_num, false);
+                if (!tx.active)
+                {
+                    (void)free_inode_blocks_from(new_ino_num, sym_ino, 0U);
+                    (void)free_inode(new_ino_num, false);
+                }
                 return err;
             }
             std::memset(m_arena.data_block.data(), 0, m_block_size);
@@ -5421,8 +6212,11 @@ core::error ext_volume::symlink(std::string_view target, std::string_view link_p
                               std::span<const uint8_t>(m_arena.data_block.data(), m_block_size));
             if (err != core::error::ok)
             {
-                (void)free_inode_blocks_from(new_ino_num, sym_ino, 0U);
-                (void)free_inode(new_ino_num, false);
+                if (!tx.active)
+                {
+                    (void)free_inode_blocks_from(new_ino_num, sym_ino, 0U);
+                    (void)free_inode(new_ino_num, false);
+                }
                 return err;
             }
             done += chunk;
@@ -5437,14 +6231,17 @@ core::error ext_volume::symlink(std::string_view target, std::string_view link_p
     err = dir_add_entry(parent_ino_num, parent_ino, leaf, new_ino_num, dir_ft::symlink);
     if (err != core::error::ok)
     {
-        if (sym_ino.blocks_lo > 0U)
+        if (!tx.active)
         {
-            (void)free_inode_blocks_from(new_ino_num, sym_ino, 0U);
+            if (sym_ino.blocks_lo > 0U)
+            {
+                (void)free_inode_blocks_from(new_ino_num, sym_ino, 0U);
+            }
+            (void)free_inode(new_ino_num, false);
         }
-        (void)free_inode(new_ino_num, false);
         return err;
     }
-    return core::error::ok;
+    return tx.commit();
 }
 
 core::result<std::size_t> ext_volume::readlink(std::string_view path, std::span<char> out) noexcept
@@ -5522,6 +6319,13 @@ core::error ext_volume::link(std::string_view existing_path, std::string_view ne
         return core::error::already_exists;
     }
 
+    jbd2_tx_guard tx(*this);
+    err = tx.begin();
+    if (err != core::error::ok)
+    {
+        return err;
+    }
+
     err = dir_add_entry(
         parent_ino_num, parent_ino, leaf, target_ino_num, mode_to_dir_ft(target_ino.mode));
     if (err != core::error::ok)
@@ -5530,7 +6334,12 @@ core::error ext_volume::link(std::string_view existing_path, std::string_view ne
     }
 
     ++target_ino.links_count;
-    return write_inode(target_ino_num, target_ino);
+    err = write_inode(target_ino_num, target_ino);
+    if (err != core::error::ok)
+    {
+        return err;
+    }
+    return tx.commit();
 }
 
 } // namespace atlas::ext

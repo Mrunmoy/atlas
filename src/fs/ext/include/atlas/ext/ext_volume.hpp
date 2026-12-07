@@ -27,6 +27,7 @@ struct ext_arena
     static constexpr std::size_t k_max_open_files = 8U;
     static constexpr std::size_t k_max_open_dirs = 4U;
     static constexpr std::size_t k_max_jbd2_revokes = 256U;
+    static constexpr std::size_t k_max_jbd2_tx_blocks = 24U;
 
     alignas(8) std::array<uint8_t, k_max_block_size> data_block{};
     alignas(8) std::array<uint8_t, k_max_block_size> meta_block{};
@@ -37,9 +38,14 @@ struct ext_arena
     alignas(8) std::array<uint8_t, k_max_block_size> dir_block{};
     alignas(8) std::array<uint8_t, k_superblock_size> superblock_buf{};
     std::array<jbd2_revoke_entry, k_max_jbd2_revokes> jbd2_revokes{};
+
+    // Bounded JBD2 write-transaction staging workspace (zero heap allocation)
+    alignas(8) std::array<uint8_t, k_max_block_size> jbd2_scratch{};
+    std::array<uint64_t, k_max_jbd2_tx_blocks> jbd2_tx_fs_blocks{};
+    alignas(8) std::array<std::array<uint8_t, k_max_block_size>, k_max_jbd2_tx_blocks> jbd2_tx_data{};
 };
 
-/// Native ext2/ext4 (RW extents, 64-bit BGD, CRC32c, JBD2 journal replay) backend.
+/// Native ext2/ext4 (RW extents, 64-bit BGD, CRC32c, JBD2 journaled writes & replay) backend.
 class ext_volume final : public fs::filesystem_backend
 {
 public:
@@ -56,7 +62,8 @@ public:
     [[nodiscard]] bool is_mounted() const noexcept override;
 
     [[nodiscard]] core::error format(partition::destructive_authorization auth) noexcept override;
-    [[nodiscard]] core::error format_ext4(partition::destructive_authorization auth) noexcept;
+    [[nodiscard]] core::error format_ext4(partition::destructive_authorization auth,
+                                          bool enable_journal = false) noexcept;
 
     [[nodiscard]] core::result<fs::space_info> statvfs() noexcept override;
     [[nodiscard]] core::result<fs::file_status> stat(std::string_view path) noexcept override;
@@ -122,11 +129,16 @@ private:
     // ── Low-level block & superblock I/O ─────────────────────────────────────
 
     [[nodiscard]] core::error format_impl(partition::destructive_authorization auth,
-                                          bool ext4_mode) noexcept;
+                                          bool ext4_mode,
+                                          bool enable_journal = false) noexcept;
     [[nodiscard]] core::error read_bytes_raw(uint64_t byte_offset,
                                              std::span<uint8_t> out) noexcept;
     [[nodiscard]] core::error write_bytes_raw(uint64_t byte_offset,
                                               std::span<const uint8_t> data) noexcept;
+    [[nodiscard]] core::error read_block_raw(uint64_t block_num, std::span<uint8_t> out) noexcept;
+    [[nodiscard]] core::error write_block_raw(uint64_t block_num,
+                                              std::span<const uint8_t> data) noexcept;
+    [[nodiscard]] core::error zero_block_raw(uint64_t block_num) noexcept;
     [[nodiscard]] core::error read_block(uint64_t block_num, std::span<uint8_t> out) noexcept;
     [[nodiscard]] core::error write_block(uint64_t block_num,
                                           std::span<const uint8_t> data) noexcept;
@@ -135,6 +147,61 @@ private:
     [[nodiscard]] core::error validate_backup_superblock() noexcept;
     [[nodiscard]] core::error inspect_journal() noexcept;
     [[nodiscard]] core::error replay_journal() noexcept;
+
+    // ── JBD2 write transactions ──────────────────────────────────────────────
+
+    [[nodiscard]] bool jbd2_journaling_active() const noexcept;
+    [[nodiscard]] core::error jbd2_begin_tx() noexcept;
+    [[nodiscard]] core::error jbd2_journal_block(uint64_t fs_block, const uint8_t* data) noexcept;
+    [[nodiscard]] core::error jbd2_commit_tx() noexcept;
+    [[nodiscard]] core::error jbd2_checkpoint_and_reset() noexcept;
+    void jbd2_abort_tx() noexcept;
+    [[nodiscard]] core::error jbd2_commit_and_checkpoint() noexcept;
+
+    struct jbd2_tx_guard
+    {
+        ext_volume& vol;
+        bool active{false};
+
+        explicit jbd2_tx_guard(ext_volume& v) noexcept
+            : vol(v)
+        {
+        }
+        jbd2_tx_guard(const jbd2_tx_guard&) = delete;
+        jbd2_tx_guard& operator=(const jbd2_tx_guard&) = delete;
+
+        ~jbd2_tx_guard() noexcept
+        {
+            if (active)
+            {
+                vol.jbd2_abort_tx();
+            }
+        }
+
+        [[nodiscard]] core::error begin() noexcept
+        {
+            if (!vol.jbd2_journaling_active())
+            {
+                return core::error::ok;
+            }
+            const core::error err = vol.jbd2_begin_tx();
+            if (err == core::error::ok)
+            {
+                active = true;
+            }
+            return err;
+        }
+
+        [[nodiscard]] core::error commit() noexcept
+        {
+            if (!active)
+            {
+                return core::error::ok;
+            }
+            active = false;
+            return vol.jbd2_commit_and_checkpoint();
+        }
+    };
 
     // ── Block group descriptors & bitmaps ────────────────────────────────────
 
@@ -249,6 +316,12 @@ private:
 
     superblock m_sb{};
     jbd2_superblock m_journal{};
+    inode m_journal_ino{};
+
+    bool m_tx_active{false};
+    bool m_tx_committed{false};
+    std::size_t m_tx_count{0U};
+    superblock m_tx_saved_sb{};
 
     std::array<file_handle, ext_arena::k_max_open_files> m_files{};
     std::array<dir_handle, ext_arena::k_max_open_dirs> m_dirs{};
