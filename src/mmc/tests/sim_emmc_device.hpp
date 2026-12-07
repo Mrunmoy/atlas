@@ -45,6 +45,29 @@ struct sim_emmc_profile
         kHs400ClockMaxHz, 65535U, 4U, true, true, true, true, true, true, false};
 };
 
+struct cmd_record
+{
+    command_index index{command_index::go_idle_state};
+    uint32_t argument{0U};
+};
+
+enum class bus_event_kind : uint8_t
+{
+    set_voltage = 0U,
+    set_width = 1U,
+    set_timing = 2U,
+    set_clock = 3U,
+    execute_tuning = 4U,
+    cmd6_switch = 5U,
+};
+
+struct bus_event
+{
+    bus_event_kind kind{bus_event_kind::set_clock};
+    uint32_t param1{0U};
+    uint32_t param2{0U};
+};
+
 class sim_emmc_device final : public mmc_host_controller
 {
 public:
@@ -81,30 +104,34 @@ public:
     [[nodiscard]] core::error set_clock_hz(uint32_t hz) noexcept override
     {
         current_clock_hz = hz;
+        bus_events.push_back({bus_event_kind::set_clock, hz, 0U});
         return core::error::ok;
     }
 
     [[nodiscard]] core::error set_bus_width(bus_width width) noexcept override
     {
         host_bus_width = width;
+        bus_events.push_back({bus_event_kind::set_width, static_cast<uint32_t>(width), 0U});
         return core::error::ok;
     }
 
     [[nodiscard]] core::error set_timing_mode(timing_mode mode) noexcept override
     {
         host_timing = mode;
+        bus_events.push_back({bus_event_kind::set_timing, static_cast<uint32_t>(mode), 0U});
         return core::error::ok;
     }
 
     [[nodiscard]] core::error set_signal_voltage(signal_voltage voltage) noexcept override
     {
         host_voltage = voltage;
+        bus_events.push_back({bus_event_kind::set_voltage, static_cast<uint32_t>(voltage), 0U});
         return core::error::ok;
     }
 
     [[nodiscard]] core::error execute_tuning(timing_mode mode) noexcept override
     {
-        (void)mode;
+        bus_events.push_back({bus_event_kind::execute_tuning, static_cast<uint32_t>(mode), 0U});
         ++tuning_count;
         if (m_inject_tuning_error != core::error::ok)
         {
@@ -129,6 +156,7 @@ public:
                                            mmc_response& resp) noexcept override
     {
         cmd_history.push_back(cmd.index);
+        cmd_records.push_back({cmd.index, cmd.argument});
         if (!m_present)
         {
             return core::error::device_removed;
@@ -141,6 +169,15 @@ public:
         }
 
         resp = {};
+
+        if (m_has_targeted_r1_error && cmd.index == m_targeted_r1_cmd)
+        {
+            m_has_targeted_r1_error = false;
+            const uint32_t bits = m_targeted_r1_bits;
+            m_targeted_r1_bits = 0U;
+            resp.words[0] = make_r1(bits);
+            return core::error::ok;
+        }
 
         switch (cmd.index)
         {
@@ -335,6 +372,7 @@ public:
                                                 mmc_response& resp) noexcept override
     {
         cmd_history.push_back(cmd.index);
+        cmd_records.push_back({cmd.index, cmd.argument});
         if (!m_present)
         {
             return core::error::device_removed;
@@ -354,6 +392,15 @@ public:
         }
 
         resp = {};
+
+        if (m_has_targeted_r1_error && cmd.index == m_targeted_r1_cmd)
+        {
+            m_has_targeted_r1_error = false;
+            const uint32_t bits = m_targeted_r1_bits;
+            m_targeted_r1_bits = 0U;
+            resp.words[0] = make_r1(bits);
+            return core::error::ok;
+        }
 
         if (m_inject_r1_error != 0U)
         {
@@ -501,11 +548,26 @@ public:
     void set_present(bool present) noexcept { m_present = present; }
     void inject_next_cmd_error(core::error err) noexcept { m_inject_cmd_error = err; }
     void inject_next_r1_error(uint32_t r1_bits) noexcept { m_inject_r1_error = r1_bits; }
+    void inject_targeted_r1_error(command_index cmd, uint32_t r1_bits) noexcept
+    {
+        m_has_targeted_r1_error = true;
+        m_targeted_r1_cmd = cmd;
+        m_targeted_r1_bits = r1_bits;
+    }
     void inject_next_tuning_error(core::error err) noexcept { m_inject_tuning_error = err; }
     void inject_mid_transfer_stuck(card_state stuck_state, core::error err) noexcept
     {
         m_inject_stuck_state = stuck_state;
         m_inject_stuck_error = err;
+    }
+
+    void load_golden_descriptors(const std::array<uint32_t, 4U>& cid_words,
+                                 const std::array<uint32_t, 4U>& csd_words,
+                                 const std::array<uint8_t, kExtCsdSize>& ext_csd) noexcept
+    {
+        m_cid_words = cid_words;
+        m_csd_words = csd_words;
+        m_ext_csd = ext_csd;
     }
 
     [[nodiscard]] card_state current_state() const noexcept { return m_state; }
@@ -517,6 +579,8 @@ public:
 
     // Observable telemetry
     std::vector<command_index> cmd_history{};
+    std::vector<cmd_record> cmd_records{};
+    std::vector<bus_event> bus_events{};
     uint32_t reset_count{0U};
     uint32_t current_clock_hz{0U};
     bus_width host_bus_width{bus_width::bits_1};
@@ -695,6 +759,8 @@ private:
         const auto access = static_cast<switch_access>((arg >> 24U) & 0x03U);
         const auto index = static_cast<uint8_t>((arg >> 16U) & 0xFFU);
         const auto value = static_cast<uint8_t>((arg >> 8U) & 0xFFU);
+        bus_events.push_back(
+            {bus_event_kind::cmd6_switch, static_cast<uint32_t>(index), static_cast<uint32_t>(value)});
 
         if (access != switch_access::write_byte)
         {
@@ -851,6 +917,9 @@ private:
 
     core::error m_inject_cmd_error{core::error::ok};
     uint32_t m_inject_r1_error{0U};
+    bool m_has_targeted_r1_error{false};
+    command_index m_targeted_r1_cmd{command_index::go_idle_state};
+    uint32_t m_targeted_r1_bits{0U};
     core::error m_inject_tuning_error{core::error::ok};
     card_state m_inject_stuck_state{card_state::tran};
     core::error m_inject_stuck_error{core::error::ok};

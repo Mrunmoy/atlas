@@ -91,15 +91,43 @@ nix develop --command bash -c '
 
 - **Adapters provided:** `atlas::adapters::zephyr_vfs_driver` (`src/adapters/include/atlas/adapters/zephyr_vfs_adapter.hpp`), `atlas::adapters::zephyr_mutex`, and `atlas::adapters::zephyr_disk_block_device` (`src/adapters/include/atlas/adapters/rtos_adapters.hpp`).
 - **Current verification:** Unit-tested against the Zephyr VFS mount/open/read/write/seek/readdir/unlink/stat contract in `test_atlas_adapters` (`PlatformAdapters.ZephyrVfsDriverRoundTrip`, 6/6 adapter tests passing).
-- **Honest blocker for full `native_sim` execution:**
-  - Host has `west` (`v1.5.0` at `/home/mrumoy/.local/bin/west`), **however** neither a Zephyr `west` workspace nor a Zephyr SDK is installed in this environment:
+- **Empirical `west` / Zephyr SDK / Nixpkgs 24.05 investigation:**
+  - Verified host tools, filesystem paths, environment variables, and `nixpkgs` (`nixos-24.05`) package availability:
     ```text
+    $ which west && west --version
+    /home/mrumoy/.local/bin/west
+    West version: v1.5.0
+
     $ west status
-    FATAL ERROR: no west workspace found ... "west status" requires one.
+    FATAL ERROR: no west workspace found from "..."; "west status" requires one.
     ZEPHYR_BASE=<unset>
     ZEPHYR_SDK_INSTALL_DIR=<unset>
+
+    $ ls -ld /opt/zephyr* ~/zephyr* ~/.local/share/zephyr*
+    ls: cannot access '/opt/zephyr*': No such file or directory
+    ls: cannot access '/home/mrumoy/zephyr*': No such file or directory
+    ls: cannot access '/home/mrumoy/.local/share/zephyr*': No such file or directory
+
+    $ nix eval --raw github:NixOS/nixpkgs/nixos-24.05#zephyr-sdk.version
+    error: flake 'github:NixOS/nixpkgs/nixos-24.05' does not provide attribute 'packages.x86_64-linux.zephyr-sdk.version', 'legacyPackages.x86_64-linux.zephyr-sdk.version' or 'zephyr-sdk.version'
+
+    $ nix search --json github:NixOS/nixpkgs/nixos-24.05 '^zephyr'
+    legacyPackages.x86_64-linux.python311Packages.west (1.2.0)
+    legacyPackages.x86_64-linux.python312Packages.west (1.2.0)
     ```
-  - Running a full Zephyr `native_sim` kernel image requires initializing an external `west` workspace (`west init` + `west update`, multi-GB upstream checkout) and installing the Zephyr SDK, which is outside the self-contained CMake/Nix build.
+  - **Honest blocker:** Neither a pre-installed Zephyr `west` workspace (`ZEPHYR_BASE`) nor a Zephyr SDK (`ZEPHYR_SDK_INSTALL_DIR`) is present on the host, and `nixpkgs` 24.05 only packages `west` (not `zephyr-sdk`). Bootstrapping an upstream Zephyr workspace (`west init` + `west update`) requires a multi-GB upstream checkout and SDK download outside the self-contained CMake/Nix build.
+- **Reproducible setup steps to execute a live Zephyr `native_sim` build (on a host with Zephyr installed):**
+  ```bash
+  # 1. Initialize a Zephyr workspace (multi-GB checkout) & install Zephyr SDK:
+  west init ~/zephyrproject && cd ~/zephyrproject && west update --narrow -o=--depth=1
+  west zephyr-export
+  west sdk install --toolchains x86_64-zephyr-elf
+
+  # 2. Build a Zephyr native_sim app linking Atlas as an external module:
+  export ZEPHYR_BASE=~/zephyrproject/zephyr
+  west build -b native_sim <path-to-zephyr-app> -- -DEXTRA_ZEPHYR_MODULES=<path-to-atlas>
+  ./build/zephyr/zephyr.exe
+  ```
 
 ### 3.4 ChaN FatFs R0.16 & Eclipse FileX v6.5.2 (`external_fs_backend`)
 
