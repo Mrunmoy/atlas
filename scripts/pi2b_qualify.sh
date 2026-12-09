@@ -65,11 +65,10 @@ echo "=== [1/3] Building Atlas natively on \$(uname -m) (\$(g++ --version | head
 INC=(
   -I"\$SRC/core/include" -I"\$SRC/block/include" -I"\$SRC/partition/include"
   -I"\$SRC/observability/include" -I"\$SRC/cache/include" -I"\$SRC/vfs/include"
-  -I"\$SRC/scheduler/include" -I"\$SRC/api/include" -I"\$SRC/adapters/include"
-  -I"\$SRC/sim/include" -I"\$SRC/fs/common/include" -I"\$SRC/fs/littlefs/include"
-  -I"\$SRC/fs/fat/include" -I"\$SRC/fs/hfsplus/include" -I"\$SRC/fs/exfat/include"
-  -I"\$SRC/fs/ext/include" -I"\$REPO/vendor/littlefs" -I"\$REPO/vendor/lzfse"
-  -I"\$REPO/vendor/miniz"
+  -I"\$SRC/adapters/include" -I"\$SRC/sim/include" -I"\$SRC/fs/common/include"
+  -I"\$SRC/fs/littlefs/include" -I"\$SRC/fs/fat/include" -I"\$SRC/fs/hfsplus/include"
+  -I"\$SRC/fs/exfat/include" -I"\$SRC/fs/ext/include" -I"\$REPO/vendor/littlefs"
+  -I"\$REPO/vendor/lzfse" -I"\$REPO/vendor/miniz"
 )
 DEFS=(-DATLAS_PROFILE_STRICT=1 -DATLAS_ALLOW_HEAP=0 -DLFS_NO_MALLOC -DLFS_NO_DEBUG -DLFS_NO_WARN -DLFS_NO_ERROR -DLFS_NO_ASSERT -DLFS_NAME_MAX=63 -DMINIZ_NO_STDIO -DMINIZ_NO_TIME -DMINIZ_NO_ARCHIVE_APIS -DMINIZ_NO_ARCHIVE_WRITING_APIS)
 CXXFLAGS=(-std=c++20 -O2 -mcpu=cortex-a7 -mfpu=neon-vfpv4 -pthread -Wall -Wextra -Wno-unused-parameter)
@@ -121,6 +120,8 @@ ar rcs "\$OBJ/libatlas_pi2b.a" "\$OBJ"/*.o
 g++ "\${CXXFLAGS[@]}" "\${DEFS[@]}" "\${INC[@]}" "\$REPO/tests/acceptance/atlas_arm_qual.cpp" "\$OBJ/libatlas_pi2b.a" -latomic -o "\$BIN/atlas_arm_qual"
 g++ "\${CXXFLAGS[@]}" "\${DEFS[@]}" "\${INC[@]}" "\$REPO/tests/soak/atlas_soak.cpp" "\$OBJ/libatlas_pi2b.a" -latomic -o "\$BIN/atlas_soak"
 echo "Build complete: \$(ls -lh "\$BIN/atlas_arm_qual" "\$BIN/atlas_soak")"
+echo "=== Binary SHA-256 Checksums ==="
+sha256sum "\$BIN/atlas_arm_qual" "\$BIN/atlas_soak" | tee "\$JOB_DIR/binaries.sha256"
 
 if [[ "${MODE}" == "qualify" || "${MODE}" == "qualify-and-soak" ]]; then
   echo "=== [2/3] Running Native ARMv7l Qualification Suite ==="
