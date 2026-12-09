@@ -8,8 +8,9 @@
 ///   2. /fat   - FAT16 over write-back block_cache<32>
 ///   3. /hfs   - Journaled HFS+ with VFS file-data page cache (write-back)
 ///   4. /ext2  - Native ext2 (RW) with VFS file-data page cache (write-back)
-///   5. /ext4  - Native ext4 (RW, extents + 64-bit BGD + CRC32c) with VFS page cache (write-back)
+///   5. /ext4  - Native ext4 (RW, JBD2 journaled + extents + 64-bit BGD + CRC32c) with VFS page cache
 ///   6. /exfat - Native Microsoft exFAT (NoFatChain + Allocation Bitmap + Up-Case Table)
+///   7. Async  - Bare-metal async_extent_file + async_bare_metal_daq_recorder with DMA stalls & CRC32
 
 #include "atlas/adapters/posix_linux.hpp"
 #include "atlas/cache/block_cache.hpp"
@@ -20,6 +21,7 @@
 #include "atlas/hfsplus/hfsplus_backend.hpp"
 #include "atlas/littlefs/littlefs_volume.hpp"
 #include "atlas/sim/ram_block_device.hpp"
+#include "atlas/vfs/async_file_io.hpp"
 #include "atlas/vfs/page_cache.hpp"
 #include "atlas/vfs/vfs.hpp"
 
@@ -132,6 +134,346 @@ bool dump_image_to_file(const std::string& path, const std::vector<uint8_t>& img
     const std::size_t w = std::fwrite(img.data(), 1U, img.size(), f);
     std::fclose(f);
     return w == img.size();
+}
+
+class soak_async_dma_device final : public atlas::block::async_block_device
+{
+public:
+    soak_async_dma_device(std::span<uint8_t> backing, uint32_t sector_size = 512U,
+                          uint32_t max_chunk_sectors = 16U, uint64_t dma_latency_us = 250U) noexcept
+        : m_backing(backing),
+          m_sector_size(sector_size),
+          m_max_chunk(max_chunk_sectors),
+          m_default_latency_us(dma_latency_us)
+    {
+    }
+
+    void set_now_us(uint64_t now_us) noexcept { m_now_us = now_us; }
+    void arm_next_stall_us(uint64_t stall_us) noexcept { m_next_stall_us = stall_us; }
+    [[nodiscard]] uint32_t stalls_triggered() const noexcept { return m_stalls_triggered; }
+    [[nodiscard]] uint32_t sync_count() const noexcept { return m_sync_count; }
+
+    atlas::block::block_device_info info() const noexcept override
+    {
+        atlas::block::block_device_info bi{};
+        bi.sector_count = (m_sector_size > 0U)
+                              ? (static_cast<uint64_t>(m_backing.size()) / m_sector_size)
+                              : 0U;
+        bi.sector_size = m_sector_size;
+        bi.physical_sector_size = m_sector_size;
+        bi.dma_alignment_bytes = 4U;
+        bi.max_transfer_sectors = m_max_chunk;
+        bi.read_only = false;
+        return bi;
+    }
+
+    bool is_present() const noexcept override { return true; }
+
+    atlas::core::error submit_read(uint64_t lba, uint32_t count, std::span<uint8_t> out,
+                                   atlas::block::async_io_token& out_token) noexcept override
+    {
+        if (m_active)
+        {
+            return atlas::core::error::busy;
+        }
+        m_active = true;
+        m_kind = op_kind::read;
+        m_lba = lba;
+        m_count = count;
+        m_read_dst = out;
+        m_token_id = ++m_next_token;
+        m_done_us = m_now_us + consume_latency_us();
+        out_token = atlas::block::async_io_token{m_token_id};
+        return atlas::core::error::ok;
+    }
+
+    atlas::core::error submit_write(uint64_t lba, uint32_t count, std::span<const uint8_t> data,
+                                    atlas::block::async_io_token& out_token) noexcept override
+    {
+        if (m_active)
+        {
+            return atlas::core::error::busy;
+        }
+        m_active = true;
+        m_kind = op_kind::write;
+        m_lba = lba;
+        m_count = count;
+        m_write_src = data;
+        m_token_id = ++m_next_token;
+        m_done_us = m_now_us + consume_latency_us();
+        out_token = atlas::block::async_io_token{m_token_id};
+        return atlas::core::error::ok;
+    }
+
+    atlas::core::error submit_sync(atlas::block::async_io_token& out_token) noexcept override
+    {
+        if (m_active)
+        {
+            return atlas::core::error::busy;
+        }
+        m_active = true;
+        m_kind = op_kind::sync;
+        m_count = 0U;
+        m_token_id = ++m_next_token;
+        m_done_us = m_now_us + m_default_latency_us;
+        out_token = atlas::block::async_io_token{m_token_id};
+        return atlas::core::error::ok;
+    }
+
+    atlas::core::async_result poll(atlas::block::async_io_token token) noexcept override
+    {
+        if (!m_active || token.id != m_token_id)
+        {
+            return atlas::core::async_result{atlas::core::async_status::failed,
+                                             atlas::core::error::invalid_argument, 0U};
+        }
+        if (m_now_us < m_done_us)
+        {
+            return atlas::core::async_result{atlas::core::async_status::pending,
+                                             atlas::core::error::ok, 0U};
+        }
+        m_active = false;
+        const std::size_t bytes =
+            static_cast<std::size_t>(m_count) * static_cast<std::size_t>(m_sector_size);
+        const std::size_t byte_off =
+            static_cast<std::size_t>(m_lba) * static_cast<std::size_t>(m_sector_size);
+        if (m_kind == op_kind::read)
+        {
+            std::memcpy(m_read_dst.data(), m_backing.data() + byte_off, bytes);
+            return atlas::core::async_result{atlas::core::async_status::completed,
+                                             atlas::core::error::ok, bytes};
+        }
+        if (m_kind == op_kind::write)
+        {
+            std::memcpy(m_backing.data() + byte_off, m_write_src.data(), bytes);
+            return atlas::core::async_result{atlas::core::async_status::completed,
+                                             atlas::core::error::ok, bytes};
+        }
+        ++m_sync_count;
+        return atlas::core::async_result{atlas::core::async_status::completed,
+                                         atlas::core::error::ok, 0U};
+    }
+
+    atlas::core::error cancel(atlas::block::async_io_token token) noexcept override
+    {
+        if (!m_active || token.id != m_token_id)
+        {
+            return atlas::core::error::invalid_argument;
+        }
+        return atlas::core::error::busy;
+    }
+
+private:
+    enum class op_kind : uint8_t
+    {
+        read,
+        write,
+        sync,
+    };
+
+    uint64_t consume_latency_us() noexcept
+    {
+        if (m_next_stall_us > 0U)
+        {
+            const uint64_t s = m_next_stall_us;
+            m_next_stall_us = 0U;
+            ++m_stalls_triggered;
+            return s;
+        }
+        return m_default_latency_us;
+    }
+
+    std::span<uint8_t> m_backing{};
+    uint32_t m_sector_size{512U};
+    uint32_t m_max_chunk{16U};
+    uint64_t m_default_latency_us{250U};
+    uint64_t m_next_stall_us{0U};
+    uint64_t m_now_us{0U};
+    uint64_t m_done_us{0U};
+    bool m_active{false};
+    op_kind m_kind{op_kind::read};
+    uint64_t m_lba{0U};
+    uint32_t m_count{0U};
+    std::span<uint8_t> m_read_dst{};
+    std::span<const uint8_t> m_write_src{};
+    uint32_t m_token_id{0U};
+    uint32_t m_next_token{0U};
+    uint32_t m_stalls_triggered{0U};
+    uint32_t m_sync_count{0U};
+};
+
+/// Execute one bounded bare-metal async DAQ + extent-file endurance cycle (zero dynamic alloc in
+/// Atlas library objects; reusable caller-owned buffers in soak worker).
+void run_async_daq_endurance_cycle(uint64_t cycle_idx,
+                                   std::vector<uint8_t>& disk_mem,
+                                   std::vector<uint8_t>& readback,
+                                   atlas::vfs::async_bare_metal_daq_recorder<128U, 1024U>& rec,
+                                   atlas::vfs::async_bare_metal_daq_recorder<8U, 1024U>& bp_rec,
+                                   std::atomic<uint64_t>& frames_ok,
+                                   std::atomic<uint64_t>& violations)
+{
+    using namespace atlas;
+    constexpr std::size_t k_frame_bytes = 1024U;
+    constexpr uint32_t k_frames_per_cycle = 160U; // 160 KiB across 4 non-contiguous extents
+    constexpr std::array<vfs::block_extent, 4U> k_extents{{
+        {16U, 80U},
+        {240U, 100U},
+        {480U, 80U},
+        {700U, 80U},
+    }}; // 340 sectors = 170 KiB
+
+    soak_async_dma_device dev(disk_mem, 512U, 16U, 250U);
+    if (rec.attach(dev, k_extents) != core::error::ok)
+    {
+        violations.fetch_add(1U, std::memory_order_relaxed);
+        return;
+    }
+    rec.set_max_batch_frames(16U);
+
+    uint64_t sim_us = 0U;
+    uint32_t ticks = 0U;
+    uint32_t rate_acc = 0U;
+    uint64_t seq = cycle_idx * k_frames_per_cycle;
+    uint32_t expected_crc = 0U;
+    bool stall_armed = false;
+    bool sync_req = false;
+
+    // 1. Stream 160 frames (1.0s @ 160 KiB/s) across a 600ms simulated DMA stall (~96 frames queued < 128)
+    while (ticks < 1000U || !rec.is_idle())
+    {
+        dev.set_now_us(sim_us);
+        ++ticks;
+        if (!stall_armed && sim_us >= 150000ULL)
+        {
+            dev.arm_next_stall_us(600000ULL);
+            stall_armed = true;
+        }
+        if (ticks <= 1000U)
+        {
+            rate_acc += 160U;
+            while (rate_acc >= 1000U)
+            {
+                rate_acc -= 1000U;
+                vfs::async_bare_metal_daq_recorder<128U, 1024U>::frame_lease lease{};
+                if (rec.acquire_frame_lease(lease) != core::error::ok)
+                {
+                    violations.fetch_add(1U, std::memory_order_relaxed);
+                    return;
+                }
+                std::memcpy(lease.data.data(), &seq, sizeof(seq));
+                for (std::size_t j = 8U; j < k_frame_bytes - 4U; ++j)
+                {
+                    lease.data[j] = static_cast<uint8_t>(((seq * 29U) + (j * 13U)) & 0xFFU);
+                }
+                const uint32_t fcrc =
+                    core::crc32_ieee(lease.data.subspan(0U, k_frame_bytes - 4U));
+                std::memcpy(lease.data.data() + k_frame_bytes - 4U, &fcrc, sizeof(fcrc));
+                expected_crc = core::crc32_ieee_update(expected_crc, lease.data);
+                if (rec.commit_frame_lease(lease) != core::error::ok)
+                {
+                    violations.fetch_add(1U, std::memory_order_relaxed);
+                    return;
+                }
+                ++seq;
+            }
+        }
+        else if (!sync_req)
+        {
+            rec.request_sync();
+            sync_req = true;
+        }
+
+        const core::async_result r = rec.poll();
+        if (r.status == core::async_status::failed || r.status == core::async_status::cancelled ||
+            ticks > 10000U)
+        {
+            violations.fetch_add(1U, std::memory_order_relaxed);
+            return;
+        }
+        sim_us += 1000ULL;
+    }
+
+    const vfs::daq_recorder_stats st = rec.stats();
+    if (st.dropped_frames != 0U || st.written_frames != k_frames_per_cycle ||
+        dev.stalls_triggered() != 1U || dev.sync_count() < 1U)
+    {
+        violations.fetch_add(1U, std::memory_order_relaxed);
+        return;
+    }
+
+    // 2. Read back all 160 frames via async_extent_file and verify full-stream + per-frame CRC32
+    vfs::async_extent_file reader(dev, k_extents);
+    if (reader.start_read(0U, readback) != core::error::ok)
+    {
+        violations.fetch_add(1U, std::memory_order_relaxed);
+        return;
+    }
+    core::async_result rr{};
+    uint32_t rpolls = 0U;
+    do
+    {
+        dev.set_now_us(sim_us);
+        rr = reader.poll();
+        sim_us += 1000ULL;
+        ++rpolls;
+    } while (rr.status == core::async_status::pending && rpolls < 10000U);
+
+    if (rr.status != core::async_status::completed || rr.bytes_transferred != readback.size() ||
+        core::crc32_ieee(readback) != expected_crc)
+    {
+        violations.fetch_add(1U, std::memory_order_relaxed);
+        return;
+    }
+
+    // 3. Periodically verify explicit queue_full backpressure & mid-stall cancellation
+    if ((cycle_idx % 8U) == 0U)
+    {
+        soak_async_dma_device bp_dev(disk_mem, 512U, 8U, 200U);
+        if (bp_rec.attach(bp_dev, k_extents) != core::error::ok)
+        {
+            violations.fetch_add(1U, std::memory_order_relaxed);
+            return;
+        }
+        bp_dev.set_now_us(0U);
+        bp_dev.arm_next_stall_us(1000000ULL);
+        std::array<uint8_t, k_frame_bytes> dummy{};
+        dummy.fill(0x5AU);
+        if (bp_rec.push_frame(dummy) != core::error::ok ||
+            bp_rec.poll().status != core::async_status::pending)
+        {
+            violations.fetch_add(1U, std::memory_order_relaxed);
+            return;
+        }
+        uint32_t qfull = 0U;
+        for (int i = 0; i < 10; ++i)
+        {
+            const core::error pe = bp_rec.push_frame(dummy);
+            if (pe == core::error::queue_full)
+            {
+                ++qfull;
+            }
+            else if (pe != core::error::ok)
+            {
+                violations.fetch_add(1U, std::memory_order_relaxed);
+                return;
+            }
+        }
+        if (qfull != 3U || bp_rec.stats().dropped_frames != 3U ||
+            bp_rec.request_cancel() != core::error::busy)
+        {
+            violations.fetch_add(1U, std::memory_order_relaxed);
+            return;
+        }
+        bp_dev.set_now_us(1100000ULL);
+        const core::async_result cr = bp_rec.poll();
+        if (cr.status != core::async_status::cancelled || bp_rec.is_active())
+        {
+            violations.fetch_add(1U, std::memory_order_relaxed);
+            return;
+        }
+    }
+
+    frames_ok.fetch_add(k_frames_per_cycle, std::memory_order_relaxed);
 }
 
 } // namespace
@@ -248,9 +590,10 @@ int main(int argc, char** argv)
     sim::span_ram_block_device ram_ext4(ext4_mem);
     auto ext4_arena = std::make_unique<ext::ext_arena>();
     auto ext4_vol = std::make_unique<ext::ext_volume>(ram_ext4, *ext4_arena);
-    if (ext4_vol->format_ext4(partition::destructive_authorization::authorize()) != core::error::ok)
+    if (ext4_vol->format_ext4(partition::destructive_authorization::authorize(), true) !=
+        core::error::ok)
     {
-        std::fprintf(stderr, "Failed to format ext4\n");
+        std::fprintf(stderr, "Failed to format ext4 with JBD2 journal\n");
         return 1;
     }
 
@@ -301,11 +644,20 @@ int main(int argc, char** argv)
         return 1;
     }
 
+    if (!ext4_vol->get_superblock().has_journal() || !ext4_vol->journal_status().present ||
+        !ext4_vol->journal_status().valid)
+    {
+        std::fprintf(stderr, "ext4 JBD2 journal not active after mount\n");
+        return 1;
+    }
+
     fault_lfs.set_enabled(true);
 
     std::atomic<uint64_t> completed{0U};
     std::atomic<uint64_t> errors_handled{0U};
     std::atomic<uint64_t> integrity_violations{0U};
+    std::atomic<uint64_t> async_daq_frames{0U};
+    std::atomic<uint64_t> async_daq_violations{0U};
 
     const auto t0 = std::chrono::steady_clock::now();
     const auto deadline = t0 + std::chrono::seconds(duration_seconds);
@@ -324,14 +676,17 @@ int main(int argc, char** argv)
                 if (secs > 0U && (secs % report_interval_s) == 0U)
                 {
                     std::printf(
-                        "[soak +%llus/%llus] profile=%s fs=6 completed=%llu errors_handled=%llu "
-                        "injected_faults=%llu integrity_violations=%llu\n",
+                        "[soak +%llus/%llus] profile=%s fs=6 jbd2=on completed=%llu "
+                        "errors_handled=%llu injected_faults=%llu integrity_violations=%llu "
+                        "async_daq_frames=%llu async_daq_violations=%llu\n",
                         static_cast<unsigned long long>(secs),
                         static_cast<unsigned long long>(duration_seconds), profile.c_str(),
                         static_cast<unsigned long long>(completed.load()),
                         static_cast<unsigned long long>(errors_handled.load()),
                         static_cast<unsigned long long>(fault_lfs.faults()),
-                        static_cast<unsigned long long>(integrity_violations.load()));
+                        static_cast<unsigned long long>(integrity_violations.load()),
+                        static_cast<unsigned long long>(async_daq_frames.load()),
+                        static_cast<unsigned long long>(async_daq_violations.load()));
                     std::fflush(stdout);
                 }
                 if (now >= deadline)
@@ -341,6 +696,25 @@ int main(int argc, char** argv)
             }
         });
     }
+
+    // Bounded-RAM bare-metal async DAQ & extent-file endurance worker (~768 KiB total working set)
+    std::thread async_daq_worker([&]() {
+        std::vector<uint8_t> daq_disk(1024U * 512U, 0x00U); // 512 KiB simulated media
+        std::vector<uint8_t> daq_rb(160U * 1024U, 0x00U);   // 160 KiB readback buffer
+        auto rec = std::make_unique<vfs::async_bare_metal_daq_recorder<128U, 1024U>>();
+        auto bp_rec = std::make_unique<vfs::async_bare_metal_daq_recorder<8U, 1024U>>();
+        uint64_t cycle = 0U;
+        do
+        {
+            run_async_daq_endurance_cycle(cycle++, daq_disk, daq_rb, *rec, *bp_rec,
+                                          async_daq_frames, async_daq_violations);
+            if (!stop_flag.load(std::memory_order_acquire))
+            {
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+        } while (!stop_flag.load(std::memory_order_acquire) &&
+                 (duration_seconds == 0U || std::chrono::steady_clock::now() < deadline));
+    });
 
     static constexpr std::array<const char*, 6U> k_mounts = {
         "/lfs", "/fat", "/hfs", "/ext2", "/ext4", "/exfat",
@@ -439,6 +813,10 @@ int main(int argc, char** argv)
         t.join();
     }
     stop_flag.store(true, std::memory_order_release);
+    if (async_daq_worker.joinable())
+    {
+        async_daq_worker.join();
+    }
     if (reporter.joinable())
     {
         reporter.join();
@@ -464,18 +842,22 @@ int main(int argc, char** argv)
         dump_image_to_file(dump_ext4_path, ext4_mem) && dump_image_to_file(dump_exfat_path, exfat_mem);
 
     std::printf(
-        "atlas_soak: profile=%s fs=6 seed=0x%x threads=%d duration_s=%llu completed=%llu "
+        "atlas_soak: profile=%s fs=6 jbd2=on seed=0x%x threads=%d duration_s=%llu completed=%llu "
         "errors_handled=%llu injected_storage_faults=%llu integrity_violations=%llu "
+        "async_daq_frames=%llu async_daq_violations=%llu "
         "hfs_fsck_errs=%u leaked_handles=%zu elapsed_ms=%.2f sync=%s dump=%s\n",
         profile.c_str(), seed, num_threads, static_cast<unsigned long long>(duration_seconds),
         static_cast<unsigned long long>(completed.load()),
         static_cast<unsigned long long>(errors_handled.load()),
         static_cast<unsigned long long>(fault_lfs.faults()),
         static_cast<unsigned long long>(integrity_violations.load()),
+        static_cast<unsigned long long>(async_daq_frames.load()),
+        static_cast<unsigned long long>(async_daq_violations.load()),
         hfs_fsck_errs, leaked_handles, elapsed_ms,
         (sync_err == core::error::ok) ? "ok" : "error", dump_ok ? "ok" : "error");
 
-    return (integrity_violations.load() == 0U && hfs_fsck_errs == 0U && leaked_handles == 0U &&
+    return (integrity_violations.load() == 0U && async_daq_violations.load() == 0U &&
+            async_daq_frames.load() > 0U && hfs_fsck_errs == 0U && leaked_handles == 0U &&
             sync_err == core::error::ok && dump_ok && (fault_every == 0U || fault_lfs.faults() > 0U))
                ? 0
                : 1;
