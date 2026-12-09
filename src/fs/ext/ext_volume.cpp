@@ -30,14 +30,10 @@ constexpr uint32_t k_max_symlink_depth = 8U;
 {
     switch (mode & inode_mode::type_mask)
     {
-        case inode_mode::ifreg:
-            return fs::file_type::regular;
-        case inode_mode::ifdir:
-            return fs::file_type::directory;
-        case inode_mode::iflnk:
-            return fs::file_type::symlink;
-        default:
-            return fs::file_type::other;
+        case inode_mode::ifreg: return fs::file_type::regular;
+        case inode_mode::ifdir: return fs::file_type::directory;
+        case inode_mode::iflnk: return fs::file_type::symlink;
+        default: return fs::file_type::other;
     }
 }
 
@@ -45,16 +41,11 @@ constexpr uint32_t k_max_symlink_depth = 8U;
 {
     switch (ft)
     {
-        case dir_ft::reg_file:
-            return fs::file_type::regular;
-        case dir_ft::dir:
-            return fs::file_type::directory;
-        case dir_ft::symlink:
-            return fs::file_type::symlink;
-        case dir_ft::unknown:
-            return fs::file_type::none;
-        default:
-            return fs::file_type::other;
+        case dir_ft::reg_file: return fs::file_type::regular;
+        case dir_ft::dir: return fs::file_type::directory;
+        case dir_ft::symlink: return fs::file_type::symlink;
+        case dir_ft::unknown: return fs::file_type::none;
+        default: return fs::file_type::other;
     }
 }
 
@@ -62,14 +53,10 @@ constexpr uint32_t k_max_symlink_depth = 8U;
 {
     switch (mode & inode_mode::type_mask)
     {
-        case inode_mode::ifreg:
-            return dir_ft::reg_file;
-        case inode_mode::ifdir:
-            return dir_ft::dir;
-        case inode_mode::iflnk:
-            return dir_ft::symlink;
-        default:
-            return dir_ft::unknown;
+        case inode_mode::ifreg: return dir_ft::reg_file;
+        case inode_mode::ifdir: return dir_ft::dir;
+        case inode_mode::iflnk: return dir_ft::symlink;
+        default: return dir_ft::unknown;
     }
 }
 
@@ -175,8 +162,7 @@ core::error ext_volume::read_bytes_raw(uint64_t byte_offset, std::span<uint8_t> 
         {
             const uint32_t whole_secs = static_cast<uint32_t>(remaining / sec_sz);
             const std::size_t chunk = static_cast<std::size_t>(whole_secs) * sec_sz;
-            const core::error err =
-                m_dev.read_sectors(lba, whole_secs, out.subspan(done, chunk));
+            const core::error err = m_dev.read_sectors(lba, whole_secs, out.subspan(done, chunk));
             if (err != core::error::ok)
             {
                 return err;
@@ -227,8 +213,7 @@ core::error ext_volume::write_bytes_raw(uint64_t byte_offset,
         {
             const uint32_t whole_secs = static_cast<uint32_t>(remaining / sec_sz);
             const std::size_t chunk = static_cast<std::size_t>(whole_secs) * sec_sz;
-            const core::error err =
-                m_dev.write_sectors(lba, whole_secs, data.subspan(done, chunk));
+            const core::error err = m_dev.write_sectors(lba, whole_secs, data.subspan(done, chunk));
             if (err != core::error::ok)
             {
                 return err;
@@ -296,8 +281,8 @@ core::error ext_volume::write_block_raw(uint64_t block_num, std::span<const uint
 core::error ext_volume::zero_block_raw(uint64_t block_num) noexcept
 {
     std::memset(m_arena.data_block.data(), 0, m_block_size);
-    return write_block_raw(
-        block_num, std::span<const uint8_t>(m_arena.data_block.data(), m_block_size));
+    return write_block_raw(block_num,
+                           std::span<const uint8_t>(m_arena.data_block.data(), m_block_size));
 }
 
 core::error ext_volume::read_block(uint64_t block_num, std::span<uint8_t> out) noexcept
@@ -340,7 +325,8 @@ core::error ext_volume::write_block(uint64_t block_num, std::span<const uint8_t>
 core::error ext_volume::zero_block(uint64_t block_num) noexcept
 {
     std::memset(m_arena.data_block.data(), 0, m_block_size);
-    return write_block(block_num, std::span<const uint8_t>(m_arena.data_block.data(), m_block_size));
+    return write_block(block_num,
+                       std::span<const uint8_t>(m_arena.data_block.data(), m_block_size));
 }
 
 core::error ext_volume::flush_superblock() noexcept
@@ -359,8 +345,7 @@ core::error ext_volume::flush_superblock() noexcept
         {
             return err;
         }
-        std::memcpy(m_arena.jbd2_scratch.data() + sb_off,
-                    m_arena.superblock_buf.data(),
+        std::memcpy(m_arena.jbd2_scratch.data() + sb_off, m_arena.superblock_buf.data(),
                     k_superblock_size);
         return jbd2_journal_block(sb_block, m_arena.jbd2_scratch.data());
     }
@@ -503,11 +488,11 @@ core::error ext_volume::replay_journal() noexcept
     const std::size_t tag_base_size = csum_v3 ? 16U : (is_64 ? 12U : 8U);
     const std::size_t desc_limit = has_csum ? (m_block_size - 4U) : m_block_size;
 
-    auto wrap_next = [&](uint32_t blk) noexcept -> uint32_t {
-        return (blk + 1U >= maxlen) ? first : (blk + 1U);
-    };
+    auto wrap_next = [&](uint32_t blk) noexcept -> uint32_t
+    { return (blk + 1U >= maxlen) ? first : (blk + 1U); };
 
-    auto read_jblk = [&](uint32_t jblk, std::span<uint8_t> dst) noexcept -> core::error {
+    auto read_jblk = [&](uint32_t jblk, std::span<uint8_t> dst) noexcept -> core::error
+    {
         uint64_t phys = 0U;
         const core::error merr = map_block(j_ino, jblk, phys);
         if (merr != core::error::ok)
@@ -528,9 +513,9 @@ core::error ext_volume::replay_journal() noexcept
         uint32_t checksum{0U};
     };
 
-    auto parse_tag_at = [&](std::span<const uint8_t> blk,
-                            std::size_t& off,
-                            parsed_tag& out_tag) noexcept -> bool {
+    auto parse_tag_at = [&](std::span<const uint8_t> blk, std::size_t& off,
+                            parsed_tag& out_tag) noexcept -> bool
+    {
         if (off + tag_base_size > desc_limit)
         {
             return false;
@@ -713,8 +698,7 @@ core::error ext_volume::replay_journal() noexcept
                 {
                     const uint32_t r_count = core::read_be32_unchecked(blk.data() + 12U);
                     const std::size_t rec_sz = is_64 ? 8U : 4U;
-                    if (r_count < 16U || r_count > desc_limit ||
-                        ((r_count - 16U) % rec_sz) != 0U)
+                    if (r_count < 16U || r_count > desc_limit || ((r_count - 16U) % rec_sz) != 0U)
                     {
                         return core::error::corrupt_metadata;
                     }
@@ -826,7 +810,8 @@ core::error ext_volume::replay_journal() noexcept
                             {
                                 return err;
                             }
-                            const std::span<uint8_t> dblk(m_arena.bitmap_block.data(), m_block_size);
+                            const std::span<uint8_t> dblk(m_arena.bitmap_block.data(),
+                                                          m_block_size);
                             if (has_csum)
                             {
                                 uint8_t be_seq[4]{};
@@ -1037,7 +1022,8 @@ core::error ext_volume::jbd2_commit_tx() noexcept
         return core::error::no_space;
     }
 
-    auto write_jblk = [&](uint32_t jblk, std::span<const uint8_t> src) noexcept -> core::error {
+    auto write_jblk = [&](uint32_t jblk, std::span<const uint8_t> src) noexcept -> core::error
+    {
         uint64_t phys = 0U;
         const core::error merr = map_block(m_journal_ino, jblk, phys);
         if (merr != core::error::ok)
@@ -1279,9 +1265,9 @@ core::error ext_volume::jbd2_checkpoint_and_reset() noexcept
     // 1. Write all committed metadata blocks to their home filesystem locations
     for (std::size_t i = 0U; i < m_tx_count; ++i)
     {
-        const core::error err = write_block_raw(
-            m_arena.jbd2_tx_fs_blocks[i],
-            std::span<const uint8_t>(m_arena.jbd2_tx_data[i].data(), m_block_size));
+        const core::error err =
+            write_block_raw(m_arena.jbd2_tx_fs_blocks[i],
+                            std::span<const uint8_t>(m_arena.jbd2_tx_data[i].data(), m_block_size));
         if (err != core::error::ok)
         {
             return err;
@@ -1425,8 +1411,7 @@ core::error ext_volume::mount(bool read_only) noexcept
     {
         return core::error::corrupt_metadata;
     }
-    if ((bsz == 1024U && sb.first_data_block != 1U) ||
-        (bsz > 1024U && sb.first_data_block != 0U))
+    if ((bsz == 1024U && sb.first_data_block != 1U) || (bsz > 1024U && sb.first_data_block != 0U))
     {
         return core::error::corrupt_metadata;
     }
@@ -1434,8 +1419,7 @@ core::error ext_volume::mount(bool read_only) noexcept
     {
         return core::error::corrupt_metadata;
     }
-    if (sb.inode_size < k_inode_size_rev0 || sb.inode_size > bsz ||
-        !is_power_of_two(sb.inode_size))
+    if (sb.inode_size < k_inode_size_rev0 || sb.inode_size > bsz || !is_power_of_two(sb.inode_size))
     {
         return core::error::corrupt_metadata;
     }
@@ -1528,9 +1512,8 @@ core::error ext_volume::mount(bool read_only) noexcept
         return err;
     }
 
-    const bool needs_recovery =
-        ((m_sb.feature_incompat & incompat_flags::recover) != 0U) ||
-        (m_journal.present && m_journal.dirty);
+    const bool needs_recovery = ((m_sb.feature_incompat & incompat_flags::recover) != 0U) ||
+                                (m_journal.present && m_journal.dirty);
 
     if (!m_read_only && needs_recovery)
     {
@@ -1611,8 +1594,7 @@ core::error ext_volume::format_ext4(partition::destructive_authorization auth,
     return format_impl(auth, true, enable_journal);
 }
 
-core::error ext_volume::format_impl(partition::destructive_authorization auth,
-                                    bool ext4_mode,
+core::error ext_volume::format_impl(partition::destructive_authorization auth, bool ext4_mode,
                                     bool enable_journal) noexcept
 {
     if (!auth.confirmed)
@@ -1632,7 +1614,8 @@ core::error ext_volume::format_impl(partition::destructive_authorization auth,
     {
         return core::error::read_only;
     }
-    if (!is_power_of_two(dev_info.sector_size) || dev_info.sector_size > ext_arena::k_max_block_size)
+    if (!is_power_of_two(dev_info.sector_size) ||
+        dev_info.sector_size > ext_arena::k_max_block_size)
     {
         return core::error::unsupported;
     }
@@ -1644,7 +1627,8 @@ core::error ext_volume::format_impl(partition::destructive_authorization auth,
     }
 
     // JBD2 requires at least 1024 blocks for e2fsck compatibility; use 1 KiB blocks below 8 MiB
-    // when journaling is enabled so 2 MiB and 4 MiB images have room for a 1024-block (1 MiB) journal.
+    // when journaling is enabled so 2 MiB and 4 MiB images have room for a 1024-block (1 MiB)
+    // journal.
     const bool use_journal = ext4_mode && enable_journal;
     const uint64_t bsz_threshold =
         use_journal ? (8ULL * 1024ULL * 1024ULL) : (4ULL * 1024ULL * 1024ULL);
@@ -1670,8 +1654,7 @@ core::error ext_volume::format_impl(partition::destructive_authorization auth,
 
     uint32_t total_blocks = static_cast<uint32_t>(total_blocks_u64);
     uint32_t usable_blocks = total_blocks - first_data_block;
-    uint32_t group_count =
-        static_cast<uint32_t>(div_ceil_u64(usable_blocks, blocks_per_group));
+    uint32_t group_count = static_cast<uint32_t>(div_ceil_u64(usable_blocks, blocks_per_group));
 
     // Compute inodes per group (balanced for embedded and desktop images)
     const uint32_t avg_group_blocks =
@@ -1689,9 +1672,10 @@ core::error ext_volume::format_impl(partition::destructive_authorization auth,
     }
     uint32_t inode_table_blocks = inodes_per_group / inodes_per_block;
 
-    // Ensure every group (including the last) has enough blocks for metadata + at least 4 data blocks
-    uint32_t gdt_blocks = static_cast<uint32_t>(
-        div_ceil_u64(static_cast<uint64_t>(group_count) * desc_size, bsz));
+    // Ensure every group (including the last) has enough blocks for metadata + at least 4 data
+    // blocks
+    uint32_t gdt_blocks =
+        static_cast<uint32_t>(div_ceil_u64(static_cast<uint64_t>(group_count) * desc_size, bsz));
     while (group_count > 1U)
     {
         const uint32_t last_g = group_count - 1U;
@@ -1711,8 +1695,7 @@ core::error ext_volume::format_impl(partition::destructive_authorization auth,
     }
 
     const uint32_t g0_meta = 1U + gdt_blocks + 2U + inode_table_blocks;
-    const uint32_t g0_blocks =
-        (group_count == 1U) ? usable_blocks : blocks_per_group;
+    const uint32_t g0_blocks = (group_count == 1U) ? usable_blocks : blocks_per_group;
     if (g0_blocks <= g0_meta + 2U + journal_blocks)
     {
         return core::error::no_space;
@@ -1770,9 +1753,13 @@ core::error ext_volume::format_impl(partition::destructive_authorization auth,
 
     // Deterministic non-zero UUID (v4-formatted)
     const uint8_t uuid_bytes[16] = {
-        0x41U, 0x54U, 0x4CU, 0x41U, 0x53U, 0x45U, 0x4DU, 0x58U,
+        0x41U, 0x54U,
+        0x4CU, 0x41U,
+        0x53U, 0x45U,
+        0x4DU, 0x58U,
         0x80U, static_cast<uint8_t>(ext4_mode ? 0x34U : 0x32U),
-        0x45U, 0x58U, 0x54U, static_cast<uint8_t>(ext4_mode ? 0x34U : 0x32U),
+        0x45U, 0x58U,
+        0x54U, static_cast<uint8_t>(ext4_mode ? 0x34U : 0x32U),
         0x00U, 0x01U,
     };
     std::memcpy(m_sb.uuid.data(), uuid_bytes, sizeof(uuid_bytes));
@@ -1920,8 +1907,8 @@ core::error ext_volume::format_impl(partition::destructive_authorization auth,
     // Write root directory block ("." and "..", plus ext4 dir_entry_tail if metadata_csum)
     std::memset(m_arena.dir_block.data(), 0, bsz);
     const std::span<uint8_t> db(m_arena.dir_block.data(), bsz);
-    const uint16_t dotdot_reclen = static_cast<uint16_t>(
-        bsz - 12U - (ext4_mode ? k_dir_entry_tail_size : 0U));
+    const uint16_t dotdot_reclen =
+        static_cast<uint16_t>(bsz - 12U - (ext4_mode ? k_dir_entry_tail_size : 0U));
     // "."
     (void)core::store_le32(db, 0U, k_root_inode);
     (void)core::store_le16(db, 4U, 12U);
@@ -2165,7 +2152,8 @@ core::error ext_volume::write_bgd(uint32_t group, const block_group_desc& bgd) n
         const uint16_t csum = compute_bgd_checksum(m_csum_seed, group, dst);
         (void)core::store_le16(dst, 0x1EU, csum);
     }
-    return write_block(gdt_block, std::span<const uint8_t>(m_arena.meta_block.data(), m_block_size));
+    return write_block(gdt_block,
+                       std::span<const uint8_t>(m_arena.meta_block.data(), m_block_size));
 }
 
 core::error ext_volume::alloc_block(uint32_t preferred_group, uint32_t& out_block) noexcept
@@ -2208,18 +2196,18 @@ core::error ext_volume::alloc_block(uint32_t preferred_group, uint32_t& out_bloc
             if (is_sparse_super_group(g) &&
                 (m_sb.feature_compat & compat_flags::sparse_super2) == 0U)
             {
-                const uint32_t gdt_blocks = static_cast<uint32_t>(div_ceil_u64(
-                    static_cast<uint64_t>(m_group_count) * m_sb.effective_desc_size(),
-                    m_block_size));
-                const uint32_t sb_gdt_end =
-                    std::min<uint32_t>(1U + gdt_blocks, group_blocks);
+                const uint32_t gdt_blocks = static_cast<uint32_t>(
+                    div_ceil_u64(static_cast<uint64_t>(m_group_count) * m_sb.effective_desc_size(),
+                                 m_block_size));
+                const uint32_t sb_gdt_end = std::min<uint32_t>(1U + gdt_blocks, group_blocks);
                 for (uint32_t b = 0U; b < sb_gdt_end; ++b)
                 {
                     bitmap_set(bm, b);
                 }
             }
             // Mark group metadata blocks if they fall inside this group
-            auto mark_if_local = [&](uint64_t blk, uint32_t count) noexcept {
+            auto mark_if_local = [&](uint64_t blk, uint32_t count) noexcept
+            {
                 if (blk >= group_start && blk < group_start + group_blocks)
                 {
                     const uint32_t rel = static_cast<uint32_t>(blk - group_start);
@@ -2334,8 +2322,7 @@ core::error ext_volume::free_block(uint32_t block_num) noexcept
     return flush_superblock();
 }
 
-core::error ext_volume::alloc_inode(uint32_t preferred_group,
-                                    bool is_dir,
+core::error ext_volume::alloc_inode(uint32_t preferred_group, bool is_dir,
                                     uint32_t& out_ino) noexcept
 {
     if (m_read_only)
@@ -2577,9 +2564,7 @@ core::error ext_volume::read_inode(uint32_t ino, inode& out) noexcept
     return core::error::ok;
 }
 
-core::error ext_volume::write_inode(uint32_t ino,
-                                    const inode& ino_data,
-                                    bool clear_extra) noexcept
+core::error ext_volume::write_inode(uint32_t ino, const inode& ino_data, bool clear_extra) noexcept
 {
     if (m_read_only)
     {
@@ -2619,13 +2604,13 @@ core::error ext_volume::write_inode(uint32_t ino,
     {
         update_inode_checksum(m_csum_seed, ino, dst);
     }
-    return write_block(block_num, std::span<const uint8_t>(m_arena.meta_block.data(), m_block_size));
+    return write_block(block_num,
+                       std::span<const uint8_t>(m_arena.meta_block.data(), m_block_size));
 }
 
 // ── Block mapping (ext4 extents + ext2 direct/indirect) ──────────────────────
 
-core::error ext_volume::map_extent_block(const inode& ino,
-                                         uint32_t lblock,
+core::error ext_volume::map_extent_block(const inode& ino, uint32_t lblock,
                                          uint64_t& out_phys) noexcept
 {
     out_phys = 0U;
@@ -2725,8 +2710,7 @@ core::error ext_volume::map_extent_block(const inode& ino,
     return core::error::ok; // Sparse hole
 }
 
-core::error ext_volume::map_indirect_block(const inode& ino,
-                                           uint32_t lblock,
+core::error ext_volume::map_indirect_block(const inode& ino, uint32_t lblock,
                                            uint64_t& out_phys) noexcept
 {
     out_phys = 0U;
@@ -2768,8 +2752,7 @@ core::error ext_volume::map_indirect_block(const inode& ino,
         {
             return err;
         }
-        const uint32_t ind =
-            core::read_le32_unchecked(m_arena.indirect_2.data() + (idx / p) * 4U);
+        const uint32_t ind = core::read_le32_unchecked(m_arena.indirect_2.data() + (idx / p) * 4U);
         if (ind == 0U)
         {
             return core::error::ok;
@@ -2808,8 +2791,7 @@ core::error ext_volume::map_indirect_block(const inode& ino,
             return err;
         }
         const uint64_t rem = idx % (p * p);
-        const uint32_t ind =
-            core::read_le32_unchecked(m_arena.indirect_2.data() + (rem / p) * 4U);
+        const uint32_t ind = core::read_le32_unchecked(m_arena.indirect_2.data() + (rem / p) * 4U);
         if (ind == 0U)
         {
             return core::error::ok;
@@ -2826,9 +2808,7 @@ core::error ext_volume::map_indirect_block(const inode& ino,
     return core::error::out_of_range;
 }
 
-core::error ext_volume::map_block(const inode& ino,
-                                  uint32_t lblock,
-                                  uint64_t& out_phys) noexcept
+core::error ext_volume::map_block(const inode& ino, uint32_t lblock, uint64_t& out_phys) noexcept
 {
     if (ino.uses_extents())
     {
@@ -2837,9 +2817,7 @@ core::error ext_volume::map_block(const inode& ino,
     return map_indirect_block(ino, lblock, out_phys);
 }
 
-core::error ext_volume::extent_get_or_alloc_block(uint32_t ino_num,
-                                                  inode& ino,
-                                                  uint32_t lblock,
+core::error ext_volume::extent_get_or_alloc_block(uint32_t ino_num, inode& ino, uint32_t lblock,
                                                   uint32_t& out_phys) noexcept
 {
     if (m_read_only)
@@ -2900,7 +2878,8 @@ core::error ext_volume::extent_get_or_alloc_block(uint32_t ino_num,
         return err;
     }
 
-    auto store_root_to_inode = [&]() noexcept {
+    auto store_root_to_inode = [&]() noexcept
+    {
         for (std::size_t i = 0U; i < k_n_blocks; ++i)
         {
             ino.block[i] = core::read_le32_unchecked(root_buf + i * 4U);
@@ -2909,10 +2888,9 @@ core::error ext_volume::extent_get_or_alloc_block(uint32_t ino_num,
 
     // Helper: try coalescing (lblock, 1, new_blk) into a sorted leaf array in `node_buf`,
     // or insert in sorted order if room exists. Returns true if handled, false if node is full.
-    auto try_insert_leaf = [&](std::span<uint8_t> node_buf,
-                               extent_header& hdr,
-                               uint32_t lb,
-                               uint64_t phys) noexcept -> bool {
+    auto try_insert_leaf = [&](std::span<uint8_t> node_buf, extent_header& hdr, uint32_t lb,
+                               uint64_t phys) noexcept -> bool
+    {
         // Find insertion index (first leaf with leaf.block > lb)
         uint16_t pos = 0U;
         while (pos < hdr.entries)
@@ -2947,8 +2925,7 @@ core::error ext_volume::extent_get_or_alloc_block(uint32_t ino_num,
                     if (!next.is_unwritten() &&
                         static_cast<uint32_t>(prev.len) + static_cast<uint32_t>(next.len) <=
                             k_extent_max_init_len &&
-                        prev.block + prev.len == next.block &&
-                        prev.start + prev.len == next.start)
+                        prev.block + prev.len == next.block && prev.start + prev.len == next.start)
                     {
                         prev.len = static_cast<uint16_t>(prev.len + next.len);
                         serialize_extent_leaf(prev, node_buf.subspan(prev_off, 12U));
@@ -2959,11 +2936,9 @@ core::error ext_volume::extent_get_or_alloc_block(uint32_t ino_num,
                                          node_buf.data() + next_off + 12U,
                                          static_cast<std::size_t>(tail_count) * 12U);
                         }
-                        std::memset(
-                            node_buf.data() + 12U +
-                                static_cast<std::size_t>(hdr.entries - 1U) * 12U,
-                            0,
-                            12U);
+                        std::memset(node_buf.data() + 12U +
+                                        static_cast<std::size_t>(hdr.entries - 1U) * 12U,
+                                    0, 12U);
                         --hdr.entries;
                         serialize_extent_header(hdr, node_buf.subspan(0U, 12U));
                     }
@@ -2978,8 +2953,8 @@ core::error ext_volume::extent_get_or_alloc_block(uint32_t ino_num,
             const std::size_t next_off = 12U + static_cast<std::size_t>(pos) * 12U;
             extent_leaf next{};
             (void)parse_extent_leaf(node_buf.subspan(next_off, 12U), next);
-            if (!next.is_unwritten() && next.len < k_extent_max_init_len &&
-                lb + 1U == next.block && phys + 1U == next.start)
+            if (!next.is_unwritten() && next.len < k_extent_max_init_len && lb + 1U == next.block &&
+                phys + 1U == next.start)
             {
                 next.block = lb;
                 next.start = phys;
@@ -2998,8 +2973,7 @@ core::error ext_volume::extent_get_or_alloc_block(uint32_t ino_num,
         const std::size_t ins_off = 12U + static_cast<std::size_t>(pos) * 12U;
         if (pos < hdr.entries)
         {
-            std::memmove(node_buf.data() + ins_off + 12U,
-                         node_buf.data() + ins_off,
+            std::memmove(node_buf.data() + ins_off + 12U, node_buf.data() + ins_off,
                          static_cast<std::size_t>(hdr.entries - pos) * 12U);
         }
         const extent_leaf leaf{
@@ -3047,8 +3021,7 @@ core::error ext_volume::extent_get_or_alloc_block(uint32_t ino_num,
             .generation = 0U,
         };
         serialize_extent_header(leaf_hdr, leaf_buf.subspan(0U, 12U));
-        std::memcpy(leaf_buf.data() + 12U,
-                    root_buf + 12U,
+        std::memcpy(leaf_buf.data() + 12U, root_buf + 12U,
                     static_cast<std::size_t>(root_hdr.entries) * 12U);
 
         if (!try_insert_leaf(leaf_buf, leaf_hdr, lblock, new_blk))
@@ -3060,8 +3033,7 @@ core::error ext_volume::extent_get_or_alloc_block(uint32_t ino_num,
 
         if (m_sb.has_metadata_csum())
         {
-            const std::size_t tail_off =
-                12U + static_cast<std::size_t>(leaf_hdr.max_entries) * 12U;
+            const std::size_t tail_off = 12U + static_cast<std::size_t>(leaf_hdr.max_entries) * 12U;
             update_extent_block_checksum(m_csum_seed, ino_num, ino.generation, leaf_buf, tail_off);
         }
         err = write_block(leaf_blk, leaf_buf);
@@ -3143,8 +3115,7 @@ core::error ext_volume::extent_get_or_alloc_block(uint32_t ino_num,
     {
         if (m_sb.has_metadata_csum())
         {
-            const std::size_t tail_off =
-                12U + static_cast<std::size_t>(leaf_hdr.max_entries) * 12U;
+            const std::size_t tail_off = 12U + static_cast<std::size_t>(leaf_hdr.max_entries) * 12U;
             update_extent_block_checksum(m_csum_seed, ino_num, ino.generation, leaf_buf, tail_off);
         }
         err = write_block(chosen.leaf, leaf_buf);
@@ -3200,17 +3171,16 @@ core::error ext_volume::extent_get_or_alloc_block(uint32_t ino_num,
     std::memcpy(right_buf.data() + 12U,
                 leaf_buf.data() + 12U + static_cast<std::size_t>(left_count) * 12U,
                 static_cast<std::size_t>(right_count) * 12U);
-    std::memset(leaf_buf.data() + 12U + static_cast<std::size_t>(left_count) * 12U,
-                0,
+    std::memset(leaf_buf.data() + 12U + static_cast<std::size_t>(left_count) * 12U, 0,
                 static_cast<std::size_t>(right_count) * 12U);
     leaf_hdr.entries = left_count;
     serialize_extent_header(leaf_hdr, leaf_buf.subspan(0U, 12U));
 
     extent_leaf right_first{};
     (void)parse_extent_leaf(right_buf.subspan(12U, 12U), right_first);
-    const bool inserted =
-        (lblock < right_first.block) ? try_insert_leaf(leaf_buf, leaf_hdr, lblock, new_blk)
-                                     : try_insert_leaf(right_buf, right_hdr, lblock, new_blk);
+    const bool inserted = (lblock < right_first.block)
+                              ? try_insert_leaf(leaf_buf, leaf_hdr, lblock, new_blk)
+                              : try_insert_leaf(right_buf, right_hdr, lblock, new_blk);
     if (!inserted)
     {
         (void)free_block(right_blk);
@@ -3242,16 +3212,15 @@ core::error ext_volume::extent_get_or_alloc_block(uint32_t ino_num,
     (void)parse_extent_leaf(right_buf.subspan(12U, 12U), right_first);
 
     chosen.block = left_first.block;
-    serialize_extent_idx(
-        chosen, root_span.subspan(12U + static_cast<std::size_t>(chosen_idx) * 12U, 12U));
+    serialize_extent_idx(chosen,
+                         root_span.subspan(12U + static_cast<std::size_t>(chosen_idx) * 12U, 12U));
 
     // Shift root index entries after chosen_idx right by 1
     const uint16_t ins_pos = static_cast<uint16_t>(chosen_idx + 1U);
     const std::size_t ins_off = 12U + static_cast<std::size_t>(ins_pos) * 12U;
     if (ins_pos < root_hdr.entries)
     {
-        std::memmove(root_buf + ins_off + 12U,
-                     root_buf + ins_off,
+        std::memmove(root_buf + ins_off + 12U, root_buf + ins_off,
                      static_cast<std::size_t>(root_hdr.entries - ins_pos) * 12U);
     }
     const extent_idx new_idx{
@@ -3273,9 +3242,7 @@ core::error ext_volume::extent_get_or_alloc_block(uint32_t ino_num,
     return core::error::ok;
 }
 
-core::error ext_volume::get_or_alloc_block(uint32_t ino_num,
-                                           inode& ino,
-                                           uint32_t lblock,
+core::error ext_volume::get_or_alloc_block(uint32_t ino_num, inode& ino, uint32_t lblock,
                                            uint32_t& out_phys) noexcept
 {
     if (m_read_only)
@@ -3291,7 +3258,8 @@ core::error ext_volume::get_or_alloc_block(uint32_t ino_num,
     const uint32_t secs_per_blk = m_block_size / 512U;
     const uint64_t p = m_ptrs_per_block;
 
-    auto ensure_zeroed_block = [&](uint32_t& slot_val) noexcept -> core::error {
+    auto ensure_zeroed_block = [&](uint32_t& slot_val) noexcept -> core::error
+    {
         if (slot_val != 0U)
         {
             return core::error::ok;
@@ -3421,8 +3389,8 @@ core::error ext_volume::get_or_alloc_block(uint32_t ino_num,
                 return err;
             }
             (void)core::store_le32(m_arena.indirect_1, i1 * 4U, blk);
-            err = write_block(ind,
-                              std::span<const uint8_t>(m_arena.indirect_1.data(), m_block_size));
+            err =
+                write_block(ind, std::span<const uint8_t>(m_arena.indirect_1.data(), m_block_size));
             if (err != core::error::ok)
             {
                 return err;
@@ -3513,8 +3481,8 @@ core::error ext_volume::get_or_alloc_block(uint32_t ino_num,
                 return err;
             }
             (void)core::store_le32(m_arena.indirect_1, i1 * 4U, blk);
-            err = write_block(ind,
-                              std::span<const uint8_t>(m_arena.indirect_1.data(), m_block_size));
+            err =
+                write_block(ind, std::span<const uint8_t>(m_arena.indirect_1.data(), m_block_size));
             if (err != core::error::ok)
             {
                 return err;
@@ -3536,10 +3504,8 @@ core::error ext_volume::get_or_alloc_block(uint32_t ino_num,
     return core::error::no_space;
 }
 
-core::error ext_volume::free_indirect_tree(uint32_t block_num,
-                                           uint32_t level,
-                                           uint32_t first_idx_to_free,
-                                           uint32_t& freed_512_sectors,
+core::error ext_volume::free_indirect_tree(uint32_t block_num, uint32_t level,
+                                           uint32_t first_idx_to_free, uint32_t& freed_512_sectors,
                                            bool& tree_emptied) noexcept
 {
     tree_emptied = false;
@@ -3552,11 +3518,11 @@ core::error ext_volume::free_indirect_tree(uint32_t block_num,
     const uint32_t secs_per_blk = m_block_size / 512U;
     const uint32_t p = m_ptrs_per_block;
 
-    std::span<uint8_t> buf = (level == 1U)
-                                 ? std::span<uint8_t>(m_arena.indirect_1.data(), m_block_size)
-                                 : ((level == 2U)
-                                        ? std::span<uint8_t>(m_arena.indirect_2.data(), m_block_size)
-                                        : std::span<uint8_t>(m_arena.indirect_3.data(), m_block_size));
+    std::span<uint8_t> buf =
+        (level == 1U)
+            ? std::span<uint8_t>(m_arena.indirect_1.data(), m_block_size)
+            : ((level == 2U) ? std::span<uint8_t>(m_arena.indirect_2.data(), m_block_size)
+                             : std::span<uint8_t>(m_arena.indirect_3.data(), m_block_size));
 
     core::error err = read_block(block_num, buf);
     if (err != core::error::ok)
@@ -3567,11 +3533,13 @@ core::error ext_volume::free_indirect_tree(uint32_t block_num,
     bool modified = false;
     bool any_remaining = false;
 
-    const uint64_t sub_span = (level == 1U) ? 1U : ((level == 2U) ? p : (static_cast<uint64_t>(p) * p));
+    const uint64_t sub_span =
+        (level == 1U) ? 1U : ((level == 2U) ? p : (static_cast<uint64_t>(p) * p));
 
     for (uint32_t i = 0U; i < p; ++i)
     {
-        const uint32_t child = core::read_le32_unchecked(buf.data() + static_cast<std::size_t>(i) * 4U);
+        const uint32_t child =
+            core::read_le32_unchecked(buf.data() + static_cast<std::size_t>(i) * 4U);
         if (child == 0U)
         {
             continue;
@@ -3597,12 +3565,12 @@ core::error ext_volume::free_indirect_tree(uint32_t block_num,
         }
         else
         {
-            const uint32_t sub_first =
-                (first_idx_to_free > entry_start)
-                    ? static_cast<uint32_t>(first_idx_to_free - entry_start)
-                    : 0U;
+            const uint32_t sub_first = (first_idx_to_free > entry_start)
+                                           ? static_cast<uint32_t>(first_idx_to_free - entry_start)
+                                           : 0U;
             bool child_emptied = false;
-            err = free_indirect_tree(child, level - 1U, sub_first, freed_512_sectors, child_emptied);
+            err =
+                free_indirect_tree(child, level - 1U, sub_first, freed_512_sectors, child_emptied);
             if (err != core::error::ok)
             {
                 return err;
@@ -3638,13 +3606,9 @@ core::error ext_volume::free_indirect_tree(uint32_t block_num,
     return core::error::ok;
 }
 
-core::error ext_volume::free_extent_node(uint32_t ino_num,
-                                         const inode& ino,
-                                         uint64_t node_blk,
-                                         uint16_t expected_depth,
-                                         uint32_t first_lblock,
-                                         uint32_t& freed_512_sectors,
-                                         bool& node_emptied) noexcept
+core::error ext_volume::free_extent_node(uint32_t ino_num, const inode& ino, uint64_t node_blk,
+                                         uint16_t expected_depth, uint32_t first_lblock,
+                                         uint32_t& freed_512_sectors, bool& node_emptied) noexcept
 {
     node_emptied = false;
     if (node_blk == 0U || node_blk >= m_sb.blocks_count)
@@ -3729,8 +3693,8 @@ core::error ext_volume::free_extent_node(uint32_t ino_num,
                 }
                 leaf.len = leaf.is_unwritten() ? static_cast<uint16_t>(keep_len + 32768U)
                                                : static_cast<uint16_t>(keep_len);
-                serialize_extent_leaf(
-                    leaf, buf.subspan(12U + static_cast<std::size_t>(keep) * 12U, 12U));
+                serialize_extent_leaf(leaf,
+                                      buf.subspan(12U + static_cast<std::size_t>(keep) * 12U, 12U));
                 ++keep;
                 modified = true;
             }
@@ -3752,16 +3716,14 @@ core::error ext_volume::free_extent_node(uint32_t ino_num,
         {
             if (keep < hdr.entries)
             {
-                std::memset(buf.data() + 12U + static_cast<std::size_t>(keep) * 12U,
-                            0,
+                std::memset(buf.data() + 12U + static_cast<std::size_t>(keep) * 12U, 0,
                             static_cast<std::size_t>(hdr.entries - keep) * 12U);
             }
             hdr.entries = keep;
             serialize_extent_header(hdr, buf.subspan(0U, 12U));
             if (m_sb.has_metadata_csum())
             {
-                const std::size_t tail_off =
-                    12U + static_cast<std::size_t>(hdr.max_entries) * 12U;
+                const std::size_t tail_off = 12U + static_cast<std::size_t>(hdr.max_entries) * 12U;
                 update_extent_block_checksum(m_csum_seed, ino_num, ino.generation, buf, tail_off);
             }
             return write_block(node_blk, buf);
@@ -3778,9 +3740,8 @@ core::error ext_volume::free_extent_node(uint32_t ino_num,
         (void)parse_extent_idx(buf.subspan(off, 12U), idx);
 
         bool child_emptied = false;
-        err = free_extent_node(
-            ino_num, ino, idx.leaf, static_cast<uint16_t>(expected_depth - 1U), first_lblock,
-            freed_512_sectors, child_emptied);
+        err = free_extent_node(ino_num, ino, idx.leaf, static_cast<uint16_t>(expected_depth - 1U),
+                               first_lblock, freed_512_sectors, child_emptied);
         if (err != core::error::ok)
         {
             return err;
@@ -3793,8 +3754,8 @@ core::error ext_volume::free_extent_node(uint32_t ino_num,
         {
             if (keep != i)
             {
-                serialize_extent_idx(
-                    idx, buf.subspan(12U + static_cast<std::size_t>(keep) * 12U, 12U));
+                serialize_extent_idx(idx,
+                                     buf.subspan(12U + static_cast<std::size_t>(keep) * 12U, 12U));
                 modified = true;
             }
             ++keep;
@@ -3817,8 +3778,7 @@ core::error ext_volume::free_extent_node(uint32_t ino_num,
     {
         if (keep < hdr.entries)
         {
-            std::memset(buf.data() + 12U + static_cast<std::size_t>(keep) * 12U,
-                        0,
+            std::memset(buf.data() + 12U + static_cast<std::size_t>(keep) * 12U, 0,
                         static_cast<std::size_t>(hdr.entries - keep) * 12U);
         }
         hdr.entries = keep;
@@ -3833,8 +3793,7 @@ core::error ext_volume::free_extent_node(uint32_t ino_num,
     return core::error::ok;
 }
 
-core::error ext_volume::free_extent_blocks_from(uint32_t ino_num,
-                                                inode& ino,
+core::error ext_volume::free_extent_blocks_from(uint32_t ino_num, inode& ino,
                                                 uint32_t first_lblock) noexcept
 {
     uint8_t root_buf[60]{};
@@ -3908,8 +3867,7 @@ core::error ext_volume::free_extent_blocks_from(uint32_t ino_num,
         }
         if (keep < hdr.entries)
         {
-            std::memset(root_buf + 12U + static_cast<std::size_t>(keep) * 12U,
-                        0,
+            std::memset(root_buf + 12U + static_cast<std::size_t>(keep) * 12U, 0,
                         static_cast<std::size_t>(hdr.entries - keep) * 12U);
         }
         hdr.entries = keep;
@@ -3925,9 +3883,9 @@ core::error ext_volume::free_extent_blocks_from(uint32_t ino_num,
             (void)parse_extent_idx(root_span.subspan(off, 12U), idx);
 
             bool child_emptied = false;
-            const core::error err = free_extent_node(
-                ino_num, ino, idx.leaf, static_cast<uint16_t>(hdr.depth - 1U), first_lblock,
-                freed_sectors, child_emptied);
+            const core::error err =
+                free_extent_node(ino_num, ino, idx.leaf, static_cast<uint16_t>(hdr.depth - 1U),
+                                 first_lblock, freed_sectors, child_emptied);
             if (err != core::error::ok)
             {
                 return err;
@@ -3944,8 +3902,7 @@ core::error ext_volume::free_extent_blocks_from(uint32_t ino_num,
         }
         if (keep < hdr.entries)
         {
-            std::memset(root_buf + 12U + static_cast<std::size_t>(keep) * 12U,
-                        0,
+            std::memset(root_buf + 12U + static_cast<std::size_t>(keep) * 12U, 0,
                         static_cast<std::size_t>(hdr.entries - keep) * 12U);
         }
         hdr.entries = keep;
@@ -3972,8 +3929,7 @@ core::error ext_volume::free_extent_blocks_from(uint32_t ino_num,
     return core::error::ok;
 }
 
-core::error ext_volume::free_inode_blocks_from(uint32_t ino_num,
-                                               inode& ino,
+core::error ext_volume::free_inode_blocks_from(uint32_t ino_num, inode& ino,
                                                uint32_t first_lblock) noexcept
 {
     if (ino.uses_extents())
@@ -4068,9 +4024,7 @@ core::error ext_volume::free_inode_blocks_from(uint32_t ino_num,
 
 // ── Directory operations ─────────────────────────────────────────────────────
 
-core::error ext_volume::dir_lookup(const inode& dir_ino,
-                                   std::string_view name,
-                                   uint32_t& out_ino,
+core::error ext_volume::dir_lookup(const inode& dir_ino, std::string_view name, uint32_t& out_ino,
                                    uint8_t* out_ft) noexcept
 {
     if (!dir_ino.is_dir())
@@ -4126,11 +4080,8 @@ core::error ext_volume::dir_lookup(const inode& dir_ino,
     return core::error::not_found;
 }
 
-core::error ext_volume::dir_add_entry(uint32_t dir_ino_num,
-                                      inode& dir_ino,
-                                      std::string_view name,
-                                      uint32_t target_ino,
-                                      uint8_t file_type) noexcept
+core::error ext_volume::dir_add_entry(uint32_t dir_ino_num, inode& dir_ino, std::string_view name,
+                                      uint32_t target_ino, uint8_t file_type) noexcept
 {
     if (m_read_only)
     {
@@ -4175,7 +4126,8 @@ core::error ext_volume::dir_add_entry(uint32_t dir_ino_num,
 
         const std::span<uint8_t> db(m_arena.dir_block.data(), m_block_size);
         const bool has_csum = m_sb.has_metadata_csum();
-        const std::size_t tail_pos = has_csum ? (m_block_size - k_dir_entry_tail_size) : m_block_size;
+        const std::size_t tail_pos =
+            has_csum ? (m_block_size - k_dir_entry_tail_size) : m_block_size;
         std::size_t off = 0U;
         while (off + 8U <= m_block_size)
         {
@@ -4261,10 +4213,8 @@ core::error ext_volume::dir_add_entry(uint32_t dir_ino_num,
     return write_inode(dir_ino_num, dir_ino);
 }
 
-core::error ext_volume::dir_remove_entry(uint32_t dir_ino_num,
-                                         inode& dir_ino,
-                                         std::string_view name,
-                                         uint32_t* out_removed_ino) noexcept
+core::error ext_volume::dir_remove_entry(uint32_t dir_ino_num, inode& dir_ino,
+                                         std::string_view name, uint32_t* out_removed_ino) noexcept
 {
     if (m_read_only)
     {
@@ -4326,8 +4276,8 @@ core::error ext_volume::dir_remove_entry(uint32_t dir_ino_num,
                     {
                         const uint16_t prev_rec_len =
                             core::read_le16_unchecked(db.data() + prev_off + 4U);
-                        (void)core::store_le16(
-                            db, prev_off + 4U, static_cast<uint16_t>(prev_rec_len + rec_len));
+                        (void)core::store_le16(db, prev_off + 4U,
+                                               static_cast<uint16_t>(prev_rec_len + rec_len));
                     }
                     else
                     {
@@ -4347,10 +4297,8 @@ core::error ext_volume::dir_remove_entry(uint32_t dir_ino_num,
     return core::error::not_found;
 }
 
-core::error ext_volume::dir_update_entry_inode(uint32_t dir_ino_num,
-                                               const inode& dir_ino,
-                                               std::string_view name,
-                                               uint32_t new_ino,
+core::error ext_volume::dir_update_entry_inode(uint32_t dir_ino_num, const inode& dir_ino,
+                                               std::string_view name, uint32_t new_ino,
                                                uint8_t new_ft) noexcept
 {
     const uint32_t num_blocks = static_cast<uint32_t>(div_ceil_u64(dir_ino.size, m_block_size));
@@ -4455,8 +4403,7 @@ core::error ext_volume::is_dir_empty(const inode& dir_ino, bool& empty) noexcept
 
 // ── Path resolution & symlinks ───────────────────────────────────────────────
 
-core::error ext_volume::read_symlink_target(const inode& ino,
-                                            std::span<char> out,
+core::error ext_volume::read_symlink_target(const inode& ino, std::span<char> out,
                                             std::size_t& out_len) noexcept
 {
     if (!ino.is_symlink())
@@ -4512,10 +4459,8 @@ core::error ext_volume::read_symlink_target(const inode& ino,
     return core::error::ok;
 }
 
-core::error ext_volume::resolve_path(std::string_view path,
-                                     uint32_t& out_ino,
-                                     bool follow_final_symlink,
-                                     uint32_t symlink_depth) noexcept
+core::error ext_volume::resolve_path(std::string_view path, uint32_t& out_ino,
+                                     bool follow_final_symlink, uint32_t symlink_depth) noexcept
 {
     if (symlink_depth > k_max_symlink_depth)
     {
@@ -4651,8 +4596,7 @@ core::error ext_volume::resolve_path(std::string_view path,
     return core::error::ok;
 }
 
-core::error ext_volume::resolve_parent(std::string_view path,
-                                       uint32_t& out_parent_ino,
+core::error ext_volume::resolve_parent(std::string_view path, uint32_t& out_parent_ino,
                                        std::string_view& out_leaf) noexcept
 {
     if (path.empty() || path[0] != '/')
@@ -4668,7 +4612,8 @@ core::error ext_volume::resolve_parent(std::string_view path,
         return core::error::invalid_argument;
     }
     const std::size_t slash = path.rfind('/');
-    const std::string_view parent_path = (slash == 0U) ? std::string_view("/") : path.substr(0U, slash);
+    const std::string_view parent_path =
+        (slash == 0U) ? std::string_view("/") : path.substr(0U, slash);
     const std::string_view leaf = path.substr(slash + 1U);
     if (leaf.empty() || leaf == "." || leaf == "..")
     {
@@ -4775,8 +4720,8 @@ core::error ext_volume::truncate_inode(uint32_t ino_num, inode& ino, uint64_t ne
                     return err;
                 }
                 std::memset(m_arena.data_block.data() + tail, 0, m_block_size - tail);
-                err = write_block(phys,
-                                  std::span<const uint8_t>(m_arena.data_block.data(), m_block_size));
+                err = write_block(
+                    phys, std::span<const uint8_t>(m_arena.data_block.data(), m_block_size));
                 if (err != core::error::ok)
                 {
                     return err;
@@ -4797,10 +4742,9 @@ core::result<fs::space_info> ext_volume::statvfs() noexcept
         return core::error::not_mounted;
     }
     const uint64_t bsz = m_block_size;
-    const uint64_t avail_blocks =
-        (m_sb.free_blocks_count > m_sb.r_blocks_count)
-            ? (m_sb.free_blocks_count - m_sb.r_blocks_count)
-            : 0U;
+    const uint64_t avail_blocks = (m_sb.free_blocks_count > m_sb.r_blocks_count)
+                                      ? (m_sb.free_blocks_count - m_sb.r_blocks_count)
+                                      : 0U;
     return fs::space_info{
         .capacity_bytes = m_sb.blocks_count * bsz,
         .free_bytes = m_sb.free_blocks_count * bsz,
@@ -5218,8 +5162,7 @@ core::result<std::size_t> ext_volume::write(fs::backend_handle h,
     return done;
 }
 
-core::result<uint64_t> ext_volume::seek(fs::backend_handle h,
-                                        int64_t offset,
+core::result<uint64_t> ext_volume::seek(fs::backend_handle h, int64_t offset,
                                         fs::seek_origin origin) noexcept
 {
     if (!m_mounted)
@@ -5816,8 +5759,8 @@ core::error ext_volume::rename(std::string_view old_path, std::string_view new_p
         }
 
         // Replace existing entry in-place to avoid allocating extra space
-        err = dir_update_entry_inode(
-            new_parent_num, new_parent, new_leaf, src_ino_num, mode_to_dir_ft(src_ino.mode));
+        err = dir_update_entry_inode(new_parent_num, new_parent, new_leaf, src_ino_num,
+                                     mode_to_dir_ft(src_ino.mode));
         if (err != core::error::ok)
         {
             return err;
@@ -5855,8 +5798,8 @@ core::error ext_volume::rename(std::string_view old_path, std::string_view new_p
         {
             return err;
         }
-        err = dir_add_entry(
-            new_parent_num, new_parent, new_leaf, src_ino_num, mode_to_dir_ft(src_ino.mode));
+        err = dir_add_entry(new_parent_num, new_parent, new_leaf, src_ino_num,
+                            mode_to_dir_ft(src_ino.mode));
         if (err != core::error::ok)
         {
             return err;
@@ -6153,8 +6096,8 @@ core::error ext_volume::symlink(std::string_view target, std::string_view link_p
 
     const bool is_fast = (target.size() <= k_fast_symlink_max);
     inode sym_ino{};
-    init_new_inode(
-        sym_ino, static_cast<uint16_t>(inode_mode::iflnk | 0777U), !is_fast && m_sb.has_extents());
+    init_new_inode(sym_ino, static_cast<uint16_t>(inode_mode::iflnk | 0777U),
+                   !is_fast && m_sb.has_extents());
     sym_ino.size = target.size();
     sym_ino.links_count = 1U;
 
@@ -6326,8 +6269,8 @@ core::error ext_volume::link(std::string_view existing_path, std::string_view ne
         return err;
     }
 
-    err = dir_add_entry(
-        parent_ino_num, parent_ino, leaf, target_ino_num, mode_to_dir_ft(target_ino.mode));
+    err = dir_add_entry(parent_ino_num, parent_ino, leaf, target_ino_num,
+                        mode_to_dir_ft(target_ino.mode));
     if (err != core::error::ok)
     {
         return err;

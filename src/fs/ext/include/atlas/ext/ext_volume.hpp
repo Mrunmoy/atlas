@@ -42,7 +42,8 @@ struct ext_arena
     // Bounded JBD2 write-transaction staging workspace (zero heap allocation)
     alignas(8) std::array<uint8_t, k_max_block_size> jbd2_scratch{};
     std::array<uint64_t, k_max_jbd2_tx_blocks> jbd2_tx_fs_blocks{};
-    alignas(8) std::array<std::array<uint8_t, k_max_block_size>, k_max_jbd2_tx_blocks> jbd2_tx_data{};
+    alignas(
+        8) std::array<std::array<uint8_t, k_max_block_size>, k_max_jbd2_tx_blocks> jbd2_tx_data{};
 };
 
 /// Native ext2/ext4 (RW extents, 64-bit BGD, CRC32c, JBD2 journaled writes & replay) backend.
@@ -75,8 +76,7 @@ public:
                                                  std::span<uint8_t> out) noexcept override;
     [[nodiscard]] core::result<std::size_t> write(fs::backend_handle h,
                                                   std::span<const uint8_t> data) noexcept override;
-    [[nodiscard]] core::result<uint64_t> seek(fs::backend_handle h,
-                                              int64_t offset,
+    [[nodiscard]] core::result<uint64_t> seek(fs::backend_handle h, int64_t offset,
                                               fs::seek_origin origin) noexcept override;
     [[nodiscard]] core::result<uint64_t> tell(fs::backend_handle h) noexcept override;
     [[nodiscard]] core::error truncate(fs::backend_handle h, uint64_t new_size) noexcept override;
@@ -105,10 +105,22 @@ public:
 
     // ── Diagnostic / inspection accessors ────────────────────────────────────
 
-    [[nodiscard]] const superblock& get_superblock() const noexcept { return m_sb; }
-    [[nodiscard]] const jbd2_superblock& journal_status() const noexcept { return m_journal; }
-    [[nodiscard]] uint32_t block_group_count() const noexcept { return m_group_count; }
-    [[nodiscard]] bool is_read_only() const noexcept { return m_read_only; }
+    [[nodiscard]] const superblock& get_superblock() const noexcept
+    {
+        return m_sb;
+    }
+    [[nodiscard]] const jbd2_superblock& journal_status() const noexcept
+    {
+        return m_journal;
+    }
+    [[nodiscard]] uint32_t block_group_count() const noexcept
+    {
+        return m_group_count;
+    }
+    [[nodiscard]] bool is_read_only() const noexcept
+    {
+        return m_read_only;
+    }
 
 private:
     struct file_handle
@@ -128,11 +140,9 @@ private:
 
     // ── Low-level block & superblock I/O ─────────────────────────────────────
 
-    [[nodiscard]] core::error format_impl(partition::destructive_authorization auth,
-                                          bool ext4_mode,
+    [[nodiscard]] core::error format_impl(partition::destructive_authorization auth, bool ext4_mode,
                                           bool enable_journal = false) noexcept;
-    [[nodiscard]] core::error read_bytes_raw(uint64_t byte_offset,
-                                             std::span<uint8_t> out) noexcept;
+    [[nodiscard]] core::error read_bytes_raw(uint64_t byte_offset, std::span<uint8_t> out) noexcept;
     [[nodiscard]] core::error write_bytes_raw(uint64_t byte_offset,
                                               std::span<const uint8_t> data) noexcept;
     [[nodiscard]] core::error read_block_raw(uint64_t block_num, std::span<uint8_t> out) noexcept;
@@ -210,8 +220,7 @@ private:
 
     [[nodiscard]] core::error alloc_block(uint32_t preferred_group, uint32_t& out_block) noexcept;
     [[nodiscard]] core::error free_block(uint32_t block_num) noexcept;
-    [[nodiscard]] core::error alloc_inode(uint32_t preferred_group,
-                                          bool is_dir,
+    [[nodiscard]] core::error alloc_inode(uint32_t preferred_group, bool is_dir,
                                           uint32_t& out_ino) noexcept;
     [[nodiscard]] core::error free_inode(uint32_t ino, bool is_dir) noexcept;
 
@@ -221,82 +230,58 @@ private:
     [[nodiscard]] uint16_t extent_leaf_max_entries() const noexcept;
 
     [[nodiscard]] core::error read_inode(uint32_t ino, inode& out) noexcept;
-    [[nodiscard]] core::error write_inode(uint32_t ino,
-                                          const inode& ino_data,
+    [[nodiscard]] core::error write_inode(uint32_t ino, const inode& ino_data,
                                           bool clear_extra = false) noexcept;
 
-    [[nodiscard]] core::error map_extent_block(const inode& ino,
-                                               uint32_t lblock,
+    [[nodiscard]] core::error map_extent_block(const inode& ino, uint32_t lblock,
                                                uint64_t& out_phys) noexcept;
-    [[nodiscard]] core::error map_indirect_block(const inode& ino,
-                                                 uint32_t lblock,
+    [[nodiscard]] core::error map_indirect_block(const inode& ino, uint32_t lblock,
                                                  uint64_t& out_phys) noexcept;
-    [[nodiscard]] core::error map_block(const inode& ino,
-                                        uint32_t lblock,
+    [[nodiscard]] core::error map_block(const inode& ino, uint32_t lblock,
                                         uint64_t& out_phys) noexcept;
-    [[nodiscard]] core::error extent_get_or_alloc_block(uint32_t ino_num,
-                                                        inode& ino,
+    [[nodiscard]] core::error extent_get_or_alloc_block(uint32_t ino_num, inode& ino,
                                                         uint32_t lblock,
                                                         uint32_t& out_phys) noexcept;
-    [[nodiscard]] core::error get_or_alloc_block(uint32_t ino_num,
-                                                 inode& ino,
-                                                 uint32_t lblock,
+    [[nodiscard]] core::error get_or_alloc_block(uint32_t ino_num, inode& ino, uint32_t lblock,
                                                  uint32_t& out_phys) noexcept;
-    [[nodiscard]] core::error free_extent_node(uint32_t ino_num,
-                                               const inode& ino,
-                                               uint64_t node_blk,
-                                               uint16_t expected_depth,
-                                               uint32_t first_lblock,
-                                               uint32_t& freed_512_sectors,
+    [[nodiscard]] core::error free_extent_node(uint32_t ino_num, const inode& ino,
+                                               uint64_t node_blk, uint16_t expected_depth,
+                                               uint32_t first_lblock, uint32_t& freed_512_sectors,
                                                bool& node_emptied) noexcept;
-    [[nodiscard]] core::error free_extent_blocks_from(uint32_t ino_num,
-                                                      inode& ino,
+    [[nodiscard]] core::error free_extent_blocks_from(uint32_t ino_num, inode& ino,
                                                       uint32_t first_lblock) noexcept;
-    [[nodiscard]] core::error free_inode_blocks_from(uint32_t ino_num,
-                                                     inode& ino,
+    [[nodiscard]] core::error free_inode_blocks_from(uint32_t ino_num, inode& ino,
                                                      uint32_t first_lblock) noexcept;
-    [[nodiscard]] core::error free_indirect_tree(uint32_t block_num,
-                                                 uint32_t level,
+    [[nodiscard]] core::error free_indirect_tree(uint32_t block_num, uint32_t level,
                                                  uint32_t first_idx_to_free,
                                                  uint32_t& freed_512_sectors,
                                                  bool& tree_emptied) noexcept;
 
     // ── Directory & path operations ──────────────────────────────────────────
 
-    [[nodiscard]] core::error dir_lookup(const inode& dir_ino,
-                                         std::string_view name,
-                                         uint32_t& out_ino,
-                                         uint8_t* out_ft = nullptr) noexcept;
-    [[nodiscard]] core::error dir_add_entry(uint32_t dir_ino_num,
-                                            inode& dir_ino,
-                                            std::string_view name,
-                                            uint32_t target_ino,
+    [[nodiscard]] core::error dir_lookup(const inode& dir_ino, std::string_view name,
+                                         uint32_t& out_ino, uint8_t* out_ft = nullptr) noexcept;
+    [[nodiscard]] core::error dir_add_entry(uint32_t dir_ino_num, inode& dir_ino,
+                                            std::string_view name, uint32_t target_ino,
                                             uint8_t file_type) noexcept;
-    [[nodiscard]] core::error dir_remove_entry(uint32_t dir_ino_num,
-                                               inode& dir_ino,
+    [[nodiscard]] core::error dir_remove_entry(uint32_t dir_ino_num, inode& dir_ino,
                                                std::string_view name,
                                                uint32_t* out_removed_ino = nullptr) noexcept;
-    [[nodiscard]] core::error dir_update_entry_inode(uint32_t dir_ino_num,
-                                                     const inode& dir_ino,
-                                                     std::string_view name,
-                                                     uint32_t new_ino,
+    [[nodiscard]] core::error dir_update_entry_inode(uint32_t dir_ino_num, const inode& dir_ino,
+                                                     std::string_view name, uint32_t new_ino,
                                                      uint8_t new_ft) noexcept;
     [[nodiscard]] core::error is_dir_empty(const inode& dir_ino, bool& empty) noexcept;
 
-    [[nodiscard]] core::error resolve_path(std::string_view path,
-                                           uint32_t& out_ino,
+    [[nodiscard]] core::error resolve_path(std::string_view path, uint32_t& out_ino,
                                            bool follow_final_symlink,
                                            uint32_t symlink_depth = 0U) noexcept;
-    [[nodiscard]] core::error resolve_parent(std::string_view path,
-                                             uint32_t& out_parent_ino,
+    [[nodiscard]] core::error resolve_parent(std::string_view path, uint32_t& out_parent_ino,
                                              std::string_view& out_leaf) noexcept;
-    [[nodiscard]] core::error read_symlink_target(const inode& ino,
-                                                  std::span<char> out,
+    [[nodiscard]] core::error read_symlink_target(const inode& ino, std::span<char> out,
                                                   std::size_t& out_len) noexcept;
     [[nodiscard]] bool is_inode_open(uint32_t ino_num) const noexcept;
     [[nodiscard]] core::error destroy_inode_if_unlinked(uint32_t ino_num, inode& ino) noexcept;
-    [[nodiscard]] core::error truncate_inode(uint32_t ino_num,
-                                             inode& ino,
+    [[nodiscard]] core::error truncate_inode(uint32_t ino_num, inode& ino,
                                              uint64_t new_size) noexcept;
 
     // ── Member state ─────────────────────────────────────────────────────────

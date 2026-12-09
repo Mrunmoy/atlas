@@ -13,6 +13,10 @@ target_include_directories(atlas_vendor_lzfse SYSTEM PUBLIC
     $<BUILD_INTERFACE:${CMAKE_SOURCE_DIR}/vendor/lzfse>
     $<INSTALL_INTERFACE:include/atlas_vendor/lzfse>
 )
+install(DIRECTORY ${CMAKE_SOURCE_DIR}/vendor/lzfse/
+    DESTINATION include/atlas_vendor/lzfse
+    FILES_MATCHING PATTERN "*.h"
+)
 set_property(GLOBAL APPEND PROPERTY ATLAS_INSTALL_TARGETS atlas_vendor_lzfse)
 target_compile_options(atlas_vendor_lzfse PRIVATE -ffunction-sections -fdata-sections)
 if(ATLAS_ENABLE_SANITIZERS AND NOT CMAKE_CROSSCOMPILING)
@@ -30,6 +34,10 @@ add_library(atlas_vendor_miniz STATIC
 target_include_directories(atlas_vendor_miniz SYSTEM PUBLIC
     $<BUILD_INTERFACE:${CMAKE_SOURCE_DIR}/vendor/miniz>
     $<INSTALL_INTERFACE:include/atlas_vendor/miniz>
+)
+install(DIRECTORY ${CMAKE_SOURCE_DIR}/vendor/miniz/
+    DESTINATION include/atlas_vendor/miniz
+    FILES_MATCHING PATTERN "*.h"
 )
 set_property(GLOBAL APPEND PROPERTY ATLAS_INSTALL_TARGETS atlas_vendor_miniz)
 target_compile_definitions(atlas_vendor_miniz PRIVATE

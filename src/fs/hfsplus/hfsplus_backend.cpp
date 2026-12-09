@@ -25,8 +25,7 @@ namespace
 
 } // namespace
 
-hfsplus_backend::hfsplus_backend(block::block_device& dev,
-                                 hfsplus_arena& arena,
+hfsplus_backend::hfsplus_backend(block::block_device& dev, hfsplus_arena& arena,
                                  bool case_sensitive_hfsx) noexcept
     : m_dev(dev)
     , m_arena(arena)
@@ -276,8 +275,8 @@ core::result<std::size_t> hfsplus_backend::read(fs::backend_handle h,
     {
         return core::error::not_mounted;
     }
-    const std::int32_t rc =
-        m_vol.read(static_cast<std::int32_t>(h.id), out.data(), static_cast<std::uint32_t>(out.size()));
+    const std::int32_t rc = m_vol.read(static_cast<std::int32_t>(h.id), out.data(),
+                                       static_cast<std::uint32_t>(out.size()));
     if (rc < 0)
     {
         return map_hfs_error(rc);
@@ -305,8 +304,7 @@ core::result<std::size_t> hfsplus_backend::write(fs::backend_handle h,
     return static_cast<std::size_t>(rc);
 }
 
-core::result<uint64_t> hfsplus_backend::seek(fs::backend_handle h,
-                                             int64_t offset,
+core::result<uint64_t> hfsplus_backend::seek(fs::backend_handle h, int64_t offset,
                                              fs::seek_origin origin) noexcept
 {
     if (!m_vol.is_mounted())

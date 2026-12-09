@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Mrunmoy <mrunmoy@gmail.com>
 /// @file littlefs_volume.hpp
-/// @brief Caller-owned, zero-allocation LittleFS v2.11.2 volume over block_device or raw_flash_device.
+/// @brief Caller-owned, zero-allocation LittleFS v2.11.2 volume over block_device or
+/// raw_flash_device.
 
 #pragma once
 
@@ -9,7 +10,6 @@
 #include "atlas/block/raw_flash_device.hpp"
 #include "atlas/core/error.hpp"
 #include "atlas/fs/backend.hpp"
-
 #include "lfs.h"
 
 #include <array>
@@ -37,11 +37,9 @@ public:
     static constexpr std::size_t k_max_cache_size = 512U;
     static constexpr std::size_t k_max_lookahead_size = 64U;
 
-    explicit littlefs_volume(block::block_device& dev,
-                             volume_config cfg = {}) noexcept;
+    explicit littlefs_volume(block::block_device& dev, volume_config cfg = {}) noexcept;
 
-    explicit littlefs_volume(block::raw_flash_device& flash,
-                             volume_config cfg = {}) noexcept;
+    explicit littlefs_volume(block::raw_flash_device& flash, volume_config cfg = {}) noexcept;
 
     littlefs_volume(const littlefs_volume&) = delete;
     littlefs_volume& operator=(const littlefs_volume&) = delete;
@@ -66,8 +64,7 @@ public:
                                                  std::span<uint8_t> out) noexcept override;
     [[nodiscard]] core::result<std::size_t> write(fs::backend_handle h,
                                                   std::span<const uint8_t> data) noexcept override;
-    [[nodiscard]] core::result<uint64_t> seek(fs::backend_handle h,
-                                              int64_t offset,
+    [[nodiscard]] core::result<uint64_t> seek(fs::backend_handle h, int64_t offset,
                                               fs::seek_origin origin) noexcept override;
     [[nodiscard]] core::result<uint64_t> tell(fs::backend_handle h) noexcept override;
     [[nodiscard]] core::error truncate(fs::backend_handle h, uint64_t new_size) noexcept override;

@@ -20,8 +20,7 @@ class hfsplus_backend final : public fs::filesystem_backend
 {
 public:
     /// Construct using a caller-supplied arena (e.g., placed in CCM/DTCM on STM32).
-    hfsplus_backend(block::block_device& dev,
-                    hfsplus_arena& arena,
+    hfsplus_backend(block::block_device& dev, hfsplus_arena& arena,
                     bool case_sensitive_hfsx = false) noexcept;
 
     hfsplus_backend(const hfsplus_backend&) = delete;
@@ -29,8 +28,14 @@ public:
 
     ~hfsplus_backend() noexcept;
 
-    [[nodiscard]] hfs_plus_volume& raw_volume() noexcept { return m_vol; }
-    [[nodiscard]] const hfs_plus_volume& raw_volume() const noexcept { return m_vol; }
+    [[nodiscard]] hfs_plus_volume& raw_volume() noexcept
+    {
+        return m_vol;
+    }
+    [[nodiscard]] const hfs_plus_volume& raw_volume() const noexcept
+    {
+        return m_vol;
+    }
 
     [[nodiscard]] fs::backend_capabilities capabilities() const noexcept override;
 
@@ -50,8 +55,7 @@ public:
                                                  std::span<uint8_t> out) noexcept override;
     [[nodiscard]] core::result<std::size_t> write(fs::backend_handle h,
                                                   std::span<const uint8_t> data) noexcept override;
-    [[nodiscard]] core::result<uint64_t> seek(fs::backend_handle h,
-                                              int64_t offset,
+    [[nodiscard]] core::result<uint64_t> seek(fs::backend_handle h, int64_t offset,
                                               fs::seek_origin origin) noexcept override;
     [[nodiscard]] core::result<uint64_t> tell(fs::backend_handle h) noexcept override;
     [[nodiscard]] core::error truncate(fs::backend_handle h, uint64_t new_size) noexcept override;

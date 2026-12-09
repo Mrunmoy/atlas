@@ -27,42 +27,36 @@ struct external_fs_ops
     bool supports_case_sensitive{false};
     uint32_t max_name_len{63U};
 
-    int (*mount)(void* ctx, bool read_only) noexcept{nullptr};
-    int (*unmount)(void* ctx) noexcept{nullptr};
-    int (*format)(void* ctx) noexcept{nullptr};
-    int (*statvfs)(void* ctx, fs::space_info* out) noexcept{nullptr};
-    int (*stat)(void* ctx, const char* path, fs::file_status* out) noexcept{nullptr};
+    int (*mount)(void* ctx, bool read_only) noexcept {nullptr};
+    int (*unmount)(void* ctx) noexcept {nullptr};
+    int (*format)(void* ctx) noexcept {nullptr};
+    int (*statvfs)(void* ctx, fs::space_info* out) noexcept {nullptr};
+    int (*stat)(void* ctx, const char* path, fs::file_status* out) noexcept {nullptr};
 
-    int (*open)(void* ctx, const char* path, fs::open_flags flags, uint32_t* out_id) noexcept{
-        nullptr};
-    int (*close)(void* ctx, uint32_t id) noexcept{nullptr};
-    int (*read)(void* ctx, uint32_t id, uint8_t* dst, std::size_t len, std::size_t* out_n) noexcept{
-        nullptr};
-    int (*write)(void* ctx,
-                 uint32_t id,
-                 const uint8_t* src,
-                 std::size_t len,
-                 std::size_t* out_n) noexcept{nullptr};
-    int (*seek)(void* ctx,
-                uint32_t id,
-                int64_t off,
-                fs::seek_origin orig,
-                uint64_t* out_pos) noexcept{nullptr};
-    int (*truncate)(void* ctx, uint32_t id, uint64_t new_size) noexcept{nullptr};
-    int (*sync_file)(void* ctx, uint32_t id) noexcept{nullptr};
-    int (*sync_volume)(void* ctx) noexcept{nullptr};
+    int (*open)(void* ctx, const char* path, fs::open_flags flags,
+                uint32_t* out_id) noexcept {nullptr};
+    int (*close)(void* ctx, uint32_t id) noexcept {nullptr};
+    int (*read)(void* ctx, uint32_t id, uint8_t* dst, std::size_t len,
+                std::size_t* out_n) noexcept {nullptr};
+    int (*write)(void* ctx, uint32_t id, const uint8_t* src, std::size_t len,
+                 std::size_t* out_n) noexcept {nullptr};
+    int (*seek)(void* ctx, uint32_t id, int64_t off, fs::seek_origin orig,
+                uint64_t* out_pos) noexcept {nullptr};
+    int (*truncate)(void* ctx, uint32_t id, uint64_t new_size) noexcept {nullptr};
+    int (*sync_file)(void* ctx, uint32_t id) noexcept {nullptr};
+    int (*sync_volume)(void* ctx) noexcept {nullptr};
 
-    int (*mkdir)(void* ctx, const char* path) noexcept{nullptr};
-    int (*rmdir)(void* ctx, const char* path) noexcept{nullptr};
-    int (*unlink)(void* ctx, const char* path) noexcept{nullptr};
-    int (*rename)(void* ctx, const char* old_p, const char* new_p) noexcept{nullptr};
+    int (*mkdir)(void* ctx, const char* path) noexcept {nullptr};
+    int (*rmdir)(void* ctx, const char* path) noexcept {nullptr};
+    int (*unlink)(void* ctx, const char* path) noexcept {nullptr};
+    int (*rename)(void* ctx, const char* old_p, const char* new_p) noexcept {nullptr};
 
-    int (*opendir)(void* ctx, const char* path, uint32_t* out_id) noexcept{nullptr};
-    int (*readdir)(void* ctx, uint32_t id, fs::dir_entry* out, bool* out_has_entry) noexcept{
-        nullptr};
-    int (*closedir)(void* ctx, uint32_t id) noexcept{nullptr};
+    int (*opendir)(void* ctx, const char* path, uint32_t* out_id) noexcept {nullptr};
+    int (*readdir)(void* ctx, uint32_t id, fs::dir_entry* out,
+                   bool* out_has_entry) noexcept {nullptr};
+    int (*closedir)(void* ctx, uint32_t id) noexcept {nullptr};
 
-    core::error (*map_error)(int rc) noexcept{nullptr};
+    core::error (*map_error)(int rc) noexcept {nullptr};
 };
 
 /// Zero-allocation `atlas::fs::filesystem_backend` wrapper over `external_fs_ops`.
@@ -230,8 +224,7 @@ public:
         return n;
     }
 
-    [[nodiscard]] core::result<uint64_t> seek(fs::backend_handle h,
-                                              int64_t offset,
+    [[nodiscard]] core::result<uint64_t> seek(fs::backend_handle h, int64_t offset,
                                               fs::seek_origin origin) noexcept override
     {
         if (m_ops.seek == nullptr)

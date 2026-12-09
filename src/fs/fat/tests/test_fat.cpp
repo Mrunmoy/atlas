@@ -40,14 +40,14 @@ TEST(FatVolume, MultipleIndependentVolumesCrudRenameTruncateReaddir)
     ASSERT_EQ(vol_b.mount(), core::error::ok);
 
     ASSERT_EQ(vol_a.mkdir("/DOCS"), core::error::ok);
-    auto h = vol_a.open("/DOCS/HELLO.TXT", fs::open_flags::read | fs::open_flags::write |
-                                               fs::open_flags::create);
+    auto h = vol_a.open("/DOCS/HELLO.TXT",
+                        fs::open_flags::read | fs::open_flags::write | fs::open_flags::create);
     ASSERT_TRUE(h.has_value());
 
     const std::string_view payload = "Atlas FAT16/32 caller-owned test payload!";
     auto wn = vol_a.write(
-        h.value(), std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(payload.data()),
-                                            payload.size()));
+        h.value(),
+        std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(payload.data()), payload.size()));
     ASSERT_TRUE(wn.has_value());
     EXPECT_EQ(wn.value(), payload.size());
 
@@ -85,14 +85,15 @@ TEST(FatVolume, MultipleIndependentVolumesCrudRenameTruncateReaddir)
     std::array<uint8_t, 32> out{};
     auto rn = vol_a.read(hr.value(), out);
     ASSERT_TRUE(rn.has_value());
-    EXPECT_EQ(std::string_view(reinterpret_cast<const char*>(out.data()), rn.value()), "Atlas FAT16");
+    EXPECT_EQ(std::string_view(reinterpret_cast<const char*>(out.data()), rn.value()),
+              "Atlas FAT16");
     ASSERT_EQ(vol_a.close(hr.value()), core::error::ok);
 }
 
 TEST(FatVolume, BidirectionalInteropWithLinuxMkfsAndFsckVfat)
 {
-    if (std::system("command -v mkfs.vfat >/dev/null 2>&1 && command -v fsck.vfat >/dev/null 2>&1") !=
-        0)
+    if (std::system(
+            "command -v mkfs.vfat >/dev/null 2>&1 && command -v fsck.vfat >/dev/null 2>&1") != 0)
     {
         GTEST_SKIP() << "dosfstools (mkfs.vfat / fsck.vfat) not installed";
     }
@@ -121,7 +122,8 @@ TEST(FatVolume, BidirectionalInteropWithLinuxMkfsAndFsckVfat)
     std::remove(atlas_img);
     EXPECT_EQ(fsck_rc, 0) << "fsck.vfat reported errors on Atlas-formatted FAT image";
 
-    // Direction 2: Linux mkfs.vfat creates FAT32 image -> Atlas mounts, writes, unmounts -> fsck.vfat validates
+    // Direction 2: Linux mkfs.vfat creates FAT32 image -> Atlas mounts, writes, unmounts ->
+    // fsck.vfat validates
     const char* linux_img = "/tmp/atlas_fat32_linux_in.img";
     std::remove(linux_img);
     ASSERT_EQ(std::system("truncate -s 40M /tmp/atlas_fat32_linux_in.img && "
@@ -143,8 +145,7 @@ TEST(FatVolume, BidirectionalInteropWithLinuxMkfsAndFsckVfat)
         ASSERT_EQ(vol.close(h.value()), core::error::ok);
         ASSERT_EQ(vol.unmount(), core::error::ok);
     }
-    const int fsck32_rc =
-        std::system("fsck.vfat -n /tmp/atlas_fat32_linux_in.img >/dev/null 2>&1");
+    const int fsck32_rc = std::system("fsck.vfat -n /tmp/atlas_fat32_linux_in.img >/dev/null 2>&1");
     std::remove(linux_img);
     EXPECT_EQ(fsck32_rc, 0) << "fsck.vfat reported errors after Atlas wrote to Linux FAT32 image";
 }
@@ -169,13 +170,13 @@ TEST(FatVolume, VfatLongFileNamesAndFsckVfatValidation)
 
         for (std::string_view p : {f1, f2, f3})
         {
-            auto h = vol.open(p, fs::open_flags::read | fs::open_flags::write |
-                                     fs::open_flags::create);
+            auto h =
+                vol.open(p, fs::open_flags::read | fs::open_flags::write | fs::open_flags::create);
             ASSERT_TRUE(h.has_value()) << "Failed to create " << p;
-            ASSERT_TRUE(vol.write(h.value(),
-                                  std::span<const uint8_t>(
-                                      reinterpret_cast<const uint8_t*>(p.data()), p.size()))
-                            .has_value());
+            ASSERT_TRUE(
+                vol.write(h.value(), std::span<const uint8_t>(
+                                         reinterpret_cast<const uint8_t*>(p.data()), p.size()))
+                    .has_value());
             ASSERT_EQ(vol.close(h.value()), core::error::ok);
         }
 
@@ -184,7 +185,8 @@ TEST(FatVolume, VfatLongFileNamesAndFsckVfatValidation)
         ASSERT_TRUE(st.has_value());
         EXPECT_EQ(st.value().size, f1.size());
 
-        // Rename long name -> different long name, and unlink another (must not leave orphan LFN slots)
+        // Rename long name -> different long name, and unlink another (must not leave orphan LFN
+        // slots)
         ASSERT_EQ(vol.rename(f2, "/Telemetry Archive 2026/renamed_sensor_beta_final.json"),
                   core::error::ok);
         ASSERT_EQ(vol.unlink(f3), core::error::ok);
@@ -233,9 +235,8 @@ TEST(FatVolume, RenameCaseOnlyCrossDirDotDotAndCycleGuard)
 
         // 1. Case-only rename updates on-disk LFN casing
         {
-            auto h = vol.open("/ReportData.txt",
-                              fs::open_flags::write | fs::open_flags::create |
-                                  fs::open_flags::truncate);
+            auto h = vol.open("/ReportData.txt", fs::open_flags::write | fs::open_flags::create |
+                                                     fs::open_flags::truncate);
             ASSERT_TRUE(h.has_value());
             const std::array<uint8_t, 4> d = {'t', 'e', 's', 't'};
             ASSERT_TRUE(vol.write(h.value(), d).has_value());
@@ -286,7 +287,8 @@ TEST(FatVolume, RenameCaseOnlyCrossDirDotDotAndCycleGuard)
     if (std::system("command -v fsck.vfat >/dev/null 2>&1") == 0)
     {
         const int fsck_rc = std::system("fsck.vfat -n /tmp/atlas_vfat_rename_test.img");
-        EXPECT_EQ(fsck_rc, 0) << "fsck.vfat reported errors after cross-dir rename / case-only rename";
+        EXPECT_EQ(fsck_rc, 0)
+            << "fsck.vfat reported errors after cross-dir rename / case-only rename";
     }
     std::remove(img);
 }

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Mrunmoy <mrunmoy@gmail.com>
 /// @file metrics.hpp
-/// @brief Zero-allocation storage observability, latency histograms, and instrumented block decorator.
+/// @brief Zero-allocation storage observability, latency histograms, and instrumented block
+/// decorator.
 
 #pragma once
 
@@ -72,7 +73,10 @@ public:
         }
     }
 
-    [[nodiscard]] uint64_t count() const noexcept { return m_count.load(std::memory_order_relaxed); }
+    [[nodiscard]] uint64_t count() const noexcept
+    {
+        return m_count.load(std::memory_order_relaxed);
+    }
     [[nodiscard]] uint64_t total_us() const noexcept
     {
         return m_total_us.load(std::memory_order_relaxed);
@@ -139,10 +143,9 @@ struct metrics_snapshot
 
     [[nodiscard]] double write_amplification() const noexcept
     {
-        return (logical_write_bytes == 0U)
-                   ? 0.0
-                   : (static_cast<double>(physical_write_bytes) /
-                      static_cast<double>(logical_write_bytes));
+        return (logical_write_bytes == 0U) ? 0.0
+                                           : (static_cast<double>(physical_write_bytes) /
+                                              static_cast<double>(logical_write_bytes));
     }
 };
 
@@ -239,8 +242,7 @@ private:
 class scoped_latency final
 {
 public:
-    scoped_latency(const core::monotonic_clock* clk,
-                   storage_metrics* metrics,
+    scoped_latency(const core::monotonic_clock* clk, storage_metrics* metrics,
                    layer_id layer) noexcept
         : m_clk(clk)
         , m_metrics(metrics)
@@ -266,12 +268,12 @@ private:
     uint64_t m_start_us;
 };
 
-/// Zero-alloc block_device decorator recording physical I/O counts, bytes, errors, and device latency.
+/// Zero-alloc block_device decorator recording physical I/O counts, bytes, errors, and device
+/// latency.
 class instrumented_block_device final : public block::block_device
 {
 public:
-    instrumented_block_device(block::block_device& backend,
-                              storage_metrics& metrics,
+    instrumented_block_device(block::block_device& backend, storage_metrics& metrics,
                               const core::monotonic_clock* clk = nullptr) noexcept
         : m_backend(backend)
         , m_metrics(metrics)
@@ -289,8 +291,7 @@ public:
         return m_backend.is_present();
     }
 
-    [[nodiscard]] core::error read_sectors(uint64_t lba,
-                                           uint32_t count,
+    [[nodiscard]] core::error read_sectors(uint64_t lba, uint32_t count,
                                            std::span<uint8_t> out) noexcept override
     {
         const scoped_latency timer(m_clk, &m_metrics, layer_id::device);
@@ -298,9 +299,9 @@ public:
         if (err == core::error::ok)
         {
             m_metrics.physical_reads.fetch_add(1U, std::memory_order_relaxed);
-            m_metrics.physical_read_bytes.fetch_add(
-                static_cast<uint64_t>(count) * m_backend.info().sector_size,
-                std::memory_order_relaxed);
+            m_metrics.physical_read_bytes.fetch_add(static_cast<uint64_t>(count) *
+                                                        m_backend.info().sector_size,
+                                                    std::memory_order_relaxed);
         }
         else
         {
@@ -309,8 +310,7 @@ public:
         return err;
     }
 
-    [[nodiscard]] core::error write_sectors(uint64_t lba,
-                                            uint32_t count,
+    [[nodiscard]] core::error write_sectors(uint64_t lba, uint32_t count,
                                             std::span<const uint8_t> data) noexcept override
     {
         const scoped_latency timer(m_clk, &m_metrics, layer_id::device);
@@ -318,9 +318,9 @@ public:
         if (err == core::error::ok)
         {
             m_metrics.physical_writes.fetch_add(1U, std::memory_order_relaxed);
-            m_metrics.physical_write_bytes.fetch_add(
-                static_cast<uint64_t>(count) * m_backend.info().sector_size,
-                std::memory_order_relaxed);
+            m_metrics.physical_write_bytes.fetch_add(static_cast<uint64_t>(count) *
+                                                         m_backend.info().sector_size,
+                                                     std::memory_order_relaxed);
         }
         else
         {

@@ -43,7 +43,8 @@ int main()
 
     std::atomic<int> completed{0};
     auto on_complete = [](void* ctx, atlas::scheduler::request_id,
-                          atlas::scheduler::completion_result res) noexcept {
+                          atlas::scheduler::completion_result res) noexcept
+    {
         if (res.err == atlas::core::error::ok)
         {
             static_cast<std::atomic<int>*>(ctx)->fetch_add(1, std::memory_order_release);

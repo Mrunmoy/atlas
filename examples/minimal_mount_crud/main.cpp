@@ -45,9 +45,8 @@ int main()
     }
 
     // 3. Open, write, seek, and read back a file
-    auto fh = vfs.open("/data/logs/boot.txt",
-                       open_flags::read | open_flags::write | open_flags::create |
-                           open_flags::truncate);
+    auto fh = vfs.open("/data/logs/boot.txt", open_flags::read | open_flags::write |
+                                                  open_flags::create | open_flags::truncate);
     if (!fh.has_value())
     {
         std::fprintf(stderr, "open failed\n");
@@ -55,10 +54,9 @@ int main()
     }
 
     constexpr std::string_view k_initial = "header:0000\nstatus=ok\n";
-    auto written = vfs.write(fh.value(),
-                             std::span<const uint8_t>(
-                                 reinterpret_cast<const uint8_t*>(k_initial.data()),
-                                 k_initial.size()));
+    auto written = vfs.write(
+        fh.value(), std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(k_initial.data()),
+                                             k_initial.size()));
     if (!written.has_value() || written.value() != k_initial.size())
     {
         std::fprintf(stderr, "write failed\n");
@@ -73,10 +71,9 @@ int main()
         std::fprintf(stderr, "seek failed\n");
         return 1;
     }
-    auto patched = vfs.write(fh.value(),
-                             std::span<const uint8_t>(
-                                 reinterpret_cast<const uint8_t*>(k_patch.data()),
-                                 k_patch.size()));
+    auto patched = vfs.write(
+        fh.value(),
+        std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(k_patch.data()), k_patch.size()));
     if (!patched.has_value() || patched.value() != k_patch.size())
     {
         std::fprintf(stderr, "patch write failed\n");
@@ -160,15 +157,15 @@ int main()
     }
 
     // 7. Clean up: unlink file, remove empty directory, unmount
-    if (vfs.unlink("/data/logs/boot_v2.txt") != error::ok ||
-        vfs.rmdir("/data/logs") != error::ok ||
+    if (vfs.unlink("/data/logs/boot_v2.txt") != error::ok || vfs.rmdir("/data/logs") != error::ok ||
         vfs.unmount("/data") != error::ok)
     {
         std::fprintf(stderr, "cleanup/unmount failed\n");
         return 1;
     }
 
-    std::printf("[minimal_mount_crud] PASS: open/write/seek/read/stat/mkdir/readdir(%zu)/rename/unlink/rmdir\n",
+    std::printf("[minimal_mount_crud] PASS: "
+                "open/write/seek/read/stat/mkdir/readdir(%zu)/rename/unlink/rmdir\n",
                 entry_count);
     return 0;
 }

@@ -50,19 +50,22 @@ public:
         short_response_valid[cmd] = true;
     }
 
-    [[nodiscard]] ::atlas::sd::error send_command(std::uint8_t index, std::uint32_t arg,
-                                                    ::atlas::sd::response_type resp) noexcept override;
+    [[nodiscard]] ::atlas::sd::error
+    send_command(std::uint8_t index, std::uint32_t arg,
+                 ::atlas::sd::response_type resp) noexcept override;
 
     [[nodiscard]] std::uint32_t response(std::uint8_t word_index) const noexcept override;
 
     [[nodiscard]] ::atlas::sd::error set_data_clock() noexcept override;
 
-    [[nodiscard]] ::atlas::sd::error begin_read_transfer(std::uint32_t byte_count) noexcept override;
+    [[nodiscard]] ::atlas::sd::error
+    begin_read_transfer(std::uint32_t byte_count) noexcept override;
 
-    [[nodiscard]] ::atlas::sd::error complete_read_transfer(std::uint8_t* buf,
-                                                              std::uint32_t block_count) noexcept override;
+    [[nodiscard]] ::atlas::sd::error
+    complete_read_transfer(std::uint8_t* buf, std::uint32_t block_count) noexcept override;
 
-    [[nodiscard]] ::atlas::sd::error begin_write_transfer(std::uint32_t byte_count) noexcept override;
+    [[nodiscard]] ::atlas::sd::error
+    begin_write_transfer(std::uint32_t byte_count) noexcept override;
 
     [[nodiscard]] ::atlas::sd::error
     complete_write_transfer(const std::uint8_t* buf, std::uint32_t block_count) noexcept override;

@@ -34,10 +34,8 @@
 namespace
 {
 
-bool exercise_mounted_volume(const char* label,
-                             atlas::fs::filesystem_backend& backend,
-                             std::string_view mount_point,
-                             std::string_view rel_file,
+bool exercise_mounted_volume(const char* label, atlas::fs::filesystem_backend& backend,
+                             std::string_view mount_point, std::string_view rel_file,
                              std::string_view payload)
 {
     using atlas::core::error;
@@ -51,18 +49,17 @@ bool exercise_mounted_volume(const char* label,
     }
 
     const std::string full_path = std::string(mount_point) + "/" + std::string(rel_file);
-    auto hw = vfs.open(full_path,
-                       open_flags::write | open_flags::create | open_flags::truncate);
+    auto hw = vfs.open(full_path, open_flags::write | open_flags::create | open_flags::truncate);
     if (!hw.has_value())
     {
         std::fprintf(stderr, "FAIL [%s]: open for write failed\n", label);
         return false;
     }
-    auto nw = vfs.write(hw.value(),
-                        std::span<const uint8_t>(
-                            reinterpret_cast<const uint8_t*>(payload.data()), payload.size()));
-    if (!nw.has_value() || nw.value() != payload.size() ||
-        vfs.sync(hw.value()) != error::ok || vfs.close(hw.value()) != error::ok)
+    auto nw = vfs.write(
+        hw.value(),
+        std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(payload.data()), payload.size()));
+    if (!nw.has_value() || nw.value() != payload.size() || vfs.sync(hw.value()) != error::ok ||
+        vfs.close(hw.value()) != error::ok)
     {
         std::fprintf(stderr, "FAIL [%s]: write/sync/close failed\n", label);
         return false;
@@ -86,12 +83,9 @@ bool exercise_mounted_volume(const char* label,
 
     const auto caps = backend.capabilities();
     const std::string_view fs_name = caps.fs_name.empty() ? "unknown" : caps.fs_name;
-    std::printf("  [PASS] %-12s fs_name=%-8.*s stable_file_id=%s bytes=%zu\n",
-                label,
-                static_cast<int>(fs_name.size()),
-                fs_name.data(),
-                caps.supports_stable_file_id ? "yes" : "no",
-                nr.value());
+    std::printf("  [PASS] %-12s fs_name=%-8.*s stable_file_id=%s bytes=%zu\n", label,
+                static_cast<int>(fs_name.size()), fs_name.data(),
+                caps.supports_stable_file_id ? "yes" : "no", nr.value());
 
     return vfs.unmount(mount_point) == error::ok;
 }

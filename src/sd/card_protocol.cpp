@@ -5,7 +5,6 @@
 /// @brief SD 2.0 card init and block I/O sequencing (SD Physical Layer Simplified Spec v2.0).
 
 #include "atlas/sd/card.hpp"
-
 #include "atlas/sd/csd.hpp"
 
 namespace atlas::sd
@@ -32,7 +31,8 @@ constexpr std::uint8_t k_acmd41 = 41;
 // Matches the proven F407 host polling budget (not a wall-clock ms timeout).
 constexpr std::uint32_t k_cmd_timeout = 500000;
 
-[[nodiscard]] std::uint32_t block_to_addr(const card_state& state, const std::uint32_t block) noexcept
+[[nodiscard]] std::uint32_t block_to_addr(const card_state& state,
+                                          const std::uint32_t block) noexcept
 {
     if (state.info.high_capacity)
     {
@@ -42,8 +42,8 @@ constexpr std::uint32_t k_cmd_timeout = 500000;
 }
 
 [[nodiscard]] error send_app_command(host_controller& host, const std::uint32_t rca,
-                                          const std::uint8_t acmd_index, const std::uint32_t arg,
-                                          const response_type resp) noexcept
+                                     const std::uint8_t acmd_index, const std::uint32_t arg,
+                                     const response_type resp) noexcept
 {
     const error err = host.send_command(k_cmd55, rca << 16, response_type::short_r);
     if (err != error::ok)
@@ -58,8 +58,7 @@ constexpr std::uint32_t k_cmd_timeout = 500000;
 {
     for (std::uint32_t attempt = 0; attempt < k_cmd_timeout; ++attempt)
     {
-        const error err =
-            host.send_command(k_cmd13, state.info.rca << 16, response_type::short_r);
+        const error err = host.send_command(k_cmd13, state.info.rca << 16, response_type::short_r);
         if (err != error::ok)
         {
             return err;
@@ -181,7 +180,7 @@ error initialize_card(host_controller& host, card_state& state) noexcept
 }
 
 error read_block(host_controller& host, const card_state& state, const std::uint32_t block,
-                      std::uint8_t* buf) noexcept
+                 std::uint8_t* buf) noexcept
 {
     if (!state.present || buf == nullptr)
     {
@@ -213,7 +212,7 @@ error read_block(host_controller& host, const card_state& state, const std::uint
 }
 
 error write_block(host_controller& host, const card_state& state, const std::uint32_t block,
-                       const std::uint8_t* buf) noexcept
+                  const std::uint8_t* buf) noexcept
 {
     if (!state.present || buf == nullptr)
     {
@@ -246,7 +245,7 @@ error write_block(host_controller& host, const card_state& state, const std::uin
 }
 
 error read_blocks(host_controller& host, const card_state& state, const std::uint32_t block,
-                       std::uint8_t* buf, const std::uint32_t count) noexcept
+                  std::uint8_t* buf, const std::uint32_t count) noexcept
 {
     if (!state.present || buf == nullptr)
     {
@@ -285,7 +284,7 @@ error read_blocks(host_controller& host, const card_state& state, const std::uin
 }
 
 error write_blocks(host_controller& host, const card_state& state, const std::uint32_t block,
-                        const std::uint8_t* buf, const std::uint32_t count) noexcept
+                   const std::uint8_t* buf, const std::uint32_t count) noexcept
 {
     if (!state.present || buf == nullptr)
     {

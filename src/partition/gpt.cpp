@@ -35,10 +35,8 @@ struct parsed_header
     uint32_t entries_crc32{0U};
 };
 
-[[nodiscard]] bool validate_gpt_header(std::span<const uint8_t> sec,
-                                       uint64_t expected_lba,
-                                       uint64_t disk_sectors,
-                                       parsed_header& out) noexcept
+[[nodiscard]] bool validate_gpt_header(std::span<const uint8_t> sec, uint64_t expected_lba,
+                                       uint64_t disk_sectors, parsed_header& out) noexcept
 {
     if (sec.size() < k_sector_size)
     {
@@ -97,10 +95,9 @@ struct parsed_header
     return true;
 }
 
-[[nodiscard]] core::result<std::size_t> read_from_header(
-    block::block_device& dev,
-    const parsed_header& hdr,
-    std::span<gpt_partition_entry> out_entries) noexcept
+[[nodiscard]] core::result<std::size_t>
+read_from_header(block::block_device& dev, const parsed_header& hdr,
+                 std::span<gpt_partition_entry> out_entries) noexcept
 {
     const uint64_t array_bytes =
         static_cast<uint64_t>(hdr.num_entries) * static_cast<uint64_t>(hdr.entry_size);
@@ -118,9 +115,11 @@ struct parsed_header
         {
             return err;
         }
-        const std::size_t chunk =
-            (remaining_bytes < k_sector_size) ? static_cast<std::size_t>(remaining_bytes) : k_sector_size;
-        running_crc = core::crc32_ieee_update(running_crc, std::span<const uint8_t>(sec.data(), chunk));
+        const std::size_t chunk = (remaining_bytes < k_sector_size)
+                                      ? static_cast<std::size_t>(remaining_bytes)
+                                      : k_sector_size;
+        running_crc =
+            core::crc32_ieee_update(running_crc, std::span<const uint8_t>(sec.data(), chunk));
         remaining_bytes -= chunk;
 
         // Parse entries aligned within 512B sectors (standard 128B or 256B/512B entry sizes)
@@ -198,28 +197,23 @@ void synthesize_v4_guid(uint64_t seed, uint64_t salt, guid_t& out) noexcept
     out[8] = static_cast<uint8_t>((out[8] & 0x3FU) | 0x80U);
 }
 
-void build_gpt_header_sector(std::span<uint8_t, k_sector_size> sec,
-                             uint64_t my_lba,
-                             uint64_t alt_lba,
-                             uint64_t first_usable,
-                             uint64_t last_usable,
-                             const guid_t& disk_guid,
-                             uint64_t entries_lba,
+void build_gpt_header_sector(std::span<uint8_t, k_sector_size> sec, uint64_t my_lba,
+                             uint64_t alt_lba, uint64_t first_usable, uint64_t last_usable,
+                             const guid_t& disk_guid, uint64_t entries_lba,
                              uint32_t entries_crc) noexcept
 {
     std::memset(sec.data(), 0, sec.size());
     std::memcpy(sec.data(), k_gpt_sig.data(), k_gpt_sig.size());
-    const bool ok =
-        core::store_le32(sec, 8U, k_gpt_revision) == core::error::ok &&
-        core::store_le32(sec, 12U, k_gpt_header_size) == core::error::ok &&
-        core::store_le64(sec, 24U, my_lba) == core::error::ok &&
-        core::store_le64(sec, 32U, alt_lba) == core::error::ok &&
-        core::store_le64(sec, 40U, first_usable) == core::error::ok &&
-        core::store_le64(sec, 48U, last_usable) == core::error::ok &&
-        core::store_le64(sec, 72U, entries_lba) == core::error::ok &&
-        core::store_le32(sec, 80U, k_gpt_entry_count) == core::error::ok &&
-        core::store_le32(sec, 84U, k_gpt_entry_size) == core::error::ok &&
-        core::store_le32(sec, 88U, entries_crc) == core::error::ok;
+    const bool ok = core::store_le32(sec, 8U, k_gpt_revision) == core::error::ok &&
+                    core::store_le32(sec, 12U, k_gpt_header_size) == core::error::ok &&
+                    core::store_le64(sec, 24U, my_lba) == core::error::ok &&
+                    core::store_le64(sec, 32U, alt_lba) == core::error::ok &&
+                    core::store_le64(sec, 40U, first_usable) == core::error::ok &&
+                    core::store_le64(sec, 48U, last_usable) == core::error::ok &&
+                    core::store_le64(sec, 72U, entries_lba) == core::error::ok &&
+                    core::store_le32(sec, 80U, k_gpt_entry_count) == core::error::ok &&
+                    core::store_le32(sec, 84U, k_gpt_entry_size) == core::error::ok &&
+                    core::store_le32(sec, 88U, entries_crc) == core::error::ok;
     if (!ok)
     {
         return;
@@ -241,7 +235,8 @@ core::result<std::size_t> read_gpt_partitions(block::block_device& dev,
                                               bool* used_backup) noexcept
 {
     const block::block_device_info bi = dev.info();
-    if (bi.sector_size != k_sector_size || bi.sector_count < k_gpt_first_usable_lba + k_gpt_backup_reserved_sectors + 1U)
+    if (bi.sector_size != k_sector_size ||
+        bi.sector_count < k_gpt_first_usable_lba + k_gpt_backup_reserved_sectors + 1U)
     {
         return core::error::invalid_argument;
     }
@@ -297,7 +292,8 @@ core::result<partition_extent> find_gpt_partition_by_type(block::block_device& d
     {
         if (entries[i].type_guid == type_guid)
         {
-            if (entries[i].last_lba < entries[i].first_lba || entries[i].last_lba >= bi.sector_count)
+            if (entries[i].last_lba < entries[i].first_lba ||
+                entries[i].last_lba >= bi.sector_count)
             {
                 return core::error::corrupt_metadata;
             }
@@ -375,8 +371,9 @@ core::error write_single_partition_gpt(block::block_device& dev,
     // 3. Write Primary & Backup Entry Arrays
     for (uint32_t s = 0U; s < k_gpt_array_sectors; ++s)
     {
-        const std::span<const uint8_t> payload = (s == 0U) ? std::span<const uint8_t>(first_entry_sec)
-                                                           : std::span<const uint8_t>(zero_sec);
+        const std::span<const uint8_t> payload = (s == 0U)
+                                                     ? std::span<const uint8_t>(first_entry_sec)
+                                                     : std::span<const uint8_t>(zero_sec);
         const core::error e_pri = dev.write_sectors(2U + s, 1U, payload);
         if (e_pri != core::error::ok)
         {

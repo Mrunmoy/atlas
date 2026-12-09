@@ -18,10 +18,8 @@ public:
     static constexpr std::uint32_t k_unix_epoch_offset = 2082844800U;
     static constexpr std::uint32_t k_fallback = 0xC0000000U;
 
-    [[nodiscard]] static std::uint32_t from_calendar(std::uint16_t year,
-                                                     std::uint8_t month,
-                                                     std::uint8_t day,
-                                                     std::uint8_t hours,
+    [[nodiscard]] static std::uint32_t from_calendar(std::uint16_t year, std::uint8_t month,
+                                                     std::uint8_t day, std::uint8_t hours,
                                                      std::uint8_t minutes,
                                                      std::uint8_t seconds) noexcept;
 

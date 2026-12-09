@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Mrunmoy <mrunmoy@gmail.com>
 /// @file rtos_adapters.hpp
-/// @brief Optional zero-allocation RTOS adapters for Bare-Metal, FreeRTOS, ThreadX, Zephyr, and Elysium.
+/// @brief Optional zero-allocation RTOS adapters for Bare-Metal, FreeRTOS, ThreadX, Zephyr, and
+/// Elysium.
 
 #pragma once
 
@@ -13,6 +14,7 @@
 
 #if defined(ATLAS_ADAPTER_FREERTOS)
 #include <FreeRTOS.h>
+
 #include <semphr.h>
 #include <task.h>
 #endif
@@ -323,8 +325,7 @@ public:
         };
     }
 
-    [[nodiscard]] core::error read_sectors(uint64_t lba,
-                                           uint32_t count,
+    [[nodiscard]] core::error read_sectors(uint64_t lba, uint32_t count,
                                            std::span<uint8_t> out) noexcept override
     {
         return (disk_access_read(m_pdrv, out.data(), static_cast<uint32_t>(lba), count) == 0)
@@ -332,8 +333,7 @@ public:
                    : core::error::io_error;
     }
 
-    [[nodiscard]] core::error write_sectors(uint64_t lba,
-                                            uint32_t count,
+    [[nodiscard]] core::error write_sectors(uint64_t lba, uint32_t count,
                                             std::span<const uint8_t> data) noexcept override
     {
         return (disk_access_write(m_pdrv, data.data(), static_cast<uint32_t>(lba), count) == 0)
@@ -355,7 +355,8 @@ private:
 };
 #endif
 
-/// Generic C-callback block_device adapter (bridges legacy Elysium/FatFs/vendor drivers into Atlas).
+/// Generic C-callback block_device adapter (bridges legacy Elysium/FatFs/vendor drivers into
+/// Atlas).
 struct c_block_vtable
 {
     void* ctx{nullptr};
@@ -382,8 +383,7 @@ public:
         };
     }
 
-    [[nodiscard]] core::error read_sectors(uint64_t lba,
-                                           uint32_t count,
+    [[nodiscard]] core::error read_sectors(uint64_t lba, uint32_t count,
                                            std::span<uint8_t> out) noexcept override
     {
         if (m_vt.read == nullptr)
@@ -394,8 +394,7 @@ public:
                                                                   : core::error::io_error;
     }
 
-    [[nodiscard]] core::error write_sectors(uint64_t lba,
-                                            uint32_t count,
+    [[nodiscard]] core::error write_sectors(uint64_t lba, uint32_t count,
                                             std::span<const uint8_t> data) noexcept override
     {
         if (m_vt.write == nullptr)

@@ -37,7 +37,8 @@ struct card_state
                                 std::uint8_t* buf, std::uint32_t count) noexcept;
 
 /// @brief WRITE_MULTIPLE_BLOCK (CMD25) + STOP_TRANSMISSION (CMD12).
-[[nodiscard]] error write_blocks(host_controller& host, const card_state& state, std::uint32_t block,
-                                 const std::uint8_t* buf, std::uint32_t count) noexcept;
+[[nodiscard]] error write_blocks(host_controller& host, const card_state& state,
+                                 std::uint32_t block, const std::uint8_t* buf,
+                                 std::uint32_t count) noexcept;
 
 } // namespace atlas::sd

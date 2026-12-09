@@ -17,8 +17,7 @@ namespace atlas::core
 
 [[nodiscard]] constexpr uint16_t read_le16_unchecked(const uint8_t* p) noexcept
 {
-    return static_cast<uint16_t>(static_cast<uint16_t>(p[0]) |
-                                 (static_cast<uint16_t>(p[1]) << 8U));
+    return static_cast<uint16_t>(static_cast<uint16_t>(p[0]) | (static_cast<uint16_t>(p[1]) << 8U));
 }
 
 [[nodiscard]] constexpr uint32_t read_le32_unchecked(const uint8_t* p) noexcept
@@ -35,8 +34,7 @@ namespace atlas::core
 
 [[nodiscard]] constexpr uint16_t read_be16_unchecked(const uint8_t* p) noexcept
 {
-    return static_cast<uint16_t>((static_cast<uint16_t>(p[0]) << 8U) |
-                                 static_cast<uint16_t>(p[1]));
+    return static_cast<uint16_t>((static_cast<uint16_t>(p[0]) << 8U) | static_cast<uint16_t>(p[1]));
 }
 
 [[nodiscard]] constexpr uint32_t read_be32_unchecked(const uint8_t* p) noexcept
@@ -111,8 +109,7 @@ namespace atlas::core
     return read_be64_unchecked(buf.data() + offset);
 }
 
-[[nodiscard]] inline error store_le16(std::span<uint8_t> buf,
-                                      std::size_t offset,
+[[nodiscard]] inline error store_le16(std::span<uint8_t> buf, std::size_t offset,
                                       uint16_t val) noexcept
 {
     if (offset > buf.size() || buf.size() - offset < 2U)
@@ -124,8 +121,7 @@ namespace atlas::core
     return error::ok;
 }
 
-[[nodiscard]] inline error store_le32(std::span<uint8_t> buf,
-                                      std::size_t offset,
+[[nodiscard]] inline error store_le32(std::span<uint8_t> buf, std::size_t offset,
                                       uint32_t val) noexcept
 {
     if (offset > buf.size() || buf.size() - offset < 4U)
@@ -139,8 +135,7 @@ namespace atlas::core
     return error::ok;
 }
 
-[[nodiscard]] inline error store_le64(std::span<uint8_t> buf,
-                                      std::size_t offset,
+[[nodiscard]] inline error store_le64(std::span<uint8_t> buf, std::size_t offset,
                                       uint64_t val) noexcept
 {
     if (offset > buf.size() || buf.size() - offset < 8U)
@@ -154,8 +149,7 @@ namespace atlas::core
     return error::ok;
 }
 
-[[nodiscard]] inline error store_be16(std::span<uint8_t> buf,
-                                      std::size_t offset,
+[[nodiscard]] inline error store_be16(std::span<uint8_t> buf, std::size_t offset,
                                       uint16_t val) noexcept
 {
     if (offset > buf.size() || buf.size() - offset < 2U)
@@ -167,8 +161,7 @@ namespace atlas::core
     return error::ok;
 }
 
-[[nodiscard]] inline error store_be32(std::span<uint8_t> buf,
-                                      std::size_t offset,
+[[nodiscard]] inline error store_be32(std::span<uint8_t> buf, std::size_t offset,
                                       uint32_t val) noexcept
 {
     if (offset > buf.size() || buf.size() - offset < 4U)
@@ -182,8 +175,7 @@ namespace atlas::core
     return error::ok;
 }
 
-[[nodiscard]] inline error store_be64(std::span<uint8_t> buf,
-                                      std::size_t offset,
+[[nodiscard]] inline error store_be64(std::span<uint8_t> buf, std::size_t offset,
                                       uint64_t val) noexcept
 {
     if (offset > buf.size() || buf.size() - offset < 8U)

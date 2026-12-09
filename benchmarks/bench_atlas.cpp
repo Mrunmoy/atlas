@@ -37,8 +37,7 @@ double measure_us(Fn&& fn)
 class latency_counting_device final : public atlas::block::block_device
 {
 public:
-    latency_counting_device(atlas::block::block_device& inner,
-                            uint32_t read_us,
+    latency_counting_device(atlas::block::block_device& inner, uint32_t read_us,
                             uint32_t write_us) noexcept
         : m_inner(inner)
         , m_read_us(read_us)
@@ -63,8 +62,7 @@ public:
         return m_inner.is_present();
     }
 
-    [[nodiscard]] atlas::core::error read_sectors(uint64_t lba,
-                                                  uint32_t count,
+    [[nodiscard]] atlas::core::error read_sectors(uint64_t lba, uint32_t count,
                                                   std::span<uint8_t> out) noexcept override
     {
         reads += count;
@@ -72,8 +70,7 @@ public:
         return m_inner.read_sectors(lba, count, out);
     }
 
-    [[nodiscard]] atlas::core::error write_sectors(uint64_t lba,
-                                                   uint32_t count,
+    [[nodiscard]] atlas::core::error write_sectors(uint64_t lba, uint32_t count,
                                                    std::span<const uint8_t> data) noexcept override
     {
         writes += count;
@@ -101,34 +98,38 @@ void bench_backend(const char* label, atlas::fs::filesystem_backend& backend, in
     std::array<uint8_t, 1024> buf{};
     buf.fill(0xA5U);
 
-    const double write_us = measure_us([&]() {
-        auto h = backend.open("/BENCH.BIN", atlas::fs::open_flags::write |
-                                                atlas::fs::open_flags::create |
-                                                atlas::fs::open_flags::truncate);
-        if (!h.has_value())
+    const double write_us = measure_us(
+        [&]()
         {
-            return;
-        }
-        for (int i = 0; i < iterations; ++i)
-        {
-            (void)backend.write(h.value(), buf);
-        }
-        (void)backend.sync_file(h.value());
-        (void)backend.close(h.value());
-    });
+            auto h = backend.open("/BENCH.BIN", atlas::fs::open_flags::write |
+                                                    atlas::fs::open_flags::create |
+                                                    atlas::fs::open_flags::truncate);
+            if (!h.has_value())
+            {
+                return;
+            }
+            for (int i = 0; i < iterations; ++i)
+            {
+                (void)backend.write(h.value(), buf);
+            }
+            (void)backend.sync_file(h.value());
+            (void)backend.close(h.value());
+        });
 
-    const double read_us = measure_us([&]() {
-        auto h = backend.open("/BENCH.BIN", atlas::fs::open_flags::read);
-        if (!h.has_value())
+    const double read_us = measure_us(
+        [&]()
         {
-            return;
-        }
-        for (int i = 0; i < iterations; ++i)
-        {
-            (void)backend.read(h.value(), buf);
-        }
-        (void)backend.close(h.value());
-    });
+            auto h = backend.open("/BENCH.BIN", atlas::fs::open_flags::read);
+            if (!h.has_value())
+            {
+                return;
+            }
+            for (int i = 0; i < iterations; ++i)
+            {
+                (void)backend.read(h.value(), buf);
+            }
+            (void)backend.close(h.value());
+        });
 
     const double total_mb = (static_cast<double>(iterations) * 1024.0) / (1024.0 * 1024.0);
     const double write_mbps = total_mb / (write_us / 1e6);
@@ -138,15 +139,15 @@ void bench_backend(const char* label, atlas::fs::filesystem_backend& backend, in
                 write_mbps, read_us, read_mbps);
 }
 
-void bench_hot_workload_with_sd_latency(const char* label,
-                                        atlas::fs::filesystem_backend& backend,
+void bench_hot_workload_with_sd_latency(const char* label, atlas::fs::filesystem_backend& backend,
                                         latency_counting_device& ldev)
 {
     ldev.reset_counters();
     std::array<uint8_t, 512> buf{};
     buf.fill(0x5AU);
 
-    // 64 repeated hot-file small writes + 256 hot-file reads (typical embedded config/telemetry loop)
+    // 64 repeated hot-file small writes + 256 hot-file reads (typical embedded config/telemetry
+    // loop)
     auto h = backend.open("/HOT.DAT", atlas::fs::open_flags::read | atlas::fs::open_flags::write |
                                           atlas::fs::open_flags::create |
                                           atlas::fs::open_flags::truncate);
@@ -253,7 +254,8 @@ int main()
     }
 
     // 4. Realistic SD/Flash latency model (read=150 us/sector, write=600 us/sector)
-    std::printf("\n### Simulated SD/Flash Hot-File Workload (64 writes + 256 reads, 150us R / 600us W)\n\n");
+    std::printf("\n### Simulated SD/Flash Hot-File Workload (64 writes + 256 reads, 150us R / "
+                "600us W)\n\n");
     std::printf("| Backend / Cache | Phys Reads | Phys Writes | Write Amp | Sim Media Time |\n");
     std::printf("|---|---:|---:|---:|---:|\n");
     {
@@ -292,7 +294,8 @@ int main()
     }
 
     // 5. Standard-profile bounded_heap fragmentation & exhaustion measurement
-    std::printf("\n### Standard-Profile `bounded_heap` (16 KiB arena) Fragmentation & Exhaustion\n\n");
+    std::printf(
+        "\n### Standard-Profile `bounded_heap` (16 KiB arena) Fragmentation & Exhaustion\n\n");
     {
         std::array<uint8_t, 16384U> arena{};
         atlas::compat::bounded_heap heap(arena);

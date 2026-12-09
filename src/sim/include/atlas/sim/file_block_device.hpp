@@ -35,8 +35,7 @@ public:
     }
 
     /// Open or create a file-backed (optionally sparse) disk image of `sector_count` sectors.
-    [[nodiscard]] core::error open_or_create(const char* path,
-                                             uint64_t sector_count,
+    [[nodiscard]] core::error open_or_create(const char* path, uint64_t sector_count,
                                              uint32_t sector_size = 512U,
                                              bool read_only = false) noexcept
     {
@@ -103,8 +102,7 @@ public:
         return m_fd >= 0;
     }
 
-    [[nodiscard]] core::error read_sectors(uint64_t lba,
-                                           uint32_t count,
+    [[nodiscard]] core::error read_sectors(uint64_t lba, uint32_t count,
                                            std::span<uint8_t> out) noexcept override
     {
         if (m_fd < 0)
@@ -142,8 +140,7 @@ public:
         return core::error::ok;
     }
 
-    [[nodiscard]] core::error write_sectors(uint64_t lba,
-                                            uint32_t count,
+    [[nodiscard]] core::error write_sectors(uint64_t lba, uint32_t count,
                                             std::span<const uint8_t> data) noexcept override
     {
         if (m_fd < 0)

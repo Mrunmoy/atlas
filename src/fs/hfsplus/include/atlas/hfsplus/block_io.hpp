@@ -19,9 +19,7 @@ namespace atlas::hfsplus
 class block_io
 {
 public:
-    void bind(block_device* dev,
-              std::uint32_t block_size,
-              std::uint64_t volume_byte_offset = 0U,
+    void bind(block_device* dev, std::uint32_t block_size, std::uint64_t volume_byte_offset = 0U,
               hfsplus_arena* arena = nullptr);
 
     void set_arena(hfsplus_arena* arena) noexcept
@@ -64,17 +62,13 @@ public:
         return m_volume_byte_offset;
     }
 
-    [[nodiscard]] std::int32_t read_block(std::uint32_t abn,
-                                          std::uint8_t* buf,
+    [[nodiscard]] std::int32_t read_block(std::uint32_t abn, std::uint8_t* buf,
                                           std::uint32_t bytes);
-    [[nodiscard]] std::int32_t write_block(std::uint32_t abn,
-                                           const std::uint8_t* buf,
+    [[nodiscard]] std::int32_t write_block(std::uint32_t abn, const std::uint8_t* buf,
                                            std::uint32_t bytes);
-    [[nodiscard]] std::int32_t read_bytes(std::uint64_t byte_offset,
-                                          std::uint8_t* buf,
+    [[nodiscard]] std::int32_t read_bytes(std::uint64_t byte_offset, std::uint8_t* buf,
                                           std::uint32_t len);
-    [[nodiscard]] std::int32_t write_bytes(std::uint64_t byte_offset,
-                                           const std::uint8_t* buf,
+    [[nodiscard]] std::int32_t write_bytes(std::uint64_t byte_offset, const std::uint8_t* buf,
                                            std::uint32_t len);
 
     [[nodiscard]] std::uint8_t* sector_scratch() noexcept

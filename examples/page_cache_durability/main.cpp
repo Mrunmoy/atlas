@@ -35,18 +35,19 @@ public:
         return m_inner.info();
     }
 
-    [[nodiscard]] bool is_present() const noexcept override { return m_inner.is_present(); }
+    [[nodiscard]] bool is_present() const noexcept override
+    {
+        return m_inner.is_present();
+    }
 
-    [[nodiscard]] atlas::core::error read_sectors(uint64_t lba,
-                                                  uint32_t count,
+    [[nodiscard]] atlas::core::error read_sectors(uint64_t lba, uint32_t count,
                                                   std::span<uint8_t> out) noexcept override
     {
         ++reads;
         return m_inner.read_sectors(lba, count, out);
     }
 
-    [[nodiscard]] atlas::core::error write_sectors(uint64_t lba,
-                                                   uint32_t count,
+    [[nodiscard]] atlas::core::error write_sectors(uint64_t lba, uint32_t count,
                                                    std::span<const uint8_t> data) noexcept override
     {
         ++writes;
@@ -100,11 +101,12 @@ int main()
         return 1;
     }
 
-    // 3. Write-back buffering: write 2 KiB (4 pages) and verify dirty pages stay buffered until sync
-    auto hw = vfs.open("/cached/telemetry.bin",
-                       open_flags::read | open_flags::write | open_flags::create |
-                           open_flags::truncate,
-                       atlas::vfs::share_mode::read_write);
+    // 3. Write-back buffering: write 2 KiB (4 pages) and verify dirty pages stay buffered until
+    // sync
+    auto hw =
+        vfs.open("/cached/telemetry.bin",
+                 open_flags::read | open_flags::write | open_flags::create | open_flags::truncate,
+                 atlas::vfs::share_mode::read_write);
     if (!hw.has_value())
     {
         std::fprintf(stderr, "open writer failed\n");
@@ -126,9 +128,9 @@ int main()
     }
 
     const auto st_dirty = page_cache.stats();
-    std::printf("[page_cache_durability] after write_back write: dirty_pages=%zu dev_writes_delta=%llu\n",
-                st_dirty.dirty_pages,
-                static_cast<unsigned long long>(dev.writes - dev_writes_before));
+    std::printf(
+        "[page_cache_durability] after write_back write: dirty_pages=%zu dev_writes_delta=%llu\n",
+        st_dirty.dirty_pages, static_cast<unsigned long long>(dev.writes - dev_writes_before));
     if (st_dirty.dirty_pages == 0U)
     {
         std::fprintf(stderr, "expected dirty pages in write_back mode\n");
@@ -136,8 +138,8 @@ int main()
     }
 
     // 4. Cache coherence: second reader handle sees dirty buffered bytes immediately via cache hit
-    auto hr = vfs.open("/cached/telemetry.bin", open_flags::read,
-                       atlas::vfs::share_mode::read_write);
+    auto hr =
+        vfs.open("/cached/telemetry.bin", open_flags::read, atlas::vfs::share_mode::read_write);
     if (!hr.has_value())
     {
         std::fprintf(stderr, "open reader failed\n");
@@ -170,17 +172,18 @@ int main()
         return 1;
     }
     const auto st_synced = page_cache.stats();
-    std::printf("[page_cache_durability] after sync_file: dirty_pages=%zu writebacks=%llu dev_syncs=%llu\n",
-                st_synced.dirty_pages,
-                static_cast<unsigned long long>(st_synced.writebacks),
-                static_cast<unsigned long long>(dev.syncs));
+    std::printf(
+        "[page_cache_durability] after sync_file: dirty_pages=%zu writebacks=%llu dev_syncs=%llu\n",
+        st_synced.dirty_pages, static_cast<unsigned long long>(st_synced.writebacks),
+        static_cast<unsigned long long>(dev.syncs));
     if (st_synced.dirty_pages != 0U || st_synced.writebacks == 0U)
     {
         std::fprintf(stderr, "expected dirty pages flushed on sync\n");
         return 1;
     }
 
-    // 6. Switch policy to write_through and verify immediate persistence with zero lingering dirty pages
+    // 6. Switch policy to write_through and verify immediate persistence with zero lingering dirty
+    // pages
     page_cache.set_policy(cache_policy::write_through);
     std::array<uint8_t, 512U> patch{};
     patch.fill(0xA5U);
@@ -206,6 +209,7 @@ int main()
         return 1;
     }
 
-    std::printf("[page_cache_durability] PASS: write_back, coherence, sync_file, write_through, sync_all\n");
+    std::printf("[page_cache_durability] PASS: write_back, coherence, sync_file, write_through, "
+                "sync_all\n");
     return 0;
 }

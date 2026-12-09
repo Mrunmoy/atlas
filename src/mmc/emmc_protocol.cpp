@@ -27,8 +27,7 @@ namespace
     return (reinterpret_cast<std::uintptr_t>(ptr) % static_cast<std::uintptr_t>(alignment)) == 0U;
 }
 
-[[nodiscard]] bool supports_hs200_voltage(const mmc_host_capabilities& caps,
-                                          uint8_t device_type,
+[[nodiscard]] bool supports_hs200_voltage(const mmc_host_capabilities& caps, uint8_t device_type,
                                           signal_voltage& out_voltage) noexcept
 {
     if (caps.supports_1v8 && (device_type & device_type_bits::hs200_200mhz_1v8) != 0U)
@@ -44,8 +43,7 @@ namespace
     return false;
 }
 
-[[nodiscard]] bool supports_hs400_voltage(const mmc_host_capabilities& caps,
-                                          uint8_t device_type,
+[[nodiscard]] bool supports_hs400_voltage(const mmc_host_capabilities& caps, uint8_t device_type,
                                           signal_voltage& out_voltage) noexcept
 {
     if (caps.supports_1v8 && (device_type & device_type_bits::hs400_200mhz_1v8) != 0U)
@@ -138,8 +136,8 @@ core::error emmc_protocol::init() noexcept
     // 1. CMD0: GO_IDLE_STATE
     mmc_response resp{};
     {
-        const mmc_command cmd0{
-            command_index::go_idle_state, 0U, response_type::none, m_config.cmd_timeout_ms};
+        const mmc_command cmd0{command_index::go_idle_state, 0U, response_type::none,
+                               m_config.cmd_timeout_ms};
         err = m_host.send_command(cmd0, resp);
         if (err != core::error::ok)
         {
@@ -154,10 +152,8 @@ core::error emmc_protocol::init() noexcept
         bool ready = false;
         for (uint32_t attempt = 0U; attempt < max_attempts; ++attempt)
         {
-            const mmc_command cmd1{command_index::send_op_cond,
-                                   ocr_bits::default_host_ocr,
-                                   response_type::r3,
-                                   m_config.cmd_timeout_ms};
+            const mmc_command cmd1{command_index::send_op_cond, ocr_bits::default_host_ocr,
+                                   response_type::r3, m_config.cmd_timeout_ms};
             resp = {};
             err = m_host.send_command(cmd1, resp);
             if (err != core::error::ok)
@@ -182,8 +178,8 @@ core::error emmc_protocol::init() noexcept
 
     // 3. CMD2: ALL_SEND_CID (READY -> IDENT)
     {
-        const mmc_command cmd2{
-            command_index::all_send_cid, 0U, response_type::r2, m_config.cmd_timeout_ms};
+        const mmc_command cmd2{command_index::all_send_cid, 0U, response_type::r2,
+                               m_config.cmd_timeout_ms};
         resp = {};
         err = m_host.send_command(cmd2, resp);
         if (err != core::error::ok)
@@ -196,8 +192,8 @@ core::error emmc_protocol::init() noexcept
     // 4. CMD3: SET_RELATIVE_ADDR (IDENT -> STBY)
     const uint32_t rca_arg = static_cast<uint32_t>(m_config.rca) << 16U;
     {
-        const mmc_command cmd3{
-            command_index::set_relative_addr, rca_arg, response_type::r1, m_config.cmd_timeout_ms};
+        const mmc_command cmd3{command_index::set_relative_addr, rca_arg, response_type::r1,
+                               m_config.cmd_timeout_ms};
         err = send_cmd_checked(cmd3, resp);
         if (err != core::error::ok)
         {
@@ -207,8 +203,8 @@ core::error emmc_protocol::init() noexcept
 
     // 5. CMD9: SEND_CSD (in STBY)
     {
-        const mmc_command cmd9{
-            command_index::send_csd, rca_arg, response_type::r2, m_config.cmd_timeout_ms};
+        const mmc_command cmd9{command_index::send_csd, rca_arg, response_type::r2,
+                               m_config.cmd_timeout_ms};
         resp = {};
         err = m_host.send_command(cmd9, resp);
         if (err != core::error::ok)
@@ -220,8 +216,8 @@ core::error emmc_protocol::init() noexcept
 
     // 6. CMD7: SELECT_CARD (STBY -> TRAN)
     {
-        const mmc_command cmd7{
-            command_index::select_card, rca_arg, response_type::r1b, m_config.cmd_timeout_ms};
+        const mmc_command cmd7{command_index::select_card, rca_arg, response_type::r1b,
+                               m_config.cmd_timeout_ms};
         err = send_cmd_checked(cmd7, resp);
         if (err != core::error::ok)
         {
@@ -232,8 +228,8 @@ core::error emmc_protocol::init() noexcept
     // 7. CMD8: SEND_EXT_CSD (512-byte read in TRAN)
     {
         alignas(16) std::array<uint8_t, kExtCsdSize> raw_ext_csd{};
-        const mmc_command cmd8{
-            command_index::send_ext_csd, 0U, response_type::r1, m_config.cmd_timeout_ms};
+        const mmc_command cmd8{command_index::send_ext_csd, 0U, response_type::r1,
+                               m_config.cmd_timeout_ms};
         mmc_data data{};
         data.read_buffer = raw_ext_csd;
         data.block_size = static_cast<uint32_t>(kExtCsdSize);
@@ -260,8 +256,8 @@ core::error emmc_protocol::init() noexcept
     // For byte-addressed (<= 2 GiB) devices, explicitly set 512-byte block length.
     if (!m_sector_addressed)
     {
-        const mmc_command cmd16{
-            command_index::set_blocklen, kSectorSize, response_type::r1, m_config.cmd_timeout_ms};
+        const mmc_command cmd16{command_index::set_blocklen, kSectorSize, response_type::r1,
+                                m_config.cmd_timeout_ms};
         err = send_cmd_checked(cmd16, resp);
         if (err != core::error::ok)
         {
@@ -343,8 +339,8 @@ core::error emmc_protocol::negotiate_bus_and_timing(bus_width target_width,
         }
         m_voltage = chosen_voltage;
 
-        err = switch_ext_csd(ext_csd_offset::bus_width,
-                             static_cast<uint8_t>(bus_width::bits_8_sdr));
+        err =
+            switch_ext_csd(ext_csd_offset::bus_width, static_cast<uint8_t>(bus_width::bits_8_sdr));
         if (err != core::error::ok)
         {
             return err;
@@ -356,8 +352,7 @@ core::error emmc_protocol::negotiate_bus_and_timing(bus_width target_width,
         }
         m_bus_width = bus_width::bits_8_sdr;
 
-        err = switch_ext_csd(ext_csd_offset::hs_timing,
-                             static_cast<uint8_t>(timing_mode::hs200));
+        err = switch_ext_csd(ext_csd_offset::hs_timing, static_cast<uint8_t>(timing_mode::hs200));
         if (err != core::error::ok)
         {
             return err;
@@ -396,8 +391,8 @@ core::error emmc_protocol::negotiate_bus_and_timing(bus_width target_width,
             return err;
         }
 
-        err = switch_ext_csd(ext_csd_offset::bus_width,
-                             static_cast<uint8_t>(bus_width::bits_8_ddr));
+        err =
+            switch_ext_csd(ext_csd_offset::bus_width, static_cast<uint8_t>(bus_width::bits_8_ddr));
         if (err != core::error::ok)
         {
             return err;
@@ -409,8 +404,7 @@ core::error emmc_protocol::negotiate_bus_and_timing(bus_width target_width,
         }
         m_bus_width = bus_width::bits_8_ddr;
 
-        err = switch_ext_csd(ext_csd_offset::hs_timing,
-                             static_cast<uint8_t>(timing_mode::hs400));
+        err = switch_ext_csd(ext_csd_offset::hs_timing, static_cast<uint8_t>(timing_mode::hs400));
         if (err != core::error::ok)
         {
             return err;
@@ -453,8 +447,7 @@ core::error emmc_protocol::negotiate_bus_and_timing(bus_width target_width,
         }
         m_bus_width = chosen_width;
 
-        err = switch_ext_csd(ext_csd_offset::hs_timing,
-                             static_cast<uint8_t>(timing_mode::hs200));
+        err = switch_ext_csd(ext_csd_offset::hs_timing, static_cast<uint8_t>(timing_mode::hs200));
         if (err != core::error::ok)
         {
             return err;
@@ -498,8 +491,8 @@ core::error emmc_protocol::negotiate_bus_and_timing(bus_width target_width,
         }
         m_timing_mode = timing_mode::high_speed;
 
-        const bool want_ddr = is_ddr_bus_width(target_width) && caps.supports_ddr &&
-                              m_ext_csd.supports_ddr52();
+        const bool want_ddr =
+            is_ddr_bus_width(target_width) && caps.supports_ddr && m_ext_csd.supports_ddr52();
         bus_width chosen_width = bus_width::bits_1;
         if (req_rank >= 8U && caps.supports_8bit)
         {
@@ -568,13 +561,12 @@ core::error emmc_protocol::negotiate_bus_and_timing(bus_width target_width,
     return core::error::ok;
 }
 
-core::error emmc_protocol::switch_ext_csd(uint8_t index,
-                                          uint8_t value,
+core::error emmc_protocol::switch_ext_csd(uint8_t index, uint8_t value,
                                           switch_access access) noexcept
 {
     const uint32_t arg = make_switch_arg(access, index, value);
-    const mmc_command cmd6{
-        command_index::switch_cmd, arg, response_type::r1b, m_config.cmd_timeout_ms};
+    const mmc_command cmd6{command_index::switch_cmd, arg, response_type::r1b,
+                           m_config.cmd_timeout_ms};
     mmc_response resp{};
     core::error err = send_cmd_checked(cmd6, resp);
     if (err != core::error::ok)
@@ -594,8 +586,8 @@ core::error emmc_protocol::switch_ext_csd(uint8_t index,
 core::error emmc_protocol::send_status(uint32_t& out_r1) noexcept
 {
     const uint32_t rca_arg = static_cast<uint32_t>(m_config.rca) << 16U;
-    const mmc_command cmd13{
-        command_index::send_status, rca_arg, response_type::r1, m_config.cmd_timeout_ms};
+    const mmc_command cmd13{command_index::send_status, rca_arg, response_type::r1,
+                            m_config.cmd_timeout_ms};
     mmc_response resp{};
     const core::error err = m_host.send_command(cmd13, resp);
     if (err != core::error::ok)
@@ -627,8 +619,7 @@ core::error emmc_protocol::poll_status_until_tran(uint32_t* out_r1) noexcept
         {
             return r1_err;
         }
-        if (r1_status::extract_state(r1) == card_state::tran &&
-            r1_status::is_ready_for_data(r1))
+        if (r1_status::extract_state(r1) == card_state::tran && r1_status::is_ready_for_data(r1))
         {
             return core::error::ok;
         }
@@ -649,8 +640,8 @@ core::error emmc_protocol::recover_from_error() noexcept
     const card_state state = r1_status::extract_state(r1);
     if (state == card_state::data || state == card_state::rcv || state == card_state::prg)
     {
-        const mmc_command cmd12{
-            command_index::stop_transmission, 0U, response_type::r1b, m_config.cmd_timeout_ms};
+        const mmc_command cmd12{command_index::stop_transmission, 0U, response_type::r1b,
+                                m_config.cmd_timeout_ms};
         mmc_response resp{};
         err = m_host.send_command(cmd12, resp);
         if (err != core::error::ok)
@@ -662,8 +653,7 @@ core::error emmc_protocol::recover_from_error() noexcept
     return poll_status_until_tran();
 }
 
-core::error emmc_protocol::read_blocks(uint64_t lba,
-                                       uint32_t count,
+core::error emmc_protocol::read_blocks(uint64_t lba, uint32_t count,
                                        std::span<uint8_t> out) noexcept
 {
     if (!m_initialized)
@@ -724,25 +714,22 @@ core::error emmc_protocol::read_blocks(uint64_t lba,
         mmc_response resp{};
         if (chunk == 1U)
         {
-            const mmc_command cmd17{
-                command_index::read_single_block, addr, response_type::r1, m_config.cmd_timeout_ms};
+            const mmc_command cmd17{command_index::read_single_block, addr, response_type::r1,
+                                    m_config.cmd_timeout_ms};
             err = m_host.send_data_command(cmd17, data, resp);
         }
         else
         {
             const mmc_command cmd23{command_index::set_block_count,
                                     cmd23_flags::make_arg(static_cast<uint16_t>(chunk), false),
-                                    response_type::r1,
-                                    m_config.cmd_timeout_ms};
+                                    response_type::r1, m_config.cmd_timeout_ms};
             err = send_cmd_checked(cmd23, resp);
             if (err != core::error::ok)
             {
                 return err;
             }
 
-            const mmc_command cmd18{command_index::read_multiple_block,
-                                    addr,
-                                    response_type::r1,
+            const mmc_command cmd18{command_index::read_multiple_block, addr, response_type::r1,
                                     m_config.cmd_timeout_ms};
             resp = {};
             err = m_host.send_data_command(cmd18, data, resp);
@@ -769,9 +756,7 @@ core::error emmc_protocol::read_blocks(uint64_t lba,
     return core::error::ok;
 }
 
-core::error emmc_protocol::write_blocks(uint64_t lba,
-                                        uint32_t count,
-                                        std::span<const uint8_t> data,
+core::error emmc_protocol::write_blocks(uint64_t lba, uint32_t count, std::span<const uint8_t> data,
                                         bool reliable_write) noexcept
 {
     if (!m_initialized)
@@ -849,25 +834,23 @@ core::error emmc_protocol::write_blocks(uint64_t lba,
         mmc_response resp{};
         if (chunk == 1U && !reliable_write)
         {
-            const mmc_command cmd24{
-                command_index::write_block, addr, response_type::r1, m_config.cmd_timeout_ms};
+            const mmc_command cmd24{command_index::write_block, addr, response_type::r1,
+                                    m_config.cmd_timeout_ms};
             err = m_host.send_data_command(cmd24, xfer, resp);
         }
         else
         {
-            const mmc_command cmd23{command_index::set_block_count,
-                                    cmd23_flags::make_arg(static_cast<uint16_t>(chunk), reliable_write),
-                                    response_type::r1,
-                                    m_config.cmd_timeout_ms};
+            const mmc_command cmd23{
+                command_index::set_block_count,
+                cmd23_flags::make_arg(static_cast<uint16_t>(chunk), reliable_write),
+                response_type::r1, m_config.cmd_timeout_ms};
             err = send_cmd_checked(cmd23, resp);
             if (err != core::error::ok)
             {
                 return err;
             }
 
-            const mmc_command cmd25{command_index::write_multiple_block,
-                                    addr,
-                                    response_type::r1,
+            const mmc_command cmd25{command_index::write_multiple_block, addr, response_type::r1,
                                     m_config.cmd_timeout_ms};
             resp = {};
             err = m_host.send_data_command(cmd25, xfer, resp);
@@ -926,8 +909,7 @@ core::error emmc_protocol::set_cache_enabled(bool enable) noexcept
         }
     }
 
-    const core::error err =
-        switch_ext_csd(ext_csd_offset::cache_ctrl, enable ? 0x01U : 0x00U);
+    const core::error err = switch_ext_csd(ext_csd_offset::cache_ctrl, enable ? 0x01U : 0x00U);
     if (err != core::error::ok)
     {
         return err;
@@ -1036,9 +1018,7 @@ core::error emmc_protocol::erase(uint64_t lba, uint32_t count, erase_mode mode) 
     }
 
     mmc_response resp{};
-    const mmc_command cmd35{command_index::erase_group_start,
-                            start_addr,
-                            response_type::r1,
+    const mmc_command cmd35{command_index::erase_group_start, start_addr, response_type::r1,
                             m_config.cmd_timeout_ms};
     err = send_cmd_checked(cmd35, resp);
     if (err != core::error::ok)
@@ -1046,17 +1026,15 @@ core::error emmc_protocol::erase(uint64_t lba, uint32_t count, erase_mode mode) 
         return err;
     }
 
-    const mmc_command cmd36{
-        command_index::erase_group_end, end_addr, response_type::r1, m_config.cmd_timeout_ms};
+    const mmc_command cmd36{command_index::erase_group_end, end_addr, response_type::r1,
+                            m_config.cmd_timeout_ms};
     err = send_cmd_checked(cmd36, resp);
     if (err != core::error::ok)
     {
         return err;
     }
 
-    const mmc_command cmd38{command_index::erase,
-                            static_cast<uint32_t>(mode),
-                            response_type::r1b,
+    const mmc_command cmd38{command_index::erase, static_cast<uint32_t>(mode), response_type::r1b,
                             m_config.cmd_timeout_ms};
     err = send_cmd_checked(cmd38, resp);
     if (err != core::error::ok)
@@ -1184,7 +1162,8 @@ void emmc_protocol::populate_partitions() noexcept
         user_sectors = m_csd.legacy_capacity_bytes / static_cast<uint64_t>(kSectorSize);
     }
 
-    auto set_part = [this](partition_access id, uint64_t size_bytes) noexcept {
+    auto set_part = [this](partition_access id, uint64_t size_bytes) noexcept
+    {
         auto& desc = m_partitions[static_cast<std::size_t>(id)];
         desc.id = id;
         desc.size_bytes = size_bytes;

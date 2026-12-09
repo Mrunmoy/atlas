@@ -69,10 +69,8 @@ struct nvme_fixture
     std::unique_ptr<nvme_controller> ctrl{};
     nvme_queue_pair io_queue{};
 
-    void setup(uint16_t io_depth = 16U,
-               std::size_t prp_list_pages = 2U,
-               uint64_t ns1_sectors = 1024U,
-               uint64_t ns2_sectors = 256U)
+    void setup(uint16_t io_depth = 16U, std::size_t prp_list_pages = 2U,
+               uint64_t ns1_sectors = 1024U, uint64_t ns2_sectors = 256U)
     {
         sim.add_namespace(1U, ns1_sectors, 512U);
         sim.add_namespace(2U, ns2_sectors, 4096U);
@@ -93,8 +91,7 @@ struct nvme_fixture
 
         const dma_buffer io_sq = pool.alloc(static_cast<std::size_t>(io_depth) * sqe_size);
         const dma_buffer io_cq = pool.alloc(static_cast<std::size_t>(io_depth) * cqe_size);
-        ASSERT_EQ(ctrl->create_io_queue_pair(
-                      io_queue, 1U, io_depth, io_sq, io_cq, io_slots.span()),
+        ASSERT_EQ(ctrl->create_io_queue_pair(io_queue, 1U, io_depth, io_sq, io_cq, io_slots.span()),
                   core::error::ok);
     }
 };
@@ -430,15 +427,8 @@ TEST(NvmeController, MultipleOutstandingOutOfOrderCompletions)
     fx.sim.set_defer_io_completions(true);
     for (std::size_t i = 0U; i < kCount; ++i)
     {
-        ASSERT_EQ(fx.ctrl->submit_read(fx.io_queue,
-                                       1U,
-                                       50U + i,
-                                       1U,
-                                       512U,
-                                       rx_bufs[i],
-                                       dma_buffer{},
-                                       &tags[i],
-                                       cids[i]),
+        ASSERT_EQ(fx.ctrl->submit_read(fx.io_queue, 1U, 50U + i, 1U, 512U, rx_bufs[i], dma_buffer{},
+                                       &tags[i], cids[i]),
                   core::error::ok);
     }
     EXPECT_EQ(fx.io_queue.in_flight(), kCount);
@@ -503,8 +493,7 @@ TEST(NvmeController, ErrorStatusInjectionAndDecoding)
     // Injected media unrecovered read error
     fx.sim.inject_next_io_error(status_code_type::media_and_data_integrity,
                                 media_status::unrecovered_read_error);
-    EXPECT_EQ(fx.ctrl->read_blocks(fx.io_queue, 1U, 0U, 1U, 512U, buf),
-              core::error::corrupt_data);
+    EXPECT_EQ(fx.ctrl->read_blocks(fx.io_queue, 1U, 0U, 1U, 512U, buf), core::error::corrupt_data);
 
     // Injected write fault
     fx.sim.inject_next_io_error(status_code_type::media_and_data_integrity,
@@ -526,9 +515,9 @@ TEST(NvmeController, TimeoutAndAdminAbortRecovery)
     // Hang the next I/O command so it times out
     fx.sim.set_hang_next_io_count(1U);
     uint16_t hung_cid = 0U;
-    ASSERT_EQ(fx.ctrl->submit_read(
-                  fx.io_queue, 1U, 0U, 1U, 512U, buf, dma_buffer{}, nullptr, hung_cid),
-              core::error::ok);
+    ASSERT_EQ(
+        fx.ctrl->submit_read(fx.io_queue, 1U, 0U, 1U, 512U, buf, dma_buffer{}, nullptr, hung_cid),
+        core::error::ok);
 
     io_completion comp{};
     EXPECT_EQ(fx.ctrl->wait_io_completion(fx.io_queue, comp, 10'000U), core::error::timeout);
@@ -561,9 +550,9 @@ TEST(NvmeController, UnabortableTimeoutAndFatalResetRecovery)
     fx.sim.set_fail_next_abort(true);
 
     uint16_t hung_cid = 0U;
-    ASSERT_EQ(fx.ctrl->submit_read(
-                  fx.io_queue, 1U, 0U, 1U, 512U, buf, dma_buffer{}, nullptr, hung_cid),
-              core::error::ok);
+    ASSERT_EQ(
+        fx.ctrl->submit_read(fx.io_queue, 1U, 0U, 1U, 512U, buf, dma_buffer{}, nullptr, hung_cid),
+        core::error::ok);
 
     io_completion comp{};
     EXPECT_EQ(fx.ctrl->wait_io_completion(fx.io_queue, comp, 10'000U), core::error::timeout);

@@ -5,14 +5,14 @@
 
 #include "atlas/adapters/fuse_mount.hpp"
 
-#include <fuse3/fuse.h>
-
-#include <cerrno>
-#include <cstring>
 #include <fcntl.h>
+#include <fuse3/fuse.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <unistd.h>
+
+#include <cerrno>
+#include <cstring>
 
 namespace atlas::adapters
 {
@@ -125,12 +125,8 @@ int op_getattr(const char* path, struct stat* st, fuse_file_info* /*fi*/)
     return 0;
 }
 
-int op_readdir(const char* path,
-               void* buf,
-               fuse_fill_dir_t filler,
-               off_t /*offset*/,
-               fuse_file_info* /*fi*/,
-               fuse_readdir_flags /*flags*/)
+int op_readdir(const char* path, void* buf, fuse_fill_dir_t filler, off_t /*offset*/,
+               fuse_file_info* /*fi*/, fuse_readdir_flags /*flags*/)
 {
     const compat::vfs_bridge* b = current_bridge();
     if (b == nullptr || !b->valid())
@@ -200,11 +196,7 @@ int op_create(const char* path, mode_t /*mode*/, fuse_file_info* fi)
     return 0;
 }
 
-int op_read(const char* /*path*/,
-            char* buf,
-            size_t size,
-            off_t offset,
-            fuse_file_info* fi)
+int op_read(const char* /*path*/, char* buf, size_t size, off_t offset, fuse_file_info* fi)
 {
     const compat::vfs_bridge* b = current_bridge();
     if (b == nullptr || !b->valid())
@@ -225,11 +217,7 @@ int op_read(const char* /*path*/,
     return static_cast<int>(r.value());
 }
 
-int op_write(const char* /*path*/,
-             const char* buf,
-             size_t size,
-             off_t offset,
-             fuse_file_info* fi)
+int op_write(const char* /*path*/, const char* buf, size_t size, off_t offset, fuse_file_info* fi)
 {
     const compat::vfs_bridge* b = current_bridge();
     if (b == nullptr || !b->valid())
@@ -242,8 +230,8 @@ int op_write(const char* /*path*/,
     {
         return to_neg_errno(sk.err());
     }
-    auto w = b->write_fn(
-        b->ctx, h, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(buf), size));
+    auto w = b->write_fn(b->ctx, h,
+                         std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(buf), size));
     if (!w.has_value())
     {
         return to_neg_errno(w.err());
@@ -264,7 +252,8 @@ int op_truncate(const char* path, off_t size, fuse_file_info* fi)
     }
     if (fi != nullptr && fi->fh != 0U)
     {
-        return to_neg_errno(b->truncate_fn(b->ctx, unpack_handle(fi->fh), static_cast<uint64_t>(size)));
+        return to_neg_errno(
+            b->truncate_fn(b->ctx, unpack_handle(fi->fh), static_cast<uint64_t>(size)));
     }
     auto h = b->open_fn(b->ctx, path, fs::open_flags::read | fs::open_flags::write);
     if (!h.has_value())
@@ -443,10 +432,12 @@ core::error fuse_mount_session::start(const compat::vfs_bridge& bridge,
     }
 
     m_running.store(true, std::memory_order_release);
-    m_worker = std::thread([this]() {
-        (void)fuse_loop(m_fuse);
-        m_running.store(false, std::memory_order_release);
-    });
+    m_worker = std::thread(
+        [this]()
+        {
+            (void)fuse_loop(m_fuse);
+            m_running.store(false, std::memory_order_release);
+        });
     return core::error::ok;
 }
 

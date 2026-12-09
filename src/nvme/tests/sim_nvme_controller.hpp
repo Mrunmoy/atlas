@@ -185,20 +185,11 @@ public:
     {
         switch (offset)
         {
-            case reg::intms:
-                m_int_mask |= value;
-                return;
-            case reg::intmc:
-                m_int_mask &= ~value;
-                return;
-            case reg::cc:
-                handle_cc_write(value);
-                return;
-            case reg::aqa:
-                m_aqa = value;
-                return;
-            default:
-                break;
+            case reg::intms: m_int_mask |= value; return;
+            case reg::intmc: m_int_mask &= ~value; return;
+            case reg::cc: handle_cc_write(value); return;
+            case reg::aqa: m_aqa = value; return;
+            default: break;
         }
 
         if (offset >= reg::doorbell_base)
@@ -222,14 +213,9 @@ public:
     {
         switch (offset)
         {
-            case reg::asq:
-                m_asq = value;
-                break;
-            case reg::acq:
-                m_acq = value;
-                break;
-            default:
-                break;
+            case reg::asq: m_asq = value; break;
+            case reg::acq: m_acq = value; break;
+            default: break;
         }
     }
 
@@ -331,7 +317,8 @@ private:
 
         if (!was_enabled && now_enabled)
         {
-            const uint8_t mps = static_cast<uint8_t>((value & cc_bits::mps_mask) >> cc_bits::mps_shift);
+            const uint8_t mps =
+                static_cast<uint8_t>((value & cc_bits::mps_mask) >> cc_bits::mps_shift);
             m_page_size = 1U << (12U + static_cast<uint32_t>(mps));
 
             // Set up Admin SQ/CQ from AQA/ASQ/ACQ.
@@ -424,11 +411,7 @@ private:
         }
     }
 
-    void post_cqe(uint16_t cqid,
-                  uint16_t sqid,
-                  uint16_t sq_head,
-                  uint16_t cid,
-                  uint32_t dw0,
+    void post_cqe(uint16_t cqid, uint16_t sqid, uint16_t sq_head, uint16_t cid, uint32_t dw0,
                   completion_status status) noexcept
     {
         auto it = m_cqs.find(cqid);
@@ -471,9 +454,7 @@ private:
 
         switch (static_cast<admin_opcode>(sqe.opcode()))
         {
-            case admin_opcode::identify:
-                st = handle_identify(sqe);
-                break;
+            case admin_opcode::identify: st = handle_identify(sqe); break;
 
             case admin_opcode::create_io_cq:
             {
@@ -592,9 +573,7 @@ private:
                 break;
             }
 
-            default:
-                st.sc = generic_status::invalid_opcode;
-                break;
+            default: st.sc = generic_status::invalid_opcode; break;
         }
 
         post_cqe(0U, 0U, sq_head, sqe.cid(), dw0, st);
@@ -615,20 +594,20 @@ private:
         if (cns == identify_cns::controller_data)
         {
             std::span<uint8_t> buf(dst, identify_data_size);
-            (void)core::store_le16(buf, 0U, 0x1B36U);  // VID
-            (void)core::store_le16(buf, 2U, 0x1AF4U);  // SSVID
+            (void)core::store_le16(buf, 0U, 0x1B36U); // VID
+            (void)core::store_le16(buf, 2U, 0x1AF4U); // SSVID
             write_padded_ascii(dst + 4U, 20U, "ATLAS-SIM-NVME-001");
             write_padded_ascii(dst + 24U, 40U, "Atlas Simulated NVMe 2.0 Controller");
             write_padded_ascii(dst + 64U, 8U, "2.0.0");
             dst[77U] = m_mdts;
-            (void)core::store_le16(buf, 78U, 1U);      // CNTLID
-            (void)core::store_le32(buf, 80U, m_vs);    // VER
-            dst[256U] = 3U;                            // ACL (4 concurrent aborts)
-            dst[512U] = 0x66U;                         // SQES min=64B, max=64B
-            dst[513U] = 0x44U;                         // CQES min=16B, max=16B
+            (void)core::store_le16(buf, 78U, 1U);   // CNTLID
+            (void)core::store_le32(buf, 80U, m_vs); // VER
+            dst[256U] = 3U;                         // ACL (4 concurrent aborts)
+            dst[512U] = 0x66U;                      // SQES min=64B, max=64B
+            dst[513U] = 0x44U;                      // CQES min=16B, max=16B
             (void)core::store_le32(buf, 516U, static_cast<uint32_t>(m_namespaces.size()));
             (void)core::store_le16(buf, 520U, 0x0000U); // ONCS
-            dst[525U] = m_vwc_present ? 0x01U : 0x00U; // VWC
+            dst[525U] = m_vwc_present ? 0x01U : 0x00U;  // VWC
             return st;
         }
 
@@ -724,7 +703,8 @@ private:
                     const uint64_t lba = static_cast<uint64_t>(sqe.cdw10) |
                                          (static_cast<uint64_t>(sqe.cdw11) << 32U);
                     const uint32_t nlb = (sqe.cdw12 & 0xFFFFU) + 1U;
-                    if (lba > ns.sector_count || static_cast<uint64_t>(nlb) > (ns.sector_count - lba))
+                    if (lba > ns.sector_count ||
+                        static_cast<uint64_t>(nlb) > (ns.sector_count - lba))
                     {
                         st.sc = generic_status::lba_out_of_range;
                     }
@@ -732,11 +712,11 @@ private:
                     {
                         const std::size_t byte_off =
                             static_cast<std::size_t>(lba * static_cast<uint64_t>(ns.sector_size));
-                        const std::size_t total_bytes =
-                            static_cast<std::size_t>(nlb) * static_cast<std::size_t>(ns.sector_size);
+                        const std::size_t total_bytes = static_cast<std::size_t>(nlb) *
+                                                        static_cast<std::size_t>(ns.sector_size);
                         const bool is_read = (opc == nvm_opcode::read);
-                        if (!dma_transfer_prp(
-                                sqe.prp1, sqe.prp2, ns.storage.data() + byte_off, total_bytes, is_read))
+                        if (!dma_transfer_prp(sqe.prp1, sqe.prp2, ns.storage.data() + byte_off,
+                                              total_bytes, is_read))
                         {
                             st.sc = generic_status::data_transfer_error;
                         }
@@ -766,10 +746,7 @@ private:
     }
 
     /// Real PRP1 / PRP2 / chained PRP-list DMA transfer engine.
-    bool dma_transfer_prp(uint64_t prp1,
-                          uint64_t prp2,
-                          uint8_t* media_ptr,
-                          std::size_t total_bytes,
+    bool dma_transfer_prp(uint64_t prp1, uint64_t prp2, uint8_t* media_ptr, std::size_t total_bytes,
                           bool controller_to_host) const noexcept
     {
         if (total_bytes == 0U || (prp1 & 0x3ULL) != 0U)
@@ -861,8 +838,7 @@ private:
             {
                 return false;
             }
-            const std::size_t chunk =
-                std::min(remaining, static_cast<std::size_t>(m_page_size));
+            const std::size_t chunk = std::min(remaining, static_cast<std::size_t>(m_page_size));
             uint8_t* data_virt = dma_to_virt(data_phys, chunk);
             if (data_virt == nullptr)
             {

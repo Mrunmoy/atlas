@@ -29,7 +29,11 @@ struct atlas_storage_adapter
 {
     using path_type = atlas::filesystem::path;
 
-    explicit atlas_storage_adapter(VfsType& vfs) noexcept : ctx(vfs), raw_vfs(vfs) {}
+    explicit atlas_storage_adapter(VfsType& vfs) noexcept
+        : ctx(vfs)
+        , raw_vfs(vfs)
+    {
+    }
 
     bool create_dir(const path_type& p) noexcept
     {
@@ -39,16 +43,16 @@ struct atlas_storage_adapter
 
     bool write_all(const path_type& p, std::string_view data) noexcept
     {
-        auto f = atlas::filesystem::file<VfsType>::open(
-            raw_vfs, p,
-            atlas::fs::open_flags::write | atlas::fs::open_flags::create |
-                atlas::fs::open_flags::truncate);
+        auto f = atlas::filesystem::file<VfsType>::open(raw_vfs, p,
+                                                        atlas::fs::open_flags::write |
+                                                            atlas::fs::open_flags::create |
+                                                            atlas::fs::open_flags::truncate);
         if (!f.has_value())
         {
             return false;
         }
-        auto n = f.value().write(std::span<const uint8_t>(
-            reinterpret_cast<const uint8_t*>(data.data()), data.size()));
+        auto n = f.value().write(
+            std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(data.data()), data.size()));
         return n.has_value() && n.value() == data.size() &&
                f.value().sync() == atlas::core::error::ok;
     }
@@ -60,8 +64,8 @@ struct atlas_storage_adapter
         {
             return false;
         }
-        auto n = f.value().read(
-            std::span<uint8_t>(reinterpret_cast<uint8_t*>(out.data()), out.size()));
+        auto n =
+            f.value().read(std::span<uint8_t>(reinterpret_cast<uint8_t*>(out.data()), out.size()));
         if (!n.has_value())
         {
             return false;

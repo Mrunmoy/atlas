@@ -28,7 +28,8 @@ protected:
     void SetUp() override
     {
         atlas::hfsplus::test_support::init_test_disk(2048);
-        m_io.bind(&atlas::hfsplus::test_support::g_test_disk, atlas::hfsplus::k_default_block_size, 0, &atlas::hfsplus::test_support::g_test_arena);
+        m_io.bind(&atlas::hfsplus::test_support::g_test_disk, atlas::hfsplus::k_default_block_size,
+                  0, &atlas::hfsplus::test_support::g_test_arena);
         m_journal.bind(&m_io, k_info_abn, m_staging.data(), k_journal_start_abn,
                        k_journal_block_count);
     }
@@ -133,12 +134,10 @@ TEST_F(journal_test, replay_drops_dirty_without_valid_header)
     // Simulate dirty=1 with no JNL2 transaction header in the journal area
     // (legacy crash window; commit now writes the journal header before dirty).
     std::array<std::uint8_t, atlas::hfsplus::k_default_block_size> info{};
-    atlas::hfsplus::store_be32(info.data() +
-                                         atlas::hfsplus::k_journal_info_magic_offset,
-                                     atlas::hfsplus::k_journal_magic);
-    atlas::hfsplus::store_be32(info.data() +
-                                         atlas::hfsplus::k_journal_info_flags_offset,
-                                     atlas::hfsplus::k_journal_info_dirty);
+    atlas::hfsplus::store_be32(info.data() + atlas::hfsplus::k_journal_info_magic_offset,
+                               atlas::hfsplus::k_journal_magic);
+    atlas::hfsplus::store_be32(info.data() + atlas::hfsplus::k_journal_info_flags_offset,
+                               atlas::hfsplus::k_journal_info_dirty);
     ASSERT_EQ(m_io.write_block(k_info_abn, info.data(), static_cast<std::uint32_t>(info.size())),
               atlas::hfsplus::k_fs_ok);
 
@@ -197,39 +196,34 @@ TEST_F(journal_test, probe_apple_journal_detects_clean_and_dirty)
 
     std::array<std::uint8_t, atlas::hfsplus::k_default_block_size> jib{};
     atlas::hfsplus::store_be32(jib.data() + atlas::hfsplus::k_jib_flags_offset,
-                                     atlas::hfsplus::k_ji_journal_in_fs_mask);
+                               atlas::hfsplus::k_ji_journal_in_fs_mask);
     atlas::hfsplus::store_be64(jib.data() + atlas::hfsplus::k_jib_offset_offset,
-                                     static_cast<std::uint64_t>(k_apple_jnl_abn) *
-                                         atlas::hfsplus::k_default_block_size);
+                               static_cast<std::uint64_t>(k_apple_jnl_abn) *
+                                   atlas::hfsplus::k_default_block_size);
     atlas::hfsplus::store_be64(jib.data() + atlas::hfsplus::k_jib_size_offset,
-                                     atlas::hfsplus::k_default_block_size);
+                               atlas::hfsplus::k_default_block_size);
     ASSERT_EQ(m_io.write_block(k_jib_abn, jib.data(), static_cast<std::uint32_t>(jib.size())),
               atlas::hfsplus::k_fs_ok);
 
     std::array<std::uint8_t, atlas::hfsplus::k_default_block_size> hdr{};
     atlas::hfsplus::store_be32(hdr.data(), atlas::hfsplus::k_apple_journal_magic);
-    atlas::hfsplus::store_be64(hdr.data() + atlas::hfsplus::k_apple_jnl_start_offset,
-                                     0x800);
-    atlas::hfsplus::store_be64(hdr.data() + atlas::hfsplus::k_apple_jnl_end_offset,
-                                     0x800);
+    atlas::hfsplus::store_be64(hdr.data() + atlas::hfsplus::k_apple_jnl_start_offset, 0x800);
+    atlas::hfsplus::store_be64(hdr.data() + atlas::hfsplus::k_apple_jnl_end_offset, 0x800);
     ASSERT_EQ(m_io.write_block(k_apple_jnl_abn, hdr.data(), static_cast<std::uint32_t>(hdr.size())),
               atlas::hfsplus::k_fs_ok);
 
     std::array<std::uint8_t, atlas::hfsplus::k_default_block_size> scratch{};
     bool clean = false;
-    ASSERT_EQ(
-        atlas::hfsplus::journal::probe_apple_journal(m_io, k_jib_abn, scratch.data(), clean),
-        atlas::hfsplus::k_fs_ok);
+    ASSERT_EQ(atlas::hfsplus::journal::probe_apple_journal(m_io, k_jib_abn, scratch.data(), clean),
+              atlas::hfsplus::k_fs_ok);
     EXPECT_TRUE(clean);
 
     // start != end means Apple left transactions to replay.
-    atlas::hfsplus::store_be64(hdr.data() + atlas::hfsplus::k_apple_jnl_end_offset,
-                                     0x1000);
+    atlas::hfsplus::store_be64(hdr.data() + atlas::hfsplus::k_apple_jnl_end_offset, 0x1000);
     ASSERT_EQ(m_io.write_block(k_apple_jnl_abn, hdr.data(), static_cast<std::uint32_t>(hdr.size())),
               atlas::hfsplus::k_fs_ok);
-    ASSERT_EQ(
-        atlas::hfsplus::journal::probe_apple_journal(m_io, k_jib_abn, scratch.data(), clean),
-        atlas::hfsplus::k_fs_ok);
+    ASSERT_EQ(atlas::hfsplus::journal::probe_apple_journal(m_io, k_jib_abn, scratch.data(), clean),
+              atlas::hfsplus::k_fs_ok);
     EXPECT_FALSE(clean);
 }
 
@@ -240,12 +234,12 @@ TEST_F(journal_test, probe_apple_journal_accepts_little_endian_header)
 
     std::array<std::uint8_t, atlas::hfsplus::k_default_block_size> jib{};
     atlas::hfsplus::store_be32(jib.data() + atlas::hfsplus::k_jib_flags_offset,
-                                     atlas::hfsplus::k_ji_journal_in_fs_mask);
+                               atlas::hfsplus::k_ji_journal_in_fs_mask);
     atlas::hfsplus::store_be64(jib.data() + atlas::hfsplus::k_jib_offset_offset,
-                                     static_cast<std::uint64_t>(k_apple_jnl_abn) *
-                                         atlas::hfsplus::k_default_block_size);
+                               static_cast<std::uint64_t>(k_apple_jnl_abn) *
+                                   atlas::hfsplus::k_default_block_size);
     atlas::hfsplus::store_be64(jib.data() + atlas::hfsplus::k_jib_size_offset,
-                                     atlas::hfsplus::k_default_block_size);
+                               atlas::hfsplus::k_default_block_size);
     ASSERT_EQ(m_io.write_block(k_jib_abn, jib.data(), static_cast<std::uint32_t>(jib.size())),
               atlas::hfsplus::k_fs_ok);
 
@@ -263,16 +257,17 @@ TEST_F(journal_test, probe_apple_journal_accepts_little_endian_header)
 
     std::array<std::uint8_t, atlas::hfsplus::k_default_block_size> scratch{};
     bool clean = false;
-    ASSERT_EQ(
-        atlas::hfsplus::journal::probe_apple_journal(m_io, k_jib_abn, scratch.data(), clean),
-        atlas::hfsplus::k_fs_ok);
+    ASSERT_EQ(atlas::hfsplus::journal::probe_apple_journal(m_io, k_jib_abn, scratch.data(), clean),
+              atlas::hfsplus::k_fs_ok);
     EXPECT_TRUE(clean);
 }
 
 TEST_F(journal_test, formatted_volume_journal_replays_on_mount)
 {
     atlas::hfsplus::hfs_plus_volume vol;
-    ASSERT_EQ(vol.bind(&atlas::hfsplus::test_support::g_test_disk, &atlas::hfsplus::test_support::g_test_arena), atlas::hfsplus::k_fs_ok);
+    ASSERT_EQ(vol.bind(&atlas::hfsplus::test_support::g_test_disk,
+                       &atlas::hfsplus::test_support::g_test_arena),
+              atlas::hfsplus::k_fs_ok);
     ASSERT_EQ(vol.format(), atlas::hfsplus::k_fs_ok);
     EXPECT_EQ(vol.mount(), atlas::hfsplus::k_fs_ok);
     EXPECT_EQ(vol.get_journal().mode(), atlas::hfsplus::journal_mode::apple);
@@ -369,8 +364,8 @@ TEST_F(journal_test, apple_journal_rejects_zero_checksum_header)
     // crafted header could produce, and must no longer be treated as
     // "checksum not present".
     std::array<std::uint8_t, 4> zero{0, 0, 0, 0};
-    ASSERT_EQ(m_io.write_bytes(j_off + atlas::hfsplus::k_apple_jnl_checksum_offset,
-                               zero.data(), static_cast<std::uint32_t>(zero.size())),
+    ASSERT_EQ(m_io.write_bytes(j_off + atlas::hfsplus::k_apple_jnl_checksum_offset, zero.data(),
+                               static_cast<std::uint32_t>(zero.size())),
               atlas::hfsplus::k_fs_ok);
 
     EXPECT_EQ(apple.replay(), atlas::hfsplus::k_fs_err_corrupt);
@@ -413,10 +408,9 @@ TEST_F(journal_test, apple_journal_wrapped_transaction_replays)
     atlas::hfsplus::store_be16(hdr.data() + 0, 32);
     atlas::hfsplus::store_be16(hdr.data() + 2, 2);
     atlas::hfsplus::store_be32(hdr.data() + 4, static_cast<std::uint32_t>(txn_len));
-    atlas::hfsplus::store_be64(
-        hdr.data() + 16 + 16,
-        static_cast<std::uint64_t>(k_target_abn) *
-            (atlas::hfsplus::k_default_block_size / atlas::hfsplus::k_sector_size));
+    atlas::hfsplus::store_be64(hdr.data() + 16 + 16, static_cast<std::uint64_t>(k_target_abn) *
+                                                         (atlas::hfsplus::k_default_block_size /
+                                                          atlas::hfsplus::k_sector_size));
     atlas::hfsplus::store_be32(hdr.data() + 16 + 16 + 8, bsize);
     // block_list_header.checksum lives at offset 8; it must be a real,
     // non-zero checksum -- Journal::apply_apple_transaction() no longer treats
@@ -454,19 +448,14 @@ TEST_F(journal_test, apple_journal_wrapped_transaction_replays)
     std::array<std::uint8_t, atlas::hfsplus::k_apple_jnl_hdr_size> jh{};
     atlas::hfsplus::store_be32(jh.data(), atlas::hfsplus::k_apple_journal_magic);
     atlas::hfsplus::store_be32(jh.data() + 4, atlas::hfsplus::k_apple_journal_endian);
-    atlas::hfsplus::store_be64(jh.data() + atlas::hfsplus::k_apple_jnl_start_offset,
-                                     start);
+    atlas::hfsplus::store_be64(jh.data() + atlas::hfsplus::k_apple_jnl_start_offset, start);
     atlas::hfsplus::store_be64(jh.data() + atlas::hfsplus::k_apple_jnl_end_offset, end);
-    atlas::hfsplus::store_be64(jh.data() + atlas::hfsplus::k_apple_jnl_size_offset,
-                                     j_size);
-    atlas::hfsplus::store_be32(
-        jh.data() + atlas::hfsplus::k_apple_jnl_blhdr_size_offset, blhdr);
-    atlas::hfsplus::store_be32(jh.data() + atlas::hfsplus::k_apple_jnl_jhdr_size_offset,
-                                     jhdr);
+    atlas::hfsplus::store_be64(jh.data() + atlas::hfsplus::k_apple_jnl_size_offset, j_size);
+    atlas::hfsplus::store_be32(jh.data() + atlas::hfsplus::k_apple_jnl_blhdr_size_offset, blhdr);
+    atlas::hfsplus::store_be32(jh.data() + atlas::hfsplus::k_apple_jnl_jhdr_size_offset, jhdr);
     const std::uint32_t ck = atlas::hfsplus::journal::apple_checksum(
         jh.data(), atlas::hfsplus::k_apple_jnl_jhdr_size_offset + 4);
-    atlas::hfsplus::store_be32(jh.data() + atlas::hfsplus::k_apple_jnl_checksum_offset,
-                                     ck);
+    atlas::hfsplus::store_be32(jh.data() + atlas::hfsplus::k_apple_jnl_checksum_offset, ck);
     ASSERT_EQ(m_io.write_bytes(j_off, jh.data(), static_cast<std::uint32_t>(jh.size())),
               atlas::hfsplus::k_fs_ok);
 
@@ -522,12 +511,11 @@ TEST_F(journal_test, replay_preserves_foreign_volume_blhdr_size_instead_of_overw
 
     std::array<std::uint8_t, k_foreign_blhdr_size> hdr{};
     atlas::hfsplus::store_be16(hdr.data() + 2,
-                                     2); // num_blocks: binfo[0] sentinel + 1 data block
+                               2); // num_blocks: binfo[0] sentinel + 1 data block
     atlas::hfsplus::store_be32(hdr.data() + 4, static_cast<std::uint32_t>(txn_len));
-    atlas::hfsplus::store_be64(
-        hdr.data() + 16 + 16,
-        static_cast<std::uint64_t>(k_target_abn) *
-            (atlas::hfsplus::k_default_block_size / atlas::hfsplus::k_sector_size));
+    atlas::hfsplus::store_be64(hdr.data() + 16 + 16, static_cast<std::uint64_t>(k_target_abn) *
+                                                         (atlas::hfsplus::k_default_block_size /
+                                                          atlas::hfsplus::k_sector_size));
     atlas::hfsplus::store_be32(hdr.data() + 16 + 16 + 8, bsize);
     const std::uint32_t blhdr_ck =
         atlas::hfsplus::journal::apple_checksum(hdr.data(), k_foreign_blhdr_size);
@@ -541,19 +529,15 @@ TEST_F(journal_test, replay_preserves_foreign_volume_blhdr_size_instead_of_overw
     std::array<std::uint8_t, atlas::hfsplus::k_apple_jnl_hdr_size> jh{};
     atlas::hfsplus::store_be32(jh.data(), atlas::hfsplus::k_apple_journal_magic);
     atlas::hfsplus::store_be32(jh.data() + 4, atlas::hfsplus::k_apple_journal_endian);
-    atlas::hfsplus::store_be64(jh.data() + atlas::hfsplus::k_apple_jnl_start_offset,
-                                     start);
+    atlas::hfsplus::store_be64(jh.data() + atlas::hfsplus::k_apple_jnl_start_offset, start);
     atlas::hfsplus::store_be64(jh.data() + atlas::hfsplus::k_apple_jnl_end_offset, end);
-    atlas::hfsplus::store_be64(jh.data() + atlas::hfsplus::k_apple_jnl_size_offset,
-                                     j_size);
-    atlas::hfsplus::store_be32(
-        jh.data() + atlas::hfsplus::k_apple_jnl_blhdr_size_offset, k_foreign_blhdr_size);
-    atlas::hfsplus::store_be32(jh.data() + atlas::hfsplus::k_apple_jnl_jhdr_size_offset,
-                                     jhdr);
+    atlas::hfsplus::store_be64(jh.data() + atlas::hfsplus::k_apple_jnl_size_offset, j_size);
+    atlas::hfsplus::store_be32(jh.data() + atlas::hfsplus::k_apple_jnl_blhdr_size_offset,
+                               k_foreign_blhdr_size);
+    atlas::hfsplus::store_be32(jh.data() + atlas::hfsplus::k_apple_jnl_jhdr_size_offset, jhdr);
     const std::uint32_t ck = atlas::hfsplus::journal::apple_checksum(
         jh.data(), atlas::hfsplus::k_apple_jnl_jhdr_size_offset + 4);
-    atlas::hfsplus::store_be32(jh.data() + atlas::hfsplus::k_apple_jnl_checksum_offset,
-                                     ck);
+    atlas::hfsplus::store_be32(jh.data() + atlas::hfsplus::k_apple_jnl_checksum_offset, ck);
     ASSERT_EQ(m_io.write_bytes(j_off, jh.data(), static_cast<std::uint32_t>(jh.size())),
               atlas::hfsplus::k_fs_ok);
 
@@ -576,9 +560,9 @@ TEST_F(journal_test, replay_preserves_foreign_volume_blhdr_size_instead_of_overw
     std::array<std::uint8_t, atlas::hfsplus::k_apple_jnl_hdr_size> jh_after{};
     ASSERT_EQ(m_io.read_bytes(j_off, jh_after.data(), static_cast<std::uint32_t>(jh_after.size())),
               atlas::hfsplus::k_fs_ok);
-    EXPECT_EQ(atlas::hfsplus::load_be32(jh_after.data() +
-                                              atlas::hfsplus::k_apple_jnl_blhdr_size_offset),
-              k_foreign_blhdr_size);
+    EXPECT_EQ(
+        atlas::hfsplus::load_be32(jh_after.data() + atlas::hfsplus::k_apple_jnl_blhdr_size_offset),
+        k_foreign_blhdr_size);
 }
 
 TEST_F(journal_test, second_crash_during_replay_leaves_partial_apply_recoverable)
@@ -701,9 +685,8 @@ TEST_F(journal_test, bind_apple_disables_when_journal_past_volume_end)
 
     atlas::hfsplus::journal apple;
     apple.bind_apple(&m_io, k_info_abn, m_staging.data(), vol_bytes - 512,
-                     atlas::hfsplus::k_apple_jnl_hdr_size +
-                         atlas::hfsplus::k_apple_blhdr_size + atlas::hfsplus::k_sector_size +
-                         4096);
+                     atlas::hfsplus::k_apple_jnl_hdr_size + atlas::hfsplus::k_apple_blhdr_size +
+                         atlas::hfsplus::k_sector_size + 4096);
     EXPECT_EQ(apple.mode(), atlas::hfsplus::journal_mode::disabled);
 }
 
@@ -754,19 +737,14 @@ TEST_F(journal_test, replay_apple_rejects_wrapping_sector_target)
     std::array<std::uint8_t, atlas::hfsplus::k_apple_jnl_hdr_size> jh{};
     atlas::hfsplus::store_be32(jh.data(), atlas::hfsplus::k_apple_journal_magic);
     atlas::hfsplus::store_be32(jh.data() + 4, atlas::hfsplus::k_apple_journal_endian);
-    atlas::hfsplus::store_be64(jh.data() + atlas::hfsplus::k_apple_jnl_start_offset,
-                                     start);
+    atlas::hfsplus::store_be64(jh.data() + atlas::hfsplus::k_apple_jnl_start_offset, start);
     atlas::hfsplus::store_be64(jh.data() + atlas::hfsplus::k_apple_jnl_end_offset, end);
-    atlas::hfsplus::store_be64(jh.data() + atlas::hfsplus::k_apple_jnl_size_offset,
-                                     j_size);
-    atlas::hfsplus::store_be32(
-        jh.data() + atlas::hfsplus::k_apple_jnl_blhdr_size_offset, blhdr);
-    atlas::hfsplus::store_be32(jh.data() + atlas::hfsplus::k_apple_jnl_jhdr_size_offset,
-                                     jhdr);
+    atlas::hfsplus::store_be64(jh.data() + atlas::hfsplus::k_apple_jnl_size_offset, j_size);
+    atlas::hfsplus::store_be32(jh.data() + atlas::hfsplus::k_apple_jnl_blhdr_size_offset, blhdr);
+    atlas::hfsplus::store_be32(jh.data() + atlas::hfsplus::k_apple_jnl_jhdr_size_offset, jhdr);
     const std::uint32_t ck = atlas::hfsplus::journal::apple_checksum(
         jh.data(), atlas::hfsplus::k_apple_jnl_jhdr_size_offset + 4);
-    atlas::hfsplus::store_be32(jh.data() + atlas::hfsplus::k_apple_jnl_checksum_offset,
-                                     ck);
+    atlas::hfsplus::store_be32(jh.data() + atlas::hfsplus::k_apple_jnl_checksum_offset, ck);
     ASSERT_EQ(m_io.write_bytes(j_off, jh.data(), static_cast<std::uint32_t>(jh.size())),
               atlas::hfsplus::k_fs_ok);
 

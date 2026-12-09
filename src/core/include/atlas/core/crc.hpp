@@ -19,7 +19,8 @@ namespace atlas::core
 [[nodiscard]] uint32_t crc32c_update(uint32_t crc, std::span<const uint8_t> data) noexcept;
 [[nodiscard]] uint32_t crc32c(std::span<const uint8_t> data) noexcept;
 
-/// Compute SD command CRC7 (SD-PHYS §4.5, polynomial x^7 + x^3 + 1), returned in bits [7:1] with stop bit 1.
+/// Compute SD command CRC7 (SD-PHYS §4.5, polynomial x^7 + x^3 + 1), returned in bits [7:1] with
+/// stop bit 1.
 [[nodiscard]] uint8_t crc7_sd(std::span<const uint8_t> data) noexcept;
 
 /// Compute CRC16-CCITT (polynomial 0x1021, init 0, used by SD data blocks).

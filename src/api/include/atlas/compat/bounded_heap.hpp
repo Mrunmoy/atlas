@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Mrunmoy <mrunmoy@gmail.com>
 /// @file bounded_heap.hpp
-/// @brief Optional caller-supplied bounded compatibility heap for Standard/Hybrid profiles (never overrides global malloc/new).
+/// @brief Optional caller-supplied bounded compatibility heap for Standard/Hybrid profiles (never
+/// overrides global malloc/new).
 
 #pragma once
 
@@ -26,7 +27,8 @@ struct heap_stats
 };
 
 /// Explicit, caller-owned, first-fit coalescing allocator over a caller-supplied byte arena.
-/// Used by Standard/Hybrid compatibility layers with explicit memory budgets — never replaces global operator new/malloc.
+/// Used by Standard/Hybrid compatibility layers with explicit memory budgets — never replaces
+/// global operator new/malloc.
 class bounded_heap
 {
 public:

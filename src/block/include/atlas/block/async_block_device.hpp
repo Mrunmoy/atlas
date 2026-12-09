@@ -47,13 +47,11 @@ public:
         return true;
     }
 
-    [[nodiscard]] virtual core::error submit_read(uint64_t lba,
-                                                  uint32_t count,
+    [[nodiscard]] virtual core::error submit_read(uint64_t lba, uint32_t count,
                                                   std::span<uint8_t> out,
                                                   async_io_token& out_token) noexcept = 0;
 
-    [[nodiscard]] virtual core::error submit_write(uint64_t lba,
-                                                   uint32_t count,
+    [[nodiscard]] virtual core::error submit_write(uint64_t lba, uint32_t count,
                                                    std::span<const uint8_t> data,
                                                    async_io_token& out_token) noexcept = 0;
 

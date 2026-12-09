@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Mrunmoy <mrunmoy@gmail.com>
 /// @file vfs.hpp
-/// @brief Caller-owned, zero-allocation Virtual File System with per-volume concurrency, safe lifecycle, and file sharing.
+/// @brief Caller-owned, zero-allocation Virtual File System with per-volume concurrency, safe
+/// lifecycle, and file sharing.
 
 #pragma once
 
@@ -86,11 +87,15 @@ struct mount_options
 /// Caller-owned, zero-allocation Virtual File System coordinator.
 ///
 /// Lock hierarchy (strictly deadlock-free):
-/// - `m_table_mtx` protects mount/handle tables and `in_flight` reference counts ONLY (never held across I/O).
-/// - `volume_mutex` protects backend calls for one mounted volume; independent volumes progress concurrently.
-/// - Every operation acquires an `in_flight` lease under `m_table_mtx` before releasing `m_table_mtx` and
-///   acquiring `volume_mutex`. `close()` and `unmount()` acquire `volume_mutex` before closing/unmounting
-///   the backend, guaranteeing backend handles and mount resources remain valid across all in-flight ops.
+/// - `m_table_mtx` protects mount/handle tables and `in_flight` reference counts ONLY (never held
+/// across I/O).
+/// - `volume_mutex` protects backend calls for one mounted volume; independent volumes progress
+/// concurrently.
+/// - Every operation acquires an `in_flight` lease under `m_table_mtx` before releasing
+/// `m_table_mtx` and
+///   acquiring `volume_mutex`. `close()` and `unmount()` acquire `volume_mutex` before
+///   closing/unmounting the backend, guaranteeing backend handles and mount resources remain valid
+///   across all in-flight ops.
 template <std::size_t MaxMounts = 4U, std::size_t MaxOpenFiles = 16U, std::size_t MaxOpenDirs = 8U>
 class vfs_instance
 {
@@ -111,8 +116,7 @@ public:
 
     // ── mount lifecycle ──────────────────────────────────────────
 
-    [[nodiscard]] core::error mount(std::string_view mount_point,
-                                    fs::filesystem_backend& backend,
+    [[nodiscard]] core::error mount(std::string_view mount_point, fs::filesystem_backend& backend,
                                     mount_options opts = {}) noexcept
     {
         core::fixed_string<fs::k_max_path_len> norm_mp;
@@ -234,7 +238,8 @@ public:
         }
 
         // Wait for any already-in-flight operations on this mount to release their leases
-        // via the execution PAL (never busy-spins on preemptive RTOSes; returns busy on bare metal).
+        // via the execution PAL (never busy-spins on preemptive RTOSes; returns busy on bare
+        // metal).
         {
             const core::scoped_lock tguard(m_table_mtx);
             while (m_mounts[idx].in_flight > 0U)
@@ -287,8 +292,7 @@ public:
         }
 
         // On clean (non-forced) unmount, never silently discard dirty or indeterminate pages.
-        if (cache != nullptr && !force &&
-            (cache->has_errors(mgen) || cache->has_dirty_pages(mgen)))
+        if (cache != nullptr && !force && (cache->has_errors(mgen) || cache->has_dirty_pages(mgen)))
         {
             const core::scoped_lock tguard(m_table_mtx);
             m_mounts[idx].unmounting.store(false, std::memory_order_release);
@@ -457,10 +461,8 @@ public:
 
     // ── file operations ──────────────────────────────────────────
 
-    [[nodiscard]] core::result<file_handle> open(
-        std::string_view path,
-        fs::open_flags flags,
-        share_mode sharing = share_mode::read) noexcept
+    [[nodiscard]] core::result<file_handle> open(std::string_view path, fs::open_flags flags,
+                                                 share_mode sharing = share_mode::read) noexcept
     {
         const observability::scoped_latency timer(m_clk, m_metrics, observability::layer_id::vfs);
 
@@ -504,7 +506,8 @@ public:
                 return core::error::read_only;
             }
 
-            // Enforce file-sharing policy (case-insensitive for FAT/HFS+, case-sensitive for LittleFS/HFSX)
+            // Enforce file-sharing policy (case-insensitive for FAT/HFS+, case-sensitive for
+            // LittleFS/HFSX)
             for (const file_slot& fs_slot : m_files)
             {
                 if (!fs_slot.active || fs_slot.closing || fs_slot.mount_idx != mount_idx ||
@@ -582,8 +585,8 @@ public:
         bool fid_ok = false;
         {
             const core::scoped_lock vguard(vmtx);
-            const observability::scoped_latency ftimer(
-                m_clk, m_metrics, observability::layer_id::filesystem);
+            const observability::scoped_latency ftimer(m_clk, m_metrics,
+                                                       observability::layer_id::filesystem);
             if (!m_mounts[mount_idx].removed.load(std::memory_order_acquire) &&
                 !m_mounts[mount_idx].unmounting.load(std::memory_order_acquire) &&
                 backend->is_mounted())
@@ -633,13 +636,13 @@ public:
             const core::scoped_lock tguard(m_table_mtx);
             file_slot& slot = m_files[slot_idx];
             mount_slot& ms = m_mounts[mount_idx];
-            if (!bh.has_value() || !slot.active ||
-                ms.removed.load(std::memory_order_acquire) ||
+            if (!bh.has_value() || !slot.active || ms.removed.load(std::memory_order_acquire) ||
                 ms.unmounting.load(std::memory_order_acquire))
             {
                 if (bh.has_value())
                 {
-                    // Keep ms.in_flight pinned across cleanup close so unmount cannot race teardown.
+                    // Keep ms.in_flight pinned across cleanup close so unmount cannot race
+                    // teardown.
                     need_cleanup_close = true;
                     leak_h = bh.value();
                     fail_err = ms.removed.load(std::memory_order_acquire)
@@ -757,8 +760,7 @@ public:
             fid = slot.file_id;
             cache_en = slot.cache_enabled;
             has_w = slot.has_write;
-            removed = !slot.active || !slot.ready ||
-                      ms.removed.load(std::memory_order_acquire) ||
+            removed = !slot.active || !slot.ready || ms.removed.load(std::memory_order_acquire) ||
                       ms.unmounting.load(std::memory_order_acquire) || !ms.active;
         }
 
@@ -768,7 +770,8 @@ public:
             // Flush dirty buffered pages on writable handle close so no dirty data is stranded.
             if (cache_en && has_w && cache != nullptr)
             {
-                const core::error ferr = flush_file_dirty_pages(cache, mgen, fid, backend, vmtx, bh, midx);
+                const core::error ferr =
+                    flush_file_dirty_pages(cache, mgen, fid, backend, vmtx, bh, midx);
                 if (ferr != core::error::ok)
                 {
                     cerr = ferr;
@@ -823,11 +826,10 @@ public:
         }
 
         core::result<std::size_t> res = core::error::device_removed;
-        const bool use_cache =
-            lease.cache_enabled && lease.cache != nullptr &&
-            lease.cache->page_size() <= k_max_cache_page_bytes &&
-            lease.cache->policy() != cache_policy::disabled &&
-            lease.cache->policy() != cache_policy::bypass;
+        const bool use_cache = lease.cache_enabled && lease.cache != nullptr &&
+                               lease.cache->page_size() <= k_max_cache_page_bytes &&
+                               lease.cache->policy() != cache_policy::disabled &&
+                               lease.cache->policy() != cache_policy::bypass;
 
         if (use_cache)
         {
@@ -836,8 +838,8 @@ public:
         else
         {
             const core::scoped_lock vguard(lease.vmtx);
-            const observability::scoped_latency ftimer(
-                m_clk, m_metrics, observability::layer_id::filesystem);
+            const observability::scoped_latency ftimer(m_clk, m_metrics,
+                                                       observability::layer_id::filesystem);
             if (lease.backend->is_mounted() && !m_mounts[lease.mount_idx].removed &&
                 !m_mounts[lease.mount_idx].unmounting)
             {
@@ -866,11 +868,10 @@ public:
         }
 
         core::result<std::size_t> res = core::error::device_removed;
-        const bool use_cache =
-            lease.cache_enabled && lease.cache != nullptr &&
-            lease.cache->page_size() <= k_max_cache_page_bytes &&
-            lease.cache->policy() != cache_policy::disabled &&
-            lease.cache->policy() != cache_policy::bypass;
+        const bool use_cache = lease.cache_enabled && lease.cache != nullptr &&
+                               lease.cache->page_size() <= k_max_cache_page_bytes &&
+                               lease.cache->policy() != cache_policy::disabled &&
+                               lease.cache->policy() != cache_policy::bypass;
 
         if (use_cache)
         {
@@ -879,8 +880,8 @@ public:
         else
         {
             const core::scoped_lock vguard(lease.vmtx);
-            const observability::scoped_latency ftimer(
-                m_clk, m_metrics, observability::layer_id::filesystem);
+            const observability::scoped_latency ftimer(m_clk, m_metrics,
+                                                       observability::layer_id::filesystem);
             if (lease.backend->is_mounted() && !m_mounts[lease.mount_idx].removed &&
                 !m_mounts[lease.mount_idx].unmounting)
             {
@@ -897,8 +898,7 @@ public:
         return res;
     }
 
-    [[nodiscard]] core::result<uint64_t> seek(file_handle h,
-                                              int64_t offset,
+    [[nodiscard]] core::result<uint64_t> seek(file_handle h, int64_t offset,
                                               fs::seek_origin origin) noexcept
     {
         op_lease lease{};
@@ -908,10 +908,9 @@ public:
             return lerr;
         }
         core::result<uint64_t> res = core::error::device_removed;
-        const bool use_cache =
-            lease.cache_enabled && lease.cache != nullptr &&
-            lease.cache->policy() != cache_policy::disabled &&
-            lease.cache->policy() != cache_policy::bypass;
+        const bool use_cache = lease.cache_enabled && lease.cache != nullptr &&
+                               lease.cache->policy() != cache_policy::disabled &&
+                               lease.cache->policy() != cache_policy::bypass;
 
         if (use_cache)
         {
@@ -963,10 +962,9 @@ public:
             return lerr;
         }
         core::result<uint64_t> res = core::error::device_removed;
-        const bool use_cache =
-            lease.cache_enabled && lease.cache != nullptr &&
-            lease.cache->policy() != cache_policy::disabled &&
-            lease.cache->policy() != cache_policy::bypass;
+        const bool use_cache = lease.cache_enabled && lease.cache != nullptr &&
+                               lease.cache->policy() != cache_policy::disabled &&
+                               lease.cache->policy() != cache_policy::bypass;
         if (use_cache)
         {
             res = lease.cached_pos;
@@ -994,8 +992,8 @@ public:
         core::error err = core::error::ok;
         if (lease.cache_enabled && lease.cache != nullptr)
         {
-            err = flush_file_dirty_pages(lease.cache, lease.mount_gen, lease.file_id,
-                                         lease.backend, lease.vmtx, lease.bh, lease.mount_idx);
+            err = flush_file_dirty_pages(lease.cache, lease.mount_gen, lease.file_id, lease.backend,
+                                         lease.vmtx, lease.bh, lease.mount_idx);
         }
         if (err == core::error::ok)
         {
@@ -1037,8 +1035,8 @@ public:
             }
             else
             {
-                // Read-only handle: flush via an active writable handle for the same file_id if one exists
-                // (never writeback through a read-only backend handle!).
+                // Read-only handle: flush via an active writable handle for the same file_id if one
+                // exists (never writeback through a read-only backend handle!).
                 op_lease wlease{};
                 if (acquire_writable_lease_for_file(lease.mount_idx, lease.file_id, wlease))
                 {
@@ -1077,7 +1075,8 @@ public:
         uint32_t mgen = 0U;
         {
             const core::scoped_lock tguard(m_table_mtx);
-            cache = m_mounts[ml.mount_idx].cache_active ? m_mounts[ml.mount_idx].page_cache : nullptr;
+            cache =
+                m_mounts[ml.mount_idx].cache_active ? m_mounts[ml.mount_idx].page_cache : nullptr;
             mgen = m_mounts[ml.mount_idx].mount_gen;
         }
         core::result<fs::file_status> res = core::error::device_removed;
@@ -1381,8 +1380,7 @@ public:
             const core::scoped_lock tguard(m_table_mtx);
             dir_slot& dslot = m_dirs[slot_idx];
             mount_slot& ms = m_mounts[midx];
-            if (!bh.has_value() || !dslot.active ||
-                ms.removed.load(std::memory_order_acquire) ||
+            if (!bh.has_value() || !dslot.active || ms.removed.load(std::memory_order_acquire) ||
                 ms.unmounting.load(std::memory_order_acquire))
             {
                 if (bh.has_value())
@@ -1534,8 +1532,7 @@ public:
             backend = ms.backend;
             vmtx = ms.volume_mtx;
             bh = slot.backend_h;
-            removed = !slot.active || !slot.ready ||
-                      ms.removed.load(std::memory_order_acquire) ||
+            removed = !slot.active || !slot.ready || ms.removed.load(std::memory_order_acquire) ||
                       ms.unmounting.load(std::memory_order_acquire) || !ms.active;
         }
         core::error err = core::error::ok;
@@ -1743,8 +1740,7 @@ private:
         return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
     }
 
-    [[nodiscard]] static bool paths_equal(std::string_view a,
-                                          std::string_view b,
+    [[nodiscard]] static bool paths_equal(std::string_view a, std::string_view b,
                                           bool case_sensitive) noexcept
     {
         if (a.size() != b.size())
@@ -1765,8 +1761,8 @@ private:
         return true;
     }
 
-    [[nodiscard]] static core::error normalize_path(
-        std::string_view in, core::fixed_string<fs::k_max_path_len>& out) noexcept
+    [[nodiscard]] static core::error
+    normalize_path(std::string_view in, core::fixed_string<fs::k_max_path_len>& out) noexcept
     {
         if (in.empty() || in[0] != '/')
         {
@@ -1820,9 +1816,9 @@ private:
         return MaxMounts;
     }
 
-    [[nodiscard]] std::size_t resolve_mount_locked(
-        std::string_view norm_path,
-        core::fixed_string<fs::k_max_path_len>& rel_out) const noexcept
+    [[nodiscard]] std::size_t
+    resolve_mount_locked(std::string_view norm_path,
+                         core::fixed_string<fs::k_max_path_len>& rel_out) const noexcept
     {
         std::size_t best_idx = MaxMounts;
         std::size_t best_len = 0U;
@@ -1842,8 +1838,7 @@ private:
                     best_len = 1U;
                 }
             }
-            else if (norm_path.size() >= mp.size() &&
-                     norm_path.substr(0U, mp.size()) == mp &&
+            else if (norm_path.size() >= mp.size() && norm_path.substr(0U, mp.size()) == mp &&
                      (norm_path.size() == mp.size() || norm_path[mp.size()] == '/'))
             {
                 if (mp.size() > best_len)
@@ -1879,8 +1874,7 @@ private:
                m_files[h.slot].ready && m_files[h.slot].generation == h.generation;
     }
 
-    [[nodiscard]] core::error acquire_file_lease(file_handle h,
-                                                 bool require_write,
+    [[nodiscard]] core::error acquire_file_lease(file_handle h, bool require_write,
                                                  op_lease& out) noexcept
     {
         const core::scoped_lock tguard(m_table_mtx);
@@ -1928,8 +1922,7 @@ private:
         return false;
     }
 
-    [[nodiscard]] bool acquire_writable_lease_for_file(std::size_t mount_idx,
-                                                       uint64_t fid,
+    [[nodiscard]] bool acquire_writable_lease_for_file(std::size_t mount_idx, uint64_t fid,
                                                        op_lease& out) noexcept
     {
         const core::scoped_lock tguard(m_table_mtx);
@@ -1974,15 +1967,10 @@ private:
         }
     }
 
-    [[nodiscard]] core::error flush_one_dirty_page(page_cache_interface* cache,
-                                                   uint32_t mgen,
-                                                   bool filter_file,
-                                                   uint64_t fid,
-                                                   fs::filesystem_backend* backend,
-                                                   core::mutex_interface* vmtx,
-                                                   fs::backend_handle bh,
-                                                   std::size_t mount_idx,
-                                                   bool& flushed_any) noexcept
+    [[nodiscard]] core::error
+    flush_one_dirty_page(page_cache_interface* cache, uint32_t mgen, bool filter_file, uint64_t fid,
+                         fs::filesystem_backend* backend, core::mutex_interface* vmtx,
+                         fs::backend_handle bh, std::size_t mount_idx, bool& flushed_any) noexcept
     {
         flushed_any = false;
         const std::size_t psz = cache->page_size();
@@ -2001,7 +1989,8 @@ private:
         core::error io_err = core::error::device_removed;
         {
             const core::scoped_lock vguard(vmtx);
-            if (backend->is_mounted() && !m_mounts[mount_idx].removed.load(std::memory_order_acquire))
+            if (backend->is_mounted() &&
+                !m_mounts[mount_idx].removed.load(std::memory_order_acquire))
             {
                 const uint64_t byte_off = snap.key.page_index * static_cast<uint64_t>(psz);
                 auto sres = backend->seek(bh, static_cast<int64_t>(byte_off), fs::seek_origin::set);
@@ -2032,10 +2021,8 @@ private:
         return (io_err != core::error::ok) ? core::error::indeterminate_write : core::error::ok;
     }
 
-    [[nodiscard]] core::error flush_file_dirty_pages(page_cache_interface* cache,
-                                                     uint32_t mgen,
-                                                     uint64_t fid,
-                                                     fs::filesystem_backend* backend,
+    [[nodiscard]] core::error flush_file_dirty_pages(page_cache_interface* cache, uint32_t mgen,
+                                                     uint64_t fid, fs::filesystem_backend* backend,
                                                      core::mutex_interface* vmtx,
                                                      fs::backend_handle bh,
                                                      std::size_t mount_idx) noexcept
@@ -2129,8 +2116,8 @@ private:
             core::error fill_err = core::error::device_removed;
             {
                 const core::scoped_lock vguard(lease.vmtx);
-                const observability::scoped_latency ftimer(
-                    m_clk, m_metrics, observability::layer_id::filesystem);
+                const observability::scoped_latency ftimer(m_clk, m_metrics,
+                                                           observability::layer_id::filesystem);
                 if (lease.backend->is_mounted() &&
                     !m_mounts[lease.mount_idx].removed.load(std::memory_order_acquire) &&
                     !m_mounts[lease.mount_idx].unmounting.load(std::memory_order_acquire))
@@ -2144,8 +2131,8 @@ private:
                     }
                     else
                     {
-                        auto rres = lease.backend->read(
-                            lease.bh, std::span<uint8_t>(fill_buf.data(), psz));
+                        auto rres =
+                            lease.backend->read(lease.bh, std::span<uint8_t>(fill_buf.data(), psz));
                         if (!rres.has_value())
                         {
                             fill_err = rres.err();
@@ -2223,14 +2210,15 @@ private:
         }
         uint64_t pos = lease.append_mode ? cur_size : lease.cached_pos;
 
-        // Read-only or write-through policy: synchronously persist to backend first, then keep cache coherent.
+        // Read-only or write-through policy: synchronously persist to backend first, then keep
+        // cache coherent.
         if (pol == cache_policy::read_only || pol == cache_policy::write_through)
         {
             core::result<std::size_t> wres = core::error::device_removed;
             {
                 const core::scoped_lock vguard(lease.vmtx);
-                const observability::scoped_latency ftimer(
-                    m_clk, m_metrics, observability::layer_id::filesystem);
+                const observability::scoped_latency ftimer(m_clk, m_metrics,
+                                                           observability::layer_id::filesystem);
                 if (lease.backend->is_mounted() &&
                     !m_mounts[lease.mount_idx].removed.load(std::memory_order_acquire) &&
                     !m_mounts[lease.mount_idx].unmounting.load(std::memory_order_acquire))
@@ -2257,7 +2245,8 @@ private:
             while (off < written)
             {
                 const uint64_t page_idx = cur / static_cast<uint64_t>(psz);
-                const std::size_t page_off = static_cast<std::size_t>(cur % static_cast<uint64_t>(psz));
+                const std::size_t page_off =
+                    static_cast<std::size_t>(cur % static_cast<uint64_t>(psz));
                 const std::size_t chunk = std::min(written - off, psz - page_off);
                 const page_key key{
                     .mount_gen = lease.mount_gen,
@@ -2282,7 +2271,8 @@ private:
             return written;
         }
 
-        // Write-back or sequential-streaming policy: buffer into page cache WITHOUT holding volume_mutex!
+        // Write-back or sequential-streaming policy: buffer into page cache WITHOUT holding
+        // volume_mutex!
         std::size_t total = 0U;
         core::error stop_err = core::error::ok;
         while (total < data.size())
@@ -2301,13 +2291,13 @@ private:
                 .page_index = page_idx,
             };
             const uint64_t page_start = page_idx * static_cast<uint64_t>(psz);
-            const bool is_full_or_new =
-                (page_off == 0U && chunk == psz) || (page_start >= cur_size) ||
-                (page_off == 0U && pos + chunk >= cur_size);
+            const bool is_full_or_new = (page_off == 0U && chunk == psz) ||
+                                        (page_start >= cur_size) ||
+                                        (page_off == 0U && pos + chunk >= cur_size);
 
-            const core::error werr = lease.cache->write_page(
-                key, page_off, data.subspan(total, chunk), true, is_full_or_new,
-                static_cast<uint32_t>(page_off + chunk));
+            const core::error werr =
+                lease.cache->write_page(key, page_off, data.subspan(total, chunk), true,
+                                        is_full_or_new, static_cast<uint32_t>(page_off + chunk));
 
             if (werr == core::error::ok)
             {
@@ -2324,7 +2314,8 @@ private:
             {
                 // Partial overwrite of an uncached existing page: read-modify-write fill first.
                 std::array<uint8_t, 1U> dummy{};
-                auto probe = lease.cache->begin_read_page(key, 0U, std::span<uint8_t>(dummy.data(), 0U));
+                auto probe =
+                    lease.cache->begin_read_page(key, 0U, std::span<uint8_t>(dummy.data(), 0U));
                 if (!probe.has_value())
                 {
                     if (probe.err() == core::error::cache_full &&
@@ -2352,8 +2343,8 @@ private:
                         if (lease.backend->is_mounted() &&
                             !m_mounts[lease.mount_idx].removed.load(std::memory_order_acquire))
                         {
-                            auto sres = lease.backend->seek(lease.bh, static_cast<int64_t>(page_start),
-                                                            fs::seek_origin::set);
+                            auto sres = lease.backend->seek(
+                                lease.bh, static_cast<int64_t>(page_start), fs::seek_origin::set);
                             if (sres.has_value())
                             {
                                 auto rres = lease.backend->read(
@@ -2426,11 +2417,9 @@ private:
         notify_quiesce_locked();
     }
 
-    [[nodiscard]] core::error acquire_mount_lease(
-        std::string_view path,
-        core::fixed_string<fs::k_max_path_len>& rel,
-        bool require_writable,
-        mount_lease& out) noexcept
+    [[nodiscard]] core::error acquire_mount_lease(std::string_view path,
+                                                  core::fixed_string<fs::k_max_path_len>& rel,
+                                                  bool require_writable, mount_lease& out) noexcept
     {
         core::fixed_string<fs::k_max_path_len> norm;
         if (normalize_path(path, norm) != core::error::ok)

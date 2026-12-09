@@ -98,7 +98,8 @@ constexpr uint8_t k_dir_end = 0x00U;
 
     const std::size_t dot = name.find('.');
     std::string_view base = (dot == std::string_view::npos) ? name : name.substr(0U, dot);
-    std::string_view ext = (dot == std::string_view::npos) ? std::string_view{} : name.substr(dot + 1U);
+    std::string_view ext =
+        (dot == std::string_view::npos) ? std::string_view{} : name.substr(dot + 1U);
 
     if (base.empty() || base.size() > 8U || ext.size() > 3U)
     {
@@ -233,14 +234,11 @@ void from_fat_83_name(const uint8_t raw[11], core::fixed_string<fs::k_max_name_l
     return true;
 }
 
-constexpr uint8_t k_lfn_char_offsets[13] = {1U, 3U, 5U, 7U, 9U, 14U, 16U, 18U, 20U, 22U, 24U, 28U, 30U};
+constexpr uint8_t k_lfn_char_offsets[13] = {1U,  3U,  5U,  7U,  9U,  14U, 16U,
+                                            18U, 20U, 22U, 24U, 28U, 30U};
 
-void build_lfn_entry(uint8_t out_entry[32],
-                     uint8_t ord,
-                     bool is_last,
-                     uint8_t checksum,
-                     std::string_view name,
-                     std::size_t start_char) noexcept
+void build_lfn_entry(uint8_t out_entry[32], uint8_t ord, bool is_last, uint8_t checksum,
+                     std::string_view name, std::size_t start_char) noexcept
 {
     std::memset(out_entry, 0, 32U);
     out_entry[0] = static_cast<uint8_t>(ord | (is_last ? 0x40U : 0x00U));
@@ -428,7 +426,7 @@ core::error fat_volume::alloc_cluster(uint32_t& out_cluster) noexcept
     const uint32_t entries_per_sec = k_sector_size / entry_size;
     const uint32_t max_cluster = m_fs.data_clusters + 2U;
 
-    for (uint32_t c = 2U; c < max_cluster; )
+    for (uint32_t c = 2U; c < max_cluster;)
     {
         const uint32_t sec_idx = c / entries_per_sec;
         const core::error rerr = read_sector(m_fs.fat_start_sector + sec_idx, m_sector_buf.data());
@@ -441,7 +439,8 @@ core::error fat_volume::alloc_cluster(uint32_t& out_cluster) noexcept
         {
             const uint32_t val =
                 (m_fs.type == fat_type::fat16)
-                    ? static_cast<uint32_t>(core::read_le16_unchecked(m_sector_buf.data() + (i * 2U)))
+                    ? static_cast<uint32_t>(
+                          core::read_le16_unchecked(m_sector_buf.data() + (i * 2U)))
                     : (core::read_le32_unchecked(m_sector_buf.data() + (i * 4U)) & k_fat32_mask);
             if (val == 0U)
             {
@@ -489,13 +488,11 @@ core::error fat_volume::free_chain(uint32_t cluster) noexcept
     return core::error::ok;
 }
 
-core::error fat_volume::find_in_dir(uint32_t cluster,
-                                    const uint8_t* fat_name,
-                                    uint32_t& out_sector,
-                                    uint32_t& out_offset,
-                                    uint8_t* out_entry) noexcept
+core::error fat_volume::find_in_dir(uint32_t cluster, const uint8_t* fat_name, uint32_t& out_sector,
+                                    uint32_t& out_offset, uint8_t* out_entry) noexcept
 {
-    auto scan_sector = [&](uint32_t sec, bool& end_reached) -> core::error {
+    auto scan_sector = [&](uint32_t sec, bool& end_reached) -> core::error
+    {
         const core::error err = read_sector(sec, m_sector_buf.data());
         if (err != core::error::ok)
         {
@@ -577,15 +574,9 @@ core::error fat_volume::find_in_dir(uint32_t cluster,
 namespace
 {
 
-void feed_lfn_entry(const uint8_t* e,
-                    uint32_t sec,
-                    uint32_t off,
-                    bool& active,
-                    uint8_t& expected_ord,
-                    uint8_t& checksum,
-                    uint8_t& slot_count,
-                    std::array<char, fs::k_max_name_len + 1U>& buf,
-                    std::size_t& max_len,
+void feed_lfn_entry(const uint8_t* e, uint32_t sec, uint32_t off, bool& active,
+                    uint8_t& expected_ord, uint8_t& checksum, uint8_t& slot_count,
+                    std::array<char, fs::k_max_name_len + 1U>& buf, std::size_t& max_len,
                     std::array<uint32_t, 20U>* slot_secs,
                     std::array<uint32_t, 20U>* slot_offs) noexcept
 {
@@ -656,8 +647,7 @@ void feed_lfn_entry(const uint8_t* e,
 
 } // namespace
 
-core::error fat_volume::find_in_dir_name(uint32_t cluster,
-                                         std::string_view name,
+core::error fat_volume::find_in_dir_name(uint32_t cluster, std::string_view name,
                                          dir_match& out) noexcept
 {
     if (!is_valid_vfat_name(name))
@@ -670,7 +660,8 @@ core::error fat_volume::find_in_dir_name(uint32_t cluster,
     std::array<uint32_t, 20U> slot_offs{};
     core::fixed_string<fs::k_max_name_len> short_str;
 
-    auto scan_sector = [&](uint32_t sec, bool& end_reached) -> core::error {
+    auto scan_sector = [&](uint32_t sec, bool& end_reached) -> core::error
+    {
         const core::error err = read_sector(sec, m_sector_buf.data());
         if (err != core::error::ok)
         {
@@ -792,8 +783,7 @@ core::error fat_volume::find_in_dir_name(uint32_t cluster,
     return core::error::not_found;
 }
 
-core::error fat_volume::find_free_slots(uint32_t cluster,
-                                        uint32_t count,
+core::error fat_volume::find_free_slots(uint32_t cluster, uint32_t count,
                                         std::span<dir_slot_loc> out_slots) noexcept
 {
     if (count == 0U || out_slots.size() < count)
@@ -802,7 +792,8 @@ core::error fat_volume::find_free_slots(uint32_t cluster,
     }
     uint32_t run = 0U;
 
-    auto scan_sector = [&](uint32_t sec) -> core::error {
+    auto scan_sector = [&](uint32_t sec) -> core::error
+    {
         const core::error err = read_sector(sec, m_sector_buf.data());
         if (err != core::error::ok)
         {
@@ -911,17 +902,16 @@ core::error fat_volume::find_free_slots(uint32_t cluster,
     return core::error::ok;
 }
 
-core::error fat_volume::generate_short_alias(uint32_t cluster,
-                                             std::string_view name,
+core::error fat_volume::generate_short_alias(uint32_t cluster, std::string_view name,
                                              uint8_t out_short[11]) noexcept
 {
     // Strip leading dots/spaces, extract sanitized base and last extension
     const std::size_t last_dot = name.rfind('.');
     std::string_view base_src =
         (last_dot == std::string_view::npos || last_dot == 0U) ? name : name.substr(0U, last_dot);
-    std::string_view ext_src =
-        (last_dot == std::string_view::npos || last_dot == 0U) ? std::string_view{}
-                                                               : name.substr(last_dot + 1U);
+    std::string_view ext_src = (last_dot == std::string_view::npos || last_dot == 0U)
+                                   ? std::string_view{}
+                                   : name.substr(last_dot + 1U);
 
     char base_clean[8]{};
     std::size_t base_len = 0U;
@@ -1003,13 +993,9 @@ core::error fat_volume::generate_short_alias(uint32_t cluster,
     return core::error::no_space;
 }
 
-core::error fat_volume::create_dir_entry(uint32_t cluster,
-                                         std::string_view name,
-                                         uint8_t attr,
-                                         uint32_t first_cluster,
-                                         uint32_t file_size,
-                                         uint32_t& out_sector,
-                                         uint32_t& out_offset,
+core::error fat_volume::create_dir_entry(uint32_t cluster, std::string_view name, uint8_t attr,
+                                         uint32_t first_cluster, uint32_t file_size,
+                                         uint32_t& out_sector, uint32_t& out_offset,
                                          uint8_t* out_short_entry) noexcept
 {
     if (!is_valid_vfat_name(name))
@@ -1030,8 +1016,8 @@ core::error fat_volume::create_dir_entry(uint32_t cluster,
     }
 
     std::array<dir_slot_loc, 21U> slots{};
-    const core::error serr =
-        find_free_slots(cluster, lfn_count + 1U, std::span<dir_slot_loc>(slots.data(), lfn_count + 1U));
+    const core::error serr = find_free_slots(cluster, lfn_count + 1U,
+                                             std::span<dir_slot_loc>(slots.data(), lfn_count + 1U));
     if (serr != core::error::ok)
     {
         return serr;
@@ -1101,11 +1087,11 @@ core::error fat_volume::delete_dir_match(const dir_match& match) noexcept
     return write_sector(match.sector, m_sector_buf.data());
 }
 
-core::error fat_volume::find_free_entry(uint32_t cluster,
-                                        uint32_t& out_sector,
+core::error fat_volume::find_free_entry(uint32_t cluster, uint32_t& out_sector,
                                         uint32_t& out_offset) noexcept
 {
-    auto scan_sector = [&](uint32_t sec) -> core::error {
+    auto scan_sector = [&](uint32_t sec) -> core::error
+    {
         const core::error err = read_sector(sec, m_sector_buf.data());
         if (err != core::error::ok)
         {
@@ -1196,8 +1182,7 @@ core::error fat_volume::find_free_entry(uint32_t cluster,
     return core::error::ok;
 }
 
-core::error fat_volume::write_dir_entry(uint32_t sector,
-                                        uint32_t offset,
+core::error fat_volume::write_dir_entry(uint32_t sector, uint32_t offset,
                                         const uint8_t* entry) noexcept
 {
     if (offset + k_dir_entry_size > k_sector_size)
@@ -1213,8 +1198,7 @@ core::error fat_volume::write_dir_entry(uint32_t sector,
     return write_sector(sector, m_sector_buf.data());
 }
 
-core::error fat_volume::resolve_path(std::string_view path,
-                                     uint32_t& parent_cluster,
+core::error fat_volume::resolve_path(std::string_view path, uint32_t& parent_cluster,
                                      std::string_view& leaf_name) noexcept
 {
     if (path.empty() || path[0] != '/')
@@ -1272,10 +1256,8 @@ core::error fat_volume::update_dir_entry_size(const file_handle& fh) noexcept
     return write_sector(fh.dir_sector, m_sector_buf.data());
 }
 
-core::error fat_volume::follow_chain(uint32_t start_cluster,
-                                     uint32_t target_offset,
-                                     uint32_t& out_cluster,
-                                     uint32_t& out_cluster_offset) noexcept
+core::error fat_volume::follow_chain(uint32_t start_cluster, uint32_t target_offset,
+                                     uint32_t& out_cluster, uint32_t& out_cluster_offset) noexcept
 {
     if (start_cluster == 0U)
     {
@@ -1545,7 +1527,7 @@ core::error fat_volume::format(partition::destructive_authorization auth) noexce
     {
         (void)core::store_le32(m_sector_buf, k_bpb_tot_sec32, total_sec);
     }
-    m_sector_buf[21] = 0xF8U; // media descriptor
+    m_sector_buf[21] = 0xF8U;                        // media descriptor
     (void)core::store_le16(m_sector_buf, 24U, 63U);  // BPB_SecPerTrk
     (void)core::store_le16(m_sector_buf, 26U, 255U); // BPB_NumHeads
     if (!use_fat32)
@@ -1643,7 +1625,7 @@ core::result<fs::space_info> fat_volume::statvfs() noexcept
     const uint32_t max_cluster = m_fs.data_clusters + 2U;
     uint64_t free_clusters = 0U;
 
-    for (uint32_t c = 2U; c < max_cluster; )
+    for (uint32_t c = 2U; c < max_cluster;)
     {
         const uint32_t sec_idx = c / entries_per_sec;
         const core::error rerr = read_sector(m_fs.fat_start_sector + sec_idx, m_sector_buf.data());
@@ -1656,7 +1638,8 @@ core::result<fs::space_info> fat_volume::statvfs() noexcept
         {
             const uint32_t val =
                 (m_fs.type == fat_type::fat16)
-                    ? static_cast<uint32_t>(core::read_le16_unchecked(m_sector_buf.data() + (i * 2U)))
+                    ? static_cast<uint32_t>(
+                          core::read_le16_unchecked(m_sector_buf.data() + (i * 2U)))
                     : (core::read_le32_unchecked(m_sector_buf.data() + (i * 4U)) & k_fat32_mask);
             if (val == 0U)
             {
@@ -1884,8 +1867,7 @@ core::result<std::size_t> fat_volume::read(fs::backend_handle h, std::span<uint8
     }
 
     const uint32_t avail = fh.size - fh.position;
-    const uint32_t to_read =
-        (out.size() < avail) ? static_cast<uint32_t>(out.size()) : avail;
+    const uint32_t to_read = (out.size() < avail) ? static_cast<uint32_t>(out.size()) : avail;
     uint32_t done = 0U;
 
     while (done < to_read)
@@ -1969,7 +1951,8 @@ core::result<std::size_t> fat_volume::write(fs::backend_handle h,
             const core::error aerr = alloc_cluster(c);
             if (aerr != core::error::ok)
             {
-                return done > 0U ? core::result<std::size_t>{done} : core::result<std::size_t>{aerr};
+                return done > 0U ? core::result<std::size_t>{done}
+                                 : core::result<std::size_t>{aerr};
             }
             fh.start_cluster = c;
             fh.current_cluster = c;
@@ -2039,8 +2022,7 @@ core::result<std::size_t> fat_volume::write(fs::backend_handle h,
     return static_cast<std::size_t>(done);
 }
 
-core::result<uint64_t> fat_volume::seek(fs::backend_handle h,
-                                        int64_t offset,
+core::result<uint64_t> fat_volume::seek(fs::backend_handle h, int64_t offset,
                                         fs::seek_origin origin) noexcept
 {
     if (!m_fs.mounted)
@@ -2127,8 +2109,7 @@ core::error fat_volume::truncate(fs::backend_handle h, uint64_t new_size) noexce
     {
         uint32_t last_clus = 0U;
         uint32_t off_in_clus = 0U;
-        const core::error fc =
-            follow_chain(fh.start_cluster, target - 1U, last_clus, off_in_clus);
+        const core::error fc = follow_chain(fh.start_cluster, target - 1U, last_clus, off_in_clus);
         if (fc != core::error::ok)
         {
             return fc;
@@ -2157,7 +2138,8 @@ core::error fat_volume::truncate(fs::backend_handle h, uint64_t new_size) noexce
         if (fh.position > target)
         {
             fh.position = target;
-            (void)follow_chain(fh.start_cluster, fh.position, fh.current_cluster, fh.cluster_offset);
+            (void)follow_chain(fh.start_cluster, fh.position, fh.current_cluster,
+                               fh.cluster_offset);
         }
     }
     else if (target > fh.size)
@@ -2639,9 +2621,8 @@ core::result<bool> fat_volume::readdir(fs::backend_handle dir_h, fs::dir_entry& 
             }
             if (e[k_dir_attr] == k_attr_lfn)
             {
-                feed_lfn_entry(e, sec, cur_off, dh.lfn.active, dh.lfn.expected_ord,
-                               dh.lfn.checksum, dh.lfn.slot_count, dh.lfn.buf, dh.lfn.max_len,
-                               nullptr, nullptr);
+                feed_lfn_entry(e, sec, cur_off, dh.lfn.active, dh.lfn.expected_ord, dh.lfn.checksum,
+                               dh.lfn.slot_count, dh.lfn.buf, dh.lfn.max_len, nullptr, nullptr);
                 continue;
             }
             if ((e[k_dir_attr] & k_attr_volume_id) != 0U)

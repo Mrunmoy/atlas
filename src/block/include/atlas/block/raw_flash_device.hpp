@@ -34,12 +34,10 @@ class raw_flash_device
 public:
     [[nodiscard]] virtual raw_flash_geometry geometry() const noexcept = 0;
 
-    [[nodiscard]] virtual core::error read(uint64_t block,
-                                           uint32_t offset,
+    [[nodiscard]] virtual core::error read(uint64_t block, uint32_t offset,
                                            std::span<uint8_t> out) noexcept = 0;
 
-    [[nodiscard]] virtual core::error program(uint64_t block,
-                                              uint32_t offset,
+    [[nodiscard]] virtual core::error program(uint64_t block, uint32_t offset,
                                               std::span<const uint8_t> data) noexcept = 0;
 
     [[nodiscard]] virtual core::error erase(uint64_t block) noexcept = 0;

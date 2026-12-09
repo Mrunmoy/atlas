@@ -32,8 +32,8 @@ inline constexpr uint16_t k_boot_signature = 0xAA55U;
 inline constexpr uint32_t k_ext_boot_signature = 0xAA550000U;
 inline constexpr uint16_t k_fs_revision_1_00 = 0x0100U;
 
-inline constexpr uint8_t k_min_sector_shift = 9U;   // 512 bytes
-inline constexpr uint8_t k_max_sector_shift = 12U;  // 4096 bytes
+inline constexpr uint8_t k_min_sector_shift = 9U;       // 512 bytes
+inline constexpr uint8_t k_max_sector_shift = 12U;      // 4096 bytes
 inline constexpr uint8_t k_max_cluster_shift_sum = 25U; // 32 MiB max cluster size
 
 // Main/Backup Boot Sector field offsets (Section 3.1)
@@ -101,9 +101,9 @@ inline constexpr uint8_t k_entry_vendor_alloc = 0xE1U;
 // Filename & entry-set limits
 inline constexpr std::size_t k_max_name_chars = 255U;
 inline constexpr std::size_t k_chars_per_name_entry = 15U;
-inline constexpr std::size_t k_max_name_entries = 17U;      // ceil(255 / 15)
-inline constexpr std::size_t k_max_secondary_count = 18U;   // 1 StreamExt + 17 FileName
-inline constexpr std::size_t k_max_entry_set_count = 19U;   // 1 File + 18 Secondary
+inline constexpr std::size_t k_max_name_entries = 17U;    // ceil(255 / 15)
+inline constexpr std::size_t k_max_secondary_count = 18U; // 1 StreamExt + 17 FileName
+inline constexpr std::size_t k_max_entry_set_count = 19U; // 1 File + 18 Secondary
 
 // FileAttributes bitmasks (Section 7.4.2)
 inline constexpr uint16_t k_attr_read_only = 0x0001U;
@@ -237,14 +237,16 @@ struct file_entry_info
     return checksum;
 }
 
-/// Compute Microsoft exFAT Boot Checksum over contiguous sectors 0..10 (11 * bytes_per_sector bytes).
+/// Compute Microsoft exFAT Boot Checksum over contiguous sectors 0..10 (11 * bytes_per_sector
+/// bytes).
 [[nodiscard]] constexpr uint32_t boot_checksum(std::span<const uint8_t> eleven_sectors,
                                                uint32_t bytes_per_sector) noexcept
 {
     uint32_t checksum = 0U;
     for (uint32_t s = 0U; s < 11U; ++s)
     {
-        const std::size_t off = static_cast<std::size_t>(s) * static_cast<std::size_t>(bytes_per_sector);
+        const std::size_t off =
+            static_cast<std::size_t>(s) * static_cast<std::size_t>(bytes_per_sector);
         if (off + bytes_per_sector > eleven_sectors.size())
         {
             break;
@@ -268,7 +270,8 @@ struct file_entry_info
 
 /// Exact 16-bit Directory Entry Set checksum (Section 7.4.1 / 6.3.3).
 /// Skips bytes 2 and 3 (the SetChecksum field in the 0x85 primary entry).
-[[nodiscard]] constexpr uint16_t entry_set_checksum(std::span<const uint8_t> entry_set_bytes) noexcept
+[[nodiscard]] constexpr uint16_t
+entry_set_checksum(std::span<const uint8_t> entry_set_bytes) noexcept
 {
     uint16_t checksum = 0U;
     for (std::size_t i = 0U; i < entry_set_bytes.size(); ++i)
@@ -277,9 +280,9 @@ struct file_entry_info
         {
             continue;
         }
-        checksum = static_cast<uint16_t>(
-            (((checksum & 1U) != 0U) ? 0x8000U : 0U) + (checksum >> 1U) +
-            static_cast<uint16_t>(entry_set_bytes[i]));
+        checksum =
+            static_cast<uint16_t>((((checksum & 1U) != 0U) ? 0x8000U : 0U) + (checksum >> 1U) +
+                                  static_cast<uint16_t>(entry_set_bytes[i]));
     }
     return checksum;
 }
@@ -313,12 +316,11 @@ struct file_entry_info
         return 0U;
     }
 
-    constexpr uint32_t k_days_before_month[12] = {
-        0U, 31U, 59U, 90U, 120U, 151U, 181U, 212U, 243U, 273U, 304U, 334U};
+    constexpr uint32_t k_days_before_month[12] = {0U,   31U,  59U,  90U,  120U, 151U,
+                                                  181U, 212U, 243U, 273U, 304U, 334U};
 
-    auto is_leap = [](uint32_t y) noexcept -> bool {
-        return ((y % 4U) == 0U && (y % 100U) != 0U) || ((y % 400U) == 0U);
-    };
+    auto is_leap = [](uint32_t y) noexcept -> bool
+    { return ((y % 4U) == 0U && (y % 100U) != 0U) || ((y % 400U) == 0U); };
 
     uint64_t days = 0U;
     for (uint32_t y = 1970U; y < year; ++y)

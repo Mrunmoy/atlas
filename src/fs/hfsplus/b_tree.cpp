@@ -661,8 +661,10 @@ std::uint32_t b_tree::allocate_node()
     m_header.total_nodes += add_nodes;
     // New map nodes are used; only data nodes increase free_nodes.
     m_header.free_nodes += add_data;
-    store_be32(m_io->arena()->split_source().data() + k_bt_node_desc_size + 22, m_header.total_nodes);
-    store_be32(m_io->arena()->split_source().data() + k_bt_node_desc_size + 26, m_header.free_nodes);
+    store_be32(m_io->arena()->split_source().data() + k_bt_node_desc_size + 22,
+               m_header.total_nodes);
+    store_be32(m_io->arena()->split_source().data() + k_bt_node_desc_size + 26,
+               m_header.free_nodes);
 
     // Clear header-map bits for any new nodes still inside header capacity.
     std::uint8_t* header_map = m_io->arena()->split_source().data() + k_bt_map_rec_offset;
@@ -823,7 +825,8 @@ std::uint32_t b_tree::allocate_node_from_map()
 
         map_bit_set(header_map, n);
         --m_header.free_nodes;
-        store_be32(m_io->arena()->split_source().data() + k_bt_node_desc_size + 26, m_header.free_nodes);
+        store_be32(m_io->arena()->split_source().data() + k_bt_node_desc_size + 26,
+                   m_header.free_nodes);
         if (write_node_internal(0, m_io->arena()->split_source().data()) != k_fs_ok)
         {
             return 0;
@@ -864,7 +867,8 @@ std::uint32_t b_tree::allocate_node_from_map()
             }
             --m_header.free_nodes;
             // Persist free_nodes in header (m_io->arena()->split_source() still holds it).
-            store_be32(m_io->arena()->split_source().data() + k_bt_node_desc_size + 26, m_header.free_nodes);
+            store_be32(m_io->arena()->split_source().data() + k_bt_node_desc_size + 26,
+                       m_header.free_nodes);
             if (write_node_internal(0, m_io->arena()->split_source().data()) != k_fs_ok)
             {
                 return 0;
@@ -1153,7 +1157,8 @@ bool b_tree::get_node_map_bit(std::uint32_t node_num, bool& used_out)
         {
             return false;
         }
-        used_out = map_bit_get(m_io->arena()->split_source().data() + k_bt_map_rec_offset, node_num);
+        used_out =
+            map_bit_get(m_io->arena()->split_source().data() + k_bt_map_rec_offset, node_num);
         return true;
     }
 
@@ -1536,9 +1541,10 @@ std::int32_t b_tree::split_leaf(std::uint32_t leaf_num, const std::uint8_t* key,
     };
     auto data_from_source = [this](std::uint16_t index, std::uint16_t& out_data_len)
     {
-        const std::uint16_t data_off = record_data_offset(m_io->arena()->split_source().data(), index);
-        const std::uint16_t next_off =
-            record_offset(m_io->arena()->split_source().data(), static_cast<std::uint16_t>(index + 1));
+        const std::uint16_t data_off =
+            record_data_offset(m_io->arena()->split_source().data(), index);
+        const std::uint16_t next_off = record_offset(m_io->arena()->split_source().data(),
+                                                     static_cast<std::uint16_t>(index + 1));
         out_data_len = static_cast<std::uint16_t>(next_off - data_off);
         return m_io->arena()->split_source().data() + data_off;
     };
@@ -1840,9 +1846,10 @@ std::int32_t b_tree::split_index(std::uint32_t index_num, const std::uint8_t* ke
     };
     auto data_from_source = [this](std::uint16_t index, std::uint16_t& out_data_len)
     {
-        const std::uint16_t data_off = record_data_offset(m_io->arena()->split_source().data(), index);
-        const std::uint16_t next_off =
-            record_offset(m_io->arena()->split_source().data(), static_cast<std::uint16_t>(index + 1));
+        const std::uint16_t data_off =
+            record_data_offset(m_io->arena()->split_source().data(), index);
+        const std::uint16_t next_off = record_offset(m_io->arena()->split_source().data(),
+                                                     static_cast<std::uint16_t>(index + 1));
         out_data_len = static_cast<std::uint16_t>(next_off - data_off);
         return m_io->arena()->split_source().data() + data_off;
     };
@@ -2009,7 +2016,8 @@ std::int32_t b_tree::free_node(std::uint32_t node_num)
         return k_fs_err_corrupt;
     }
     ++m_header.free_nodes;
-    store_be32(m_io->arena()->split_source().data() + k_bt_node_desc_size + 26, m_header.free_nodes);
+    store_be32(m_io->arena()->split_source().data() + k_bt_node_desc_size + 26,
+               m_header.free_nodes);
     return write_node_internal(0, m_io->arena()->split_source().data());
 }
 

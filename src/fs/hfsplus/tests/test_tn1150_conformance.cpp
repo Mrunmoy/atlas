@@ -21,7 +21,9 @@ protected:
     void SetUp() override
     {
         atlas::hfsplus::test_support::init_test_disk(4096);
-        ASSERT_EQ(m_vol.bind(&atlas::hfsplus::test_support::g_test_disk, &atlas::hfsplus::test_support::g_test_arena), atlas::hfsplus::k_fs_ok);
+        ASSERT_EQ(m_vol.bind(&atlas::hfsplus::test_support::g_test_disk,
+                             &atlas::hfsplus::test_support::g_test_arena),
+                  atlas::hfsplus::k_fs_ok);
     }
 
     void TearDown() override
@@ -50,8 +52,8 @@ TEST_F(tn1150_conformance_test, journaled_format_checklist)
     // Resource fork
     {
         const std::int32_t h =
-            m_vol.open("/gate/f.bin",
-                       atlas::hfsplus::k_fs_create | atlas::hfsplus::k_fs_write | atlas::hfsplus::k_fs_read);
+            m_vol.open("/gate/f.bin", atlas::hfsplus::k_fs_create | atlas::hfsplus::k_fs_write |
+                                          atlas::hfsplus::k_fs_read);
         ASSERT_GE(h, 0);
         ASSERT_EQ(m_vol.close(h), atlas::hfsplus::k_fs_ok);
         const std::int32_t rh =
@@ -75,8 +77,8 @@ TEST_F(tn1150_conformance_test, journaled_format_checklist)
     // symlink + hard link + chmod
     {
         const std::int32_t h =
-            m_vol.open("/gate/t.txt",
-                       atlas::hfsplus::k_fs_create | atlas::hfsplus::k_fs_write | atlas::hfsplus::k_fs_read);
+            m_vol.open("/gate/t.txt", atlas::hfsplus::k_fs_create | atlas::hfsplus::k_fs_write |
+                                          atlas::hfsplus::k_fs_read);
         ASSERT_GE(h, 0);
         const char payload[] = "t";
         ASSERT_EQ(m_vol.write(h, reinterpret_cast<const std::uint8_t*>(payload), 1), 1);

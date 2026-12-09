@@ -41,15 +41,13 @@ TEST(MmcTypesTest, R1StatusDecodingAndErrorMapping)
 
     EXPECT_EQ(r1_status::to_atlas_error(r1_status::address_out_of_range),
               core::error::out_of_range);
-    EXPECT_EQ(r1_status::to_atlas_error(r1_status::address_misalign),
-              core::error::alignment_error);
+    EXPECT_EQ(r1_status::to_atlas_error(r1_status::address_misalign), core::error::alignment_error);
     EXPECT_EQ(r1_status::to_atlas_error(r1_status::wp_violation), core::error::read_only);
     EXPECT_EQ(r1_status::to_atlas_error(r1_status::com_crc_error), core::error::corrupt_data);
     EXPECT_EQ(r1_status::to_atlas_error(r1_status::device_ecc_failed), core::error::corrupt_data);
     EXPECT_EQ(r1_status::to_atlas_error(r1_status::switch_error), core::error::unsupported);
     EXPECT_EQ(r1_status::to_atlas_error(r1_status::illegal_command), core::error::unsupported);
-    EXPECT_EQ(r1_status::to_atlas_error(r1_status::erase_seq_error),
-              core::error::invalid_argument);
+    EXPECT_EQ(r1_status::to_atlas_error(r1_status::erase_seq_error), core::error::invalid_argument);
     EXPECT_EQ(r1_status::to_atlas_error(r1_status::cc_error), core::error::io_error);
 }
 
@@ -117,9 +115,9 @@ TEST(MmcProtocolTest, LegacyByteAddressedDeviceInitAndIo)
     EXPECT_EQ(dev.current_clock_hz, kLegacyClockMaxHz);
 
     // Verify CMD16 SET_BLOCKLEN was issued for byte-addressed device
-    EXPECT_NE(std::find(dev.cmd_history.begin(), dev.cmd_history.end(),
-                        command_index::set_blocklen),
-              dev.cmd_history.end());
+    EXPECT_NE(
+        std::find(dev.cmd_history.begin(), dev.cmd_history.end(), command_index::set_blocklen),
+        dev.cmd_history.end());
 
     alignas(16) std::array<uint8_t, kSectorSize> wr{};
     alignas(16) std::array<uint8_t, kSectorSize> rd{};
@@ -265,8 +263,8 @@ TEST(MmcProtocolTest, VolatileWriteCacheFlushAndPowerLossSemantics)
 
     // Sector 6 should be reverted to erased_mem_cont (0x00)
     ASSERT_EQ(proto.read_blocks(6U, 1U, read_back), core::error::ok);
-    EXPECT_TRUE(std::all_of(read_back.begin(), read_back.end(),
-                            [](uint8_t b) { return b == 0x00U; }));
+    EXPECT_TRUE(
+        std::all_of(read_back.begin(), read_back.end(), [](uint8_t b) { return b == 0x00U; }));
 }
 
 TEST(MmcProtocolTest, ReliableWriteBypassesVolatileCacheAndChunksToRelWrSecC)
@@ -346,7 +344,8 @@ TEST(MmcProtocolTest, PartitionDiscoverySelectionAndProtectedWriteGuard)
     ASSERT_EQ(proto.read_blocks(0U, 1U, rd_buf), core::error::ok);
     EXPECT_EQ(rd_buf, user_buf);
 
-    // Switch to GP1 (unprotected general purpose partition) -> writes allowed even with guard locked
+    // Switch to GP1 (unprotected general purpose partition) -> writes allowed even with guard
+    // locked
     proto.set_protected_partition_writes_allowed(false);
     ASSERT_EQ(proto.select_partition(partition_access::gp1), core::error::ok);
     ASSERT_EQ(proto.write_blocks(0U, 1U, boot_buf), core::error::ok);
@@ -476,15 +475,17 @@ TEST(MmcBlockDeviceTest, BlockDeviceAdapterRoundTripAndCapabilities)
                             [](uint8_t b) { return b == 0x00U; }));
 
     // FUA write via emmc_block_device
-    ASSERT_EQ(bdev.write_sectors_fua(32U, 2U, std::span<const uint8_t>(wr).subspan(0U, 2U * kSectorSize)),
-              core::error::ok);
+    ASSERT_EQ(
+        bdev.write_sectors_fua(32U, 2U, std::span<const uint8_t>(wr).subspan(0U, 2U * kSectorSize)),
+        core::error::ok);
     EXPECT_GE(dev.reliable_write_count, 1U);
 
     // Layer Atlas partition_block_device over emmc_block_device
     block::partition_block_device part_win(iface, 64U, 32U);
     EXPECT_EQ(part_win.info().sector_count, 32ULL);
-    ASSERT_EQ(part_win.write_sectors(0U, 2U, std::span<const uint8_t>(wr).subspan(0U, 2U * kSectorSize)),
-              core::error::ok);
+    ASSERT_EQ(
+        part_win.write_sectors(0U, 2U, std::span<const uint8_t>(wr).subspan(0U, 2U * kSectorSize)),
+        core::error::ok);
     ASSERT_EQ(part_win.sync(), core::error::ok);
     ASSERT_EQ(part_win.read_sectors(0U, 2U, std::span<uint8_t>(rd).subspan(0U, 2U * kSectorSize)),
               core::error::ok);
@@ -807,8 +808,9 @@ TEST(JedecConformanceTest, OcrByteModeVsSectorModeWireAddressNegotiation)
         dev.cmd_records.clear();
         alignas(16) std::array<uint8_t, 2U * kSectorSize> buf{};
         fill_pattern(buf, 0x5AU);
-        ASSERT_EQ(proto.write_blocks(7U, 1U, std::span<const uint8_t>(buf).subspan(0U, kSectorSize)),
-                  core::error::ok);
+        ASSERT_EQ(
+            proto.write_blocks(7U, 1U, std::span<const uint8_t>(buf).subspan(0U, kSectorSize)),
+            core::error::ok);
         ASSERT_EQ(proto.read_blocks(7U, 1U, std::span<uint8_t>(buf).subspan(0U, kSectorSize)),
                   core::error::ok);
         ASSERT_EQ(proto.erase(12U, 3U, erase_mode::trim), core::error::ok);
@@ -929,7 +931,8 @@ TEST(JedecConformanceTest, Hs400SwitchSequenceOrderingAndCapabilityFallbacks)
 
         // Locate the start of HS400 negotiation (first set_voltage to v1_8)
         auto it = std::find_if(dev.bus_events.begin(), dev.bus_events.end(),
-                               [](const bus_event& ev) {
+                               [](const bus_event& ev)
+                               {
                                    return ev.kind == bus_event_kind::set_voltage &&
                                           ev.param1 == static_cast<uint32_t>(signal_voltage::v1_8);
                                });
@@ -937,8 +940,9 @@ TEST(JedecConformanceTest, Hs400SwitchSequenceOrderingAndCapabilityFallbacks)
         const std::size_t base = static_cast<std::size_t>(it - dev.bus_events.begin());
         ASSERT_GE(dev.bus_events.size() - base, 15U);
 
-        const auto expect_ev = [&](std::size_t offset, bus_event_kind kind, uint32_t p1,
-                                   uint32_t p2 = 0U) {
+        const auto expect_ev =
+            [&](std::size_t offset, bus_event_kind kind, uint32_t p1, uint32_t p2 = 0U)
+        {
             EXPECT_EQ(dev.bus_events[base + offset].kind, kind) << "offset=" << offset;
             EXPECT_EQ(dev.bus_events[base + offset].param1, p1) << "offset=" << offset;
             EXPECT_EQ(dev.bus_events[base + offset].param2, p2) << "offset=" << offset;
@@ -1071,7 +1075,8 @@ TEST(JedecConformanceTest, MalformedExtCsdAndCrcInitFailure)
         EXPECT_FALSE(proto.is_initialized());
     }
 
-    // 2. All-zero malformed EXT_CSD + zero-capacity CSD -> 0 sectors, safe rejection of I/O & features
+    // 2. All-zero malformed EXT_CSD + zero-capacity CSD -> 0 sectors, safe rejection of I/O &
+    // features
     {
         sim_emmc_profile prof{};
         sim_emmc_device dev(prof);
@@ -1114,12 +1119,14 @@ TEST(JedecConformanceTest, Cmd13SwitchErrorAndR1FaultRecovery)
     alignas(16) std::array<uint8_t, kSectorSize> rd{};
     fill_pattern(wr, 0xB4U);
 
-    // 1. CMD13 SWITCH_ERROR from invalid EXT_CSD register switch -> recover_from_error() returns to TRAN
+    // 1. CMD13 SWITCH_ERROR from invalid EXT_CSD register switch -> recover_from_error() returns to
+    // TRAN
     EXPECT_EQ(proto.switch_ext_csd(0xFFU, 0x01U), core::error::unsupported);
     ASSERT_EQ(proto.recover_from_error(), core::error::ok);
     EXPECT_EQ(dev.current_state(), card_state::tran);
 
-    // 2. Injected CMD13 SWITCH_ERROR during valid CMD6 switch -> recover_from_error() returns to TRAN
+    // 2. Injected CMD13 SWITCH_ERROR during valid CMD6 switch -> recover_from_error() returns to
+    // TRAN
     dev.inject_targeted_r1_error(command_index::send_status, r1_status::switch_error);
     EXPECT_EQ(proto.switch_ext_csd(ext_csd_offset::cache_ctrl, 0x01U), core::error::unsupported);
     ASSERT_EQ(proto.recover_from_error(), core::error::ok);

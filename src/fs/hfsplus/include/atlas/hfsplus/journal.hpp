@@ -11,8 +11,8 @@
 // Entry payloads live on disk; RAM keeps only the ABN list. Freestanding, no heap.
 
 #include "atlas/hfsplus/block_io.hpp"
-#include "atlas/hfsplus/on_disk.hpp"
 #include "atlas/hfsplus/compat_types.hpp"
+#include "atlas/hfsplus/on_disk.hpp"
 
 #include <array>
 #include <cstdint>

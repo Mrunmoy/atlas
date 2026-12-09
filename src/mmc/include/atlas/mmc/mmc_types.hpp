@@ -34,33 +34,34 @@ inline constexpr uint32_t access_mode_byte = 0x00000000U;
 inline constexpr uint32_t access_mode_sector = 0x40000000U;
 inline constexpr uint32_t voltage_2v7_3v6 = 0x00FF8000U;
 inline constexpr uint32_t voltage_1v7_1v95 = 0x00000080U;
-inline constexpr uint32_t default_host_ocr = access_mode_sector | voltage_2v7_3v6 | voltage_1v7_1v95;
+inline constexpr uint32_t default_host_ocr =
+    access_mode_sector | voltage_2v7_3v6 | voltage_1v7_1v95;
 } // namespace ocr_bits
 
 /// JEDEC JESD84-B51 command indices.
 enum class command_index : uint8_t
 {
-    go_idle_state = 0U,        ///< CMD0
-    send_op_cond = 1U,         ///< CMD1
-    all_send_cid = 2U,         ///< CMD2
-    set_relative_addr = 3U,    ///< CMD3
-    switch_cmd = 6U,           ///< CMD6
-    select_card = 7U,          ///< CMD7
-    send_ext_csd = 8U,         ///< CMD8
-    send_csd = 9U,             ///< CMD9
-    send_cid = 10U,            ///< CMD10
-    stop_transmission = 12U,   ///< CMD12
-    send_status = 13U,         ///< CMD13
-    set_blocklen = 16U,        ///< CMD16
-    read_single_block = 17U,   ///< CMD17
-    read_multiple_block = 18U, ///< CMD18
-    send_tuning_block = 21U,   ///< CMD21 (HS200 tuning)
-    set_block_count = 23U,     ///< CMD23
-    write_block = 24U,         ///< CMD24
-    write_multiple_block = 25U,///< CMD25
-    erase_group_start = 35U,   ///< CMD35
-    erase_group_end = 36U,     ///< CMD36
-    erase = 38U,               ///< CMD38
+    go_idle_state = 0U,         ///< CMD0
+    send_op_cond = 1U,          ///< CMD1
+    all_send_cid = 2U,          ///< CMD2
+    set_relative_addr = 3U,     ///< CMD3
+    switch_cmd = 6U,            ///< CMD6
+    select_card = 7U,           ///< CMD7
+    send_ext_csd = 8U,          ///< CMD8
+    send_csd = 9U,              ///< CMD9
+    send_cid = 10U,             ///< CMD10
+    stop_transmission = 12U,    ///< CMD12
+    send_status = 13U,          ///< CMD13
+    set_blocklen = 16U,         ///< CMD16
+    read_single_block = 17U,    ///< CMD17
+    read_multiple_block = 18U,  ///< CMD18
+    send_tuning_block = 21U,    ///< CMD21 (HS200 tuning)
+    set_block_count = 23U,      ///< CMD23
+    write_block = 24U,          ///< CMD24
+    write_multiple_block = 25U, ///< CMD25
+    erase_group_start = 35U,    ///< CMD35
+    erase_group_end = 36U,      ///< CMD36
+    erase = 38U,                ///< CMD38
 };
 
 /// Expected response format for an MMC command.
@@ -234,9 +235,7 @@ enum class switch_access : uint8_t
     write_byte = 3U,
 };
 
-[[nodiscard]] constexpr uint32_t make_switch_arg(switch_access access,
-                                                 uint8_t index,
-                                                 uint8_t value,
+[[nodiscard]] constexpr uint32_t make_switch_arg(switch_access access, uint8_t index, uint8_t value,
                                                  uint8_t cmd_set = 0U) noexcept
 {
     return (static_cast<uint32_t>(access) << 24U) | (static_cast<uint32_t>(index) << 16U) |
@@ -251,8 +250,7 @@ inline constexpr uint32_t data_tag = 1U << 29U;
 inline constexpr uint32_t forced_programming = 1U << 24U;
 inline constexpr uint32_t block_count_mask = 0x0000FFFFU;
 
-[[nodiscard]] constexpr uint32_t make_arg(uint16_t block_count,
-                                          bool reliable = false) noexcept
+[[nodiscard]] constexpr uint32_t make_arg(uint16_t block_count, bool reliable = false) noexcept
 {
     return static_cast<uint32_t>(block_count) | (reliable ? reliable_write : 0U);
 }
@@ -440,10 +438,10 @@ struct partition_descriptor
     bool present{false};
 };
 
-/// Extract bitfield [msb:lsb] from a 128-bit big-endian R2 response (words[0]=bits[127:96]..words[3]=bits[31:0]).
+/// Extract bitfield [msb:lsb] from a 128-bit big-endian R2 response
+/// (words[0]=bits[127:96]..words[3]=bits[31:0]).
 [[nodiscard]] constexpr uint32_t extract_r2_bits(const std::array<uint32_t, 4U>& words,
-                                                 uint32_t msb,
-                                                 uint32_t lsb) noexcept
+                                                 uint32_t msb, uint32_t lsb) noexcept
 {
     const uint32_t width = msb - lsb + 1U;
     const uint32_t word_idx = 3U - (lsb / 32U);

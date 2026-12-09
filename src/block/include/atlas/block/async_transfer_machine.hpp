@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Mrunmoy <mrunmoy@gmail.com>
 /// @file async_transfer_machine.hpp
-/// @brief Stackless, zero-allocation resumable bare-metal state machine for multi-chunk async block I/O.
+/// @brief Stackless, zero-allocation resumable bare-metal state machine for multi-chunk async block
+/// I/O.
 
 #pragma once
 
@@ -33,10 +34,8 @@ class async_block_transfer
 public:
     async_block_transfer() noexcept = default;
 
-    [[nodiscard]] core::error start_read(async_block_device& dev,
-                                         uint64_t lba,
-                                         uint32_t sector_count,
-                                         std::span<uint8_t> out) noexcept
+    [[nodiscard]] core::error start_read(async_block_device& dev, uint64_t lba,
+                                         uint32_t sector_count, std::span<uint8_t> out) noexcept
     {
         if (m_state != state::idle)
         {
@@ -69,10 +68,8 @@ public:
         return core::error::ok;
     }
 
-    [[nodiscard]] core::error start_write(async_block_device& dev,
-                                          uint64_t lba,
-                                          uint32_t sector_count,
-                                          std::span<const uint8_t> data,
+    [[nodiscard]] core::error start_write(async_block_device& dev, uint64_t lba,
+                                          uint32_t sector_count, std::span<const uint8_t> data,
                                           bool durable_sync = false) noexcept
     {
         if (m_state != state::idle)
@@ -182,15 +179,13 @@ public:
                 core::error serr = core::error::ok;
                 if (m_is_write)
                 {
-                    serr = m_dev->submit_write(m_lba, chunk,
-                                               m_write_buf.subspan(m_byte_offset, chunk_bytes),
-                                               m_token);
+                    serr = m_dev->submit_write(
+                        m_lba, chunk, m_write_buf.subspan(m_byte_offset, chunk_bytes), m_token);
                 }
                 else
                 {
-                    serr = m_dev->submit_read(m_lba, chunk,
-                                              m_read_buf.subspan(m_byte_offset, chunk_bytes),
-                                              m_token);
+                    serr = m_dev->submit_read(
+                        m_lba, chunk, m_read_buf.subspan(m_byte_offset, chunk_bytes), m_token);
                 }
                 if (serr == core::error::busy || serr == core::error::queue_full)
                 {

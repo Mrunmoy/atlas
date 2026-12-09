@@ -28,10 +28,8 @@ struct prp_descriptor
 /// Build PRP1 / PRP2 / chained PRP list for a contiguous physical DMA transfer.
 /// Supports 1-page (PRP1 only), 2-page (PRP1 + PRP2), and 3+ page transfers (PRP1 + PRP list,
 /// including multi-page chained PRP lists when prp_list_buf spans multiple pages).
-[[nodiscard]] core::error build_prp(dma_buffer data_buf,
-                                    std::size_t transfer_bytes,
-                                    uint32_t page_size,
-                                    dma_buffer prp_list_buf,
+[[nodiscard]] core::error build_prp(dma_buffer data_buf, std::size_t transfer_bytes,
+                                    uint32_t page_size, dma_buffer prp_list_buf,
                                     prp_descriptor& out_prp) noexcept;
 
 /// Compute maximum transfer bytes supported by a PRP list buffer of size prp_list_bytes.
@@ -45,30 +43,31 @@ struct prp_descriptor
     const std::size_t list_pages = prp_list_bytes / static_cast<std::size_t>(page_size);
     if (list_pages == 0U)
     {
-        // PRP1 + PRP2 without PRP list: up to 2 pages (worst-case 1 page if unaligned, 2 if aligned).
+        // PRP1 + PRP2 without PRP list: up to 2 pages (worst-case 1 page if unaligned, 2 if
+        // aligned).
         return 2ULL * static_cast<uint64_t>(page_size);
     }
     const uint64_t entries_per_page = static_cast<uint64_t>(page_size) / 8ULL;
     // Each non-final list page holds (entries_per_page - 1) data pointers + 1 chain pointer;
     // the final list page holds entries_per_page data pointers; plus 1 page for PRP1.
-    const uint64_t data_pages =
-        1ULL + static_cast<uint64_t>(list_pages - 1U) * (entries_per_page - 1ULL) +
-        entries_per_page;
+    const uint64_t data_pages = 1ULL +
+                                static_cast<uint64_t>(list_pages - 1U) * (entries_per_page - 1ULL) +
+                                entries_per_page;
     return data_pages * static_cast<uint64_t>(page_size);
 }
 
 /// Caller-owned configuration and DMA memory for nvme_controller.
 struct nvme_controller_config
 {
-    dma_buffer admin_sq_buf{};          ///< Page-aligned, >= admin_queue_depth * 64 bytes
-    dma_buffer admin_cq_buf{};          ///< Page-aligned, >= admin_queue_depth * 16 bytes
+    dma_buffer admin_sq_buf{};             ///< Page-aligned, >= admin_queue_depth * 64 bytes
+    dma_buffer admin_cq_buf{};             ///< Page-aligned, >= admin_queue_depth * 16 bytes
     std::span<command_slot> admin_slots{}; ///< >= admin_queue_depth entries
-    uint16_t admin_queue_depth{16U};    ///< [2, 4096]
-    dma_buffer identify_buf{};          ///< Page-aligned, >= 4096 bytes for Identify payloads
-    dma_buffer prp_list_buf{};          ///< Optional page-aligned PRP list buffer for multi-page I/O
+    uint16_t admin_queue_depth{16U};       ///< [2, 4096]
+    dma_buffer identify_buf{};             ///< Page-aligned, >= 4096 bytes for Identify payloads
+    dma_buffer prp_list_buf{}; ///< Optional page-aligned PRP list buffer for multi-page I/O
     uint32_t admin_timeout_us{5'000'000U};
     uint32_t io_timeout_us{5'000'000U};
-    uint32_t reset_timeout_us{0U};      ///< 0 = derive from CAP.TO * 500ms
+    uint32_t reset_timeout_us{0U}; ///< 0 = derive from CAP.TO * 500ms
     uint32_t poll_interval_us{100U};
 };
 
@@ -107,10 +106,8 @@ public:
                                                  identify_namespace_data& out_ns) noexcept;
 
     /// Create an I/O Completion Queue and I/O Submission Queue pair (qid >= 1).
-    [[nodiscard]] core::error create_io_queue_pair(nvme_queue_pair& io_queue,
-                                                   uint16_t qid,
-                                                   uint16_t depth,
-                                                   dma_buffer sq_buf,
+    [[nodiscard]] core::error create_io_queue_pair(nvme_queue_pair& io_queue, uint16_t qid,
+                                                   uint16_t depth, dma_buffer sq_buf,
                                                    dma_buffer cq_buf,
                                                    std::span<command_slot> slots) noexcept;
 
@@ -119,59 +116,43 @@ public:
 
     // ── Asynchronous / Pipelined NVM I/O ─────────────────────────────────────
 
-    /// Submit an asynchronous NVM Read command. If prp_list_buf is invalid, uses config's prp_list_buf.
-    [[nodiscard]] core::error submit_read(nvme_queue_pair& io_queue,
-                                          uint32_t nsid,
-                                          uint64_t lba,
-                                          uint16_t num_blocks,
-                                          uint32_t block_size,
-                                          dma_buffer data_buf,
-                                          dma_buffer prp_list_buf,
-                                          void* user_context,
-                                          uint16_t& out_cid) noexcept;
+    /// Submit an asynchronous NVM Read command. If prp_list_buf is invalid, uses config's
+    /// prp_list_buf.
+    [[nodiscard]] core::error submit_read(nvme_queue_pair& io_queue, uint32_t nsid, uint64_t lba,
+                                          uint16_t num_blocks, uint32_t block_size,
+                                          dma_buffer data_buf, dma_buffer prp_list_buf,
+                                          void* user_context, uint16_t& out_cid) noexcept;
 
-    /// Submit an asynchronous NVM Write command. If prp_list_buf is invalid, uses config's prp_list_buf.
-    [[nodiscard]] core::error submit_write(nvme_queue_pair& io_queue,
-                                           uint32_t nsid,
-                                           uint64_t lba,
-                                           uint16_t num_blocks,
-                                           uint32_t block_size,
-                                           dma_buffer data_buf,
-                                           dma_buffer prp_list_buf,
-                                           void* user_context,
-                                           uint16_t& out_cid) noexcept;
+    /// Submit an asynchronous NVM Write command. If prp_list_buf is invalid, uses config's
+    /// prp_list_buf.
+    [[nodiscard]] core::error submit_write(nvme_queue_pair& io_queue, uint32_t nsid, uint64_t lba,
+                                           uint16_t num_blocks, uint32_t block_size,
+                                           dma_buffer data_buf, dma_buffer prp_list_buf,
+                                           void* user_context, uint16_t& out_cid) noexcept;
 
     /// Submit an asynchronous NVM Flush command.
-    [[nodiscard]] core::error submit_flush(nvme_queue_pair& io_queue,
-                                           uint32_t nsid,
-                                           void* user_context,
-                                           uint16_t& out_cid) noexcept;
+    [[nodiscard]] core::error submit_flush(nvme_queue_pair& io_queue, uint32_t nsid,
+                                           void* user_context, uint16_t& out_cid) noexcept;
 
-    /// Poll for a single completed I/O command on io_queue. Returns true if a completion was dequeued.
+    /// Poll for a single completed I/O command on io_queue. Returns true if a completion was
+    /// dequeued.
     [[nodiscard]] bool poll_io_completion(nvme_queue_pair& io_queue,
                                           io_completion& out_comp) noexcept;
 
     /// Wait until any single I/O completion arrives on io_queue or timeout_us elapses.
-    [[nodiscard]] core::error wait_io_completion(nvme_queue_pair& io_queue,
-                                                 io_completion& out_comp,
+    [[nodiscard]] core::error wait_io_completion(nvme_queue_pair& io_queue, io_completion& out_comp,
                                                  uint32_t timeout_us) noexcept;
 
     // ── Synchronous Convenience NVM I/O ──────────────────────────────────────
 
     /// Synchronous NVM Read of num_blocks sectors (1..65536, note 0 is invalid).
-    [[nodiscard]] core::error read_blocks(nvme_queue_pair& io_queue,
-                                          uint32_t nsid,
-                                          uint64_t lba,
-                                          uint32_t num_blocks,
-                                          uint32_t block_size,
+    [[nodiscard]] core::error read_blocks(nvme_queue_pair& io_queue, uint32_t nsid, uint64_t lba,
+                                          uint32_t num_blocks, uint32_t block_size,
                                           dma_buffer data_buf) noexcept;
 
     /// Synchronous NVM Write of num_blocks sectors (1..65536, note 0 is invalid).
-    [[nodiscard]] core::error write_blocks(nvme_queue_pair& io_queue,
-                                           uint32_t nsid,
-                                           uint64_t lba,
-                                           uint32_t num_blocks,
-                                           uint32_t block_size,
+    [[nodiscard]] core::error write_blocks(nvme_queue_pair& io_queue, uint32_t nsid, uint64_t lba,
+                                           uint32_t num_blocks, uint32_t block_size,
                                            dma_buffer data_buf) noexcept;
 
     /// Synchronous NVM Flush on namespace nsid.
@@ -180,14 +161,12 @@ public:
     // ── Error Recovery ───────────────────────────────────────────────────────
 
     /// Issue Admin Abort command for (sqid, cid). out_aborted is true if CQE DW0[0] == 0.
-    [[nodiscard]] core::error abort_command(uint16_t sqid,
-                                            uint16_t cid,
+    [[nodiscard]] core::error abort_command(uint16_t sqid, uint16_t cid,
                                             bool& out_aborted) noexcept;
 
     /// Recover from a timed-out I/O command: tries Admin Abort first, then escalates to reset()
     /// if Abort fails or Controller Fatal Status (CSTS.CFS) is set.
-    [[nodiscard]] core::error recover_timeout(nvme_queue_pair& io_queue,
-                                              uint16_t timed_out_cid,
+    [[nodiscard]] core::error recover_timeout(nvme_queue_pair& io_queue, uint16_t timed_out_cid,
                                               bool& out_controller_reset) noexcept;
 
     // ── Observers ────────────────────────────────────────────────────────────
@@ -223,19 +202,13 @@ public:
 
 private:
     [[nodiscard]] core::error wait_for_ready(bool expected_ready, uint64_t timeout_us) noexcept;
-    [[nodiscard]] core::error submit_and_wait_admin(const sq_entry& sqe,
-                                                    void* read_dma_virt,
+    [[nodiscard]] core::error submit_and_wait_admin(const sq_entry& sqe, void* read_dma_virt,
                                                     std::size_t read_dma_size,
                                                     cq_entry& out_cqe) noexcept;
-    [[nodiscard]] core::error submit_io_rw(nvme_queue_pair& io_queue,
-                                           nvm_opcode opcode,
-                                           uint32_t nsid,
-                                           uint64_t lba,
-                                           uint32_t num_blocks,
-                                           uint32_t block_size,
-                                           dma_buffer data_buf,
-                                           dma_buffer prp_list_buf,
-                                           void* user_context,
+    [[nodiscard]] core::error submit_io_rw(nvme_queue_pair& io_queue, nvm_opcode opcode,
+                                           uint32_t nsid, uint64_t lba, uint32_t num_blocks,
+                                           uint32_t block_size, dma_buffer data_buf,
+                                           dma_buffer prp_list_buf, void* user_context,
                                            uint16_t& out_cid) noexcept;
     [[nodiscard]] core::error wait_for_specific_io(nvme_queue_pair& io_queue,
                                                    uint16_t target_cid) noexcept;

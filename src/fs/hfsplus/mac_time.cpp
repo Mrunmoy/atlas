@@ -40,11 +40,8 @@ namespace
 
 } // namespace
 
-std::uint32_t mac_time::from_calendar(std::uint16_t year,
-                                      std::uint8_t month,
-                                      std::uint8_t day,
-                                      std::uint8_t hours,
-                                      std::uint8_t minutes,
+std::uint32_t mac_time::from_calendar(std::uint16_t year, std::uint8_t month, std::uint8_t day,
+                                      std::uint8_t hours, std::uint8_t minutes,
                                       std::uint8_t seconds) noexcept
 {
     if (year < 1904U || month < 1U || month > 12U || day < 1U || hours > 23U || minutes > 59U ||
@@ -68,10 +65,9 @@ std::uint32_t mac_time::from_calendar(std::uint16_t year,
     }
     days += static_cast<std::uint32_t>(day - 1U);
 
-    const std::uint64_t secs = static_cast<std::uint64_t>(days) * 86400ULL +
-                               static_cast<std::uint64_t>(hours) * 3600ULL +
-                               static_cast<std::uint64_t>(minutes) * 60ULL +
-                               static_cast<std::uint64_t>(seconds);
+    const std::uint64_t secs =
+        static_cast<std::uint64_t>(days) * 86400ULL + static_cast<std::uint64_t>(hours) * 3600ULL +
+        static_cast<std::uint64_t>(minutes) * 60ULL + static_cast<std::uint64_t>(seconds);
     return static_cast<std::uint32_t>(secs);
 }
 

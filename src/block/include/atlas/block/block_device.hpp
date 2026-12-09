@@ -60,12 +60,10 @@ public:
         return true;
     }
 
-    [[nodiscard]] virtual core::error read_sectors(uint64_t lba,
-                                                   uint32_t count,
+    [[nodiscard]] virtual core::error read_sectors(uint64_t lba, uint32_t count,
                                                    std::span<uint8_t> out) noexcept = 0;
 
-    [[nodiscard]] virtual core::error write_sectors(uint64_t lba,
-                                                    uint32_t count,
+    [[nodiscard]] virtual core::error write_sectors(uint64_t lba, uint32_t count,
                                                     std::span<const uint8_t> data) noexcept = 0;
 
     /// Durability barrier: flush any device-internal volatile write caches to persistent media.
@@ -79,9 +77,9 @@ public:
         return core::error::unsupported;
     }
 
-    /// Optional scatter/gather read. Returns error::unsupported unless supports_scatter_gather is true.
-    [[nodiscard]] virtual core::error read_sectors_sg(uint64_t lba,
-                                                      uint32_t count,
+    /// Optional scatter/gather read. Returns error::unsupported unless supports_scatter_gather is
+    /// true.
+    [[nodiscard]] virtual core::error read_sectors_sg(uint64_t lba, uint32_t count,
                                                       std::span<const io_iovec> iov) noexcept
     {
         (void)lba;
@@ -90,9 +88,9 @@ public:
         return core::error::unsupported;
     }
 
-    /// Optional scatter/gather write. Returns error::unsupported unless supports_scatter_gather is true.
-    [[nodiscard]] virtual core::error write_sectors_sg(uint64_t lba,
-                                                       uint32_t count,
+    /// Optional scatter/gather write. Returns error::unsupported unless supports_scatter_gather is
+    /// true.
+    [[nodiscard]] virtual core::error write_sectors_sg(uint64_t lba, uint32_t count,
                                                        std::span<const const_io_iovec> iov) noexcept
     {
         (void)lba;
@@ -109,9 +107,7 @@ protected:
 class partition_block_device final : public block_device
 {
 public:
-    partition_block_device(block_device& parent,
-                           uint64_t start_lba,
-                           uint64_t sector_count,
+    partition_block_device(block_device& parent, uint64_t start_lba, uint64_t sector_count,
                            bool read_only = false) noexcept
         : m_parent(parent)
         , m_start_lba(start_lba)
@@ -139,8 +135,7 @@ public:
         return m_parent.is_present();
     }
 
-    [[nodiscard]] core::error read_sectors(uint64_t lba,
-                                           uint32_t count,
+    [[nodiscard]] core::error read_sectors(uint64_t lba, uint32_t count,
                                            std::span<uint8_t> out) noexcept override
     {
         if (!in_bounds(lba, count))
@@ -150,8 +145,7 @@ public:
         return m_parent.read_sectors(m_start_lba + lba, count, out);
     }
 
-    [[nodiscard]] core::error write_sectors(uint64_t lba,
-                                            uint32_t count,
+    [[nodiscard]] core::error write_sectors(uint64_t lba, uint32_t count,
                                             std::span<const uint8_t> data) noexcept override
     {
         if (m_read_only)
@@ -183,8 +177,7 @@ public:
         return m_parent.trim(m_start_lba + lba, count);
     }
 
-    [[nodiscard]] core::error read_sectors_sg(uint64_t lba,
-                                              uint32_t count,
+    [[nodiscard]] core::error read_sectors_sg(uint64_t lba, uint32_t count,
                                               std::span<const io_iovec> iov) noexcept override
     {
         if (!in_bounds(lba, count))
@@ -194,9 +187,9 @@ public:
         return m_parent.read_sectors_sg(m_start_lba + lba, count, iov);
     }
 
-    [[nodiscard]] core::error write_sectors_sg(uint64_t lba,
-                                               uint32_t count,
-                                               std::span<const const_io_iovec> iov) noexcept override
+    [[nodiscard]] core::error
+    write_sectors_sg(uint64_t lba, uint32_t count,
+                     std::span<const const_io_iovec> iov) noexcept override
     {
         if (m_read_only)
         {

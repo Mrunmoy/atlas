@@ -57,23 +57,25 @@ class sim_sd_host final : public atlas::sd::host_controller
 public:
     static constexpr uint32_t k_sector_count = 2048U;
 
-    sim_sd_host() : m_storage(static_cast<std::size_t>(k_sector_count) * 512U, 0U) {}
+    sim_sd_host()
+        : m_storage(static_cast<std::size_t>(k_sector_count) * 512U, 0U)
+    {
+    }
 
-    [[nodiscard]] atlas::sd::error send_command(std::uint8_t index,
-                                                std::uint32_t arg,
+    [[nodiscard]] atlas::sd::error send_command(std::uint8_t index, std::uint32_t arg,
                                                 atlas::sd::response_type resp) noexcept override
     {
         (void)resp;
         m_resp = {};
         switch (index)
         {
-            case 8U: m_resp[0] = 0x000001AAU; break;          // CMD8 R7 echo
-            case 41U: m_resp[0] = 0xC0FF8000U; break;         // ACMD41 ready + SDHC CCS
-            case 3U: m_resp[0] = 0x00010000U; break;          // CMD3 RCA=1
-            case 9U:                                          // CSD v2: C_SIZE=1 -> 2048 sectors
+            case 8U: m_resp[0] = 0x000001AAU; break;  // CMD8 R7 echo
+            case 41U: m_resp[0] = 0xC0FF8000U; break; // ACMD41 ready + SDHC CCS
+            case 3U: m_resp[0] = 0x00010000U; break;  // CMD3 RCA=1
+            case 9U:                                  // CSD v2: C_SIZE=1 -> 2048 sectors
                 m_resp = {0x40000000U, 0x00000000U, 0x00010000U, 0U};
                 break;
-            case 13U: m_resp[0] = 0x00000900U; break;         // TRAN + ready_for_data
+            case 13U: m_resp[0] = 0x00000900U; break; // TRAN + ready_for_data
             case 17U:
             case 18U:
             case 24U:
@@ -101,8 +103,8 @@ public:
         return atlas::sd::error::ok;
     }
 
-    [[nodiscard]] atlas::sd::error complete_read_transfer(std::uint8_t* buf,
-                                                          std::uint32_t block_count) noexcept override
+    [[nodiscard]] atlas::sd::error
+    complete_read_transfer(std::uint8_t* buf, std::uint32_t block_count) noexcept override
     {
         const std::size_t off = static_cast<std::size_t>(m_active_lba) * 512U;
         const std::size_t len = static_cast<std::size_t>(block_count) * 512U;
@@ -119,8 +121,8 @@ public:
         return atlas::sd::error::ok;
     }
 
-    [[nodiscard]] atlas::sd::error complete_write_transfer(const std::uint8_t* buf,
-                                                           std::uint32_t block_count) noexcept override
+    [[nodiscard]] atlas::sd::error
+    complete_write_transfer(const std::uint8_t* buf, std::uint32_t block_count) noexcept override
     {
         const std::size_t off = static_cast<std::size_t>(m_active_lba) * 512U;
         const std::size_t len = static_cast<std::size_t>(block_count) * 512U;
@@ -152,11 +154,11 @@ public:
         : m_storage(static_cast<std::size_t>(k_sector_count) * 512U, 0U)
     {
         m_ext_csd[192] = 8U; // EXT_CSD_REV = eMMC 5.1
-        m_ext_csd[196] = atlas::mmc::device_type_bits::hs_26mhz |
-                         atlas::mmc::device_type_bits::hs_52mhz;
+        m_ext_csd[196] =
+            atlas::mmc::device_type_bits::hs_26mhz | atlas::mmc::device_type_bits::hs_52mhz;
         put_le32(m_ext_csd.data() + 212, k_sector_count);
         put_le32(m_ext_csd.data() + 249, 256U); // cache size
-        m_ext_csd[222] = 4U; // REL_WR_SEC_C
+        m_ext_csd[222] = 4U;                    // REL_WR_SEC_C
     }
 
     [[nodiscard]] atlas::mmc::mmc_host_capabilities capabilities() const noexcept override
@@ -164,21 +166,36 @@ public:
         return atlas::mmc::mmc_host_capabilities{};
     }
 
-    [[nodiscard]] atlas::core::error reset() noexcept override { return atlas::core::error::ok; }
-    [[nodiscard]] atlas::core::error set_clock_hz(uint32_t) noexcept override { return atlas::core::error::ok; }
-    [[nodiscard]] atlas::core::error set_bus_width(atlas::mmc::bus_width) noexcept override { return atlas::core::error::ok; }
-    [[nodiscard]] atlas::core::error set_timing_mode(atlas::mmc::timing_mode) noexcept override { return atlas::core::error::ok; }
-    [[nodiscard]] atlas::core::error set_signal_voltage(atlas::mmc::signal_voltage) noexcept override { return atlas::core::error::ok; }
+    [[nodiscard]] atlas::core::error reset() noexcept override
+    {
+        return atlas::core::error::ok;
+    }
+    [[nodiscard]] atlas::core::error set_clock_hz(uint32_t) noexcept override
+    {
+        return atlas::core::error::ok;
+    }
+    [[nodiscard]] atlas::core::error set_bus_width(atlas::mmc::bus_width) noexcept override
+    {
+        return atlas::core::error::ok;
+    }
+    [[nodiscard]] atlas::core::error set_timing_mode(atlas::mmc::timing_mode) noexcept override
+    {
+        return atlas::core::error::ok;
+    }
+    [[nodiscard]] atlas::core::error
+    set_signal_voltage(atlas::mmc::signal_voltage) noexcept override
+    {
+        return atlas::core::error::ok;
+    }
     void delay_us(uint32_t) noexcept override {}
 
     [[nodiscard]] atlas::core::error send_command(const atlas::mmc::mmc_command& cmd,
                                                   atlas::mmc::mmc_response& resp) noexcept override
     {
         resp = {};
-        const uint32_t tran_r1 =
-            (static_cast<uint32_t>(atlas::mmc::card_state::tran)
-             << atlas::mmc::r1_status::current_state_shift) |
-            atlas::mmc::r1_status::ready_for_data;
+        const uint32_t tran_r1 = (static_cast<uint32_t>(atlas::mmc::card_state::tran)
+                                  << atlas::mmc::r1_status::current_state_shift) |
+                                 atlas::mmc::r1_status::ready_for_data;
 
         switch (cmd.index)
         {
@@ -201,16 +218,14 @@ public:
                 resp.words[0] = tran_r1;
                 break;
             }
-            default:
-                resp.words[0] = tran_r1;
-                break;
+            default: resp.words[0] = tran_r1; break;
         }
         return atlas::core::error::ok;
     }
 
-    [[nodiscard]] atlas::core::error send_data_command(const atlas::mmc::mmc_command& cmd,
-                                                       const atlas::mmc::mmc_data& data,
-                                                       atlas::mmc::mmc_response& resp) noexcept override
+    [[nodiscard]] atlas::core::error
+    send_data_command(const atlas::mmc::mmc_command& cmd, const atlas::mmc::mmc_data& data,
+                      atlas::mmc::mmc_response& resp) noexcept override
     {
         resp = {};
         resp.words[0] = (static_cast<uint32_t>(atlas::mmc::card_state::tran)
@@ -261,7 +276,10 @@ public:
         m_cap = 63ULL | (1ULL << 16U) | (4ULL << 24U) | (1ULL << 37U) | (4ULL << 52U);
     }
 
-    void register_dma(atlas::nvme::dma_buffer buf) { m_regions.push_back(buf); }
+    void register_dma(atlas::nvme::dma_buffer buf)
+    {
+        m_regions.push_back(buf);
+    }
 
     [[nodiscard]] uint32_t read32(uint32_t offset) noexcept override
     {
@@ -282,9 +300,9 @@ public:
             m_cc = value;
             if ((value & atlas::nvme::cc_bits::shn_mask) != 0U)
             {
-                m_csts = (m_csts & ~atlas::nvme::csts_bits::shst_mask) |
-                         (atlas::nvme::csts_bits::shst_complete
-                          << atlas::nvme::csts_bits::shst_shift);
+                m_csts =
+                    (m_csts & ~atlas::nvme::csts_bits::shst_mask) |
+                    (atlas::nvme::csts_bits::shst_complete << atlas::nvme::csts_bits::shst_shift);
             }
             if ((value & atlas::nvme::cc_bits::en) != 0U)
             {
@@ -314,16 +332,31 @@ public:
 
     [[nodiscard]] uint64_t read64(uint32_t offset) noexcept override
     {
-        if (offset == atlas::nvme::reg::cap) { return m_cap; }
-        if (offset == atlas::nvme::reg::asq) { return m_admin_q.sq_phys; }
-        if (offset == atlas::nvme::reg::acq) { return m_admin_q.cq_phys; }
+        if (offset == atlas::nvme::reg::cap)
+        {
+            return m_cap;
+        }
+        if (offset == atlas::nvme::reg::asq)
+        {
+            return m_admin_q.sq_phys;
+        }
+        if (offset == atlas::nvme::reg::acq)
+        {
+            return m_admin_q.cq_phys;
+        }
         return 0U;
     }
 
     void write64(uint32_t offset, uint64_t value) noexcept override
     {
-        if (offset == atlas::nvme::reg::asq) { m_admin_q.sq_phys = value; }
-        else if (offset == atlas::nvme::reg::acq) { m_admin_q.cq_phys = value; }
+        if (offset == atlas::nvme::reg::asq)
+        {
+            m_admin_q.sq_phys = value;
+        }
+        else if (offset == atlas::nvme::reg::acq)
+        {
+            m_admin_q.cq_phys = value;
+        }
     }
 
     void clean_dcache(const void*, std::size_t) noexcept override {}
@@ -331,8 +364,14 @@ public:
     void wmb() noexcept override {}
     void rmb() noexcept override {}
     void mb() noexcept override {}
-    void wait_for_event(uint32_t us) noexcept override { m_clock_us += us; }
-    [[nodiscard]] uint64_t monotonic_us() noexcept override { return m_clock_us++; }
+    void wait_for_event(uint32_t us) noexcept override
+    {
+        m_clock_us += us;
+    }
+    [[nodiscard]] uint64_t monotonic_us() noexcept override
+    {
+        return m_clock_us++;
+    }
 
 private:
     struct q_state
@@ -409,8 +448,8 @@ private:
         }
     }
 
-    void handle_admin_cmd(uint8_t opcode, uint16_t cid, uint64_t prp1,
-                          uint32_t cdw10, uint32_t) noexcept
+    void handle_admin_cmd(uint8_t opcode, uint16_t cid, uint64_t prp1, uint32_t cdw10,
+                          uint32_t) noexcept
     {
         if (opcode == 0x06U) // Identify
         {
@@ -423,18 +462,18 @@ private:
                 {
                     std::memcpy(dst + 4U, "ATLAS-SIM-0001      ", 20U);
                     std::memcpy(dst + 24U, "Atlas Simulated NVMe 2.0                ", 40U);
-                    dst[77] = 4U;   // MDTS = 2^4 * 4KiB = 64KiB
+                    dst[77] = 4U;             // MDTS = 2^4 * 4KiB = 64KiB
                     put_le32(dst + 516U, 1U); // NN = 1
-                    dst[525] = 1U;  // VWC present
+                    dst[525] = 1U;            // VWC present
                 }
                 else if (cns == 0x00U) // Identify Namespace
                 {
-                    put_le64(dst + 0U, k_sector_count); // NSZE
-                    put_le64(dst + 8U, k_sector_count); // NCAP
+                    put_le64(dst + 0U, k_sector_count);  // NSZE
+                    put_le64(dst + 8U, k_sector_count);  // NCAP
                     put_le64(dst + 16U, k_sector_count); // NUSE
-                    dst[25] = 0U; // NLBAF = 0 (1 format)
-                    dst[26] = 0U; // FLBAS = 0
-                    dst[130] = 9U; // LBAF0 LBADS = 9 (512B)
+                    dst[25] = 0U;                        // NLBAF = 0 (1 format)
+                    dst[26] = 0U;                        // FLBAS = 0
+                    dst[130] = 9U;                       // LBAF0 LBADS = 9 (512B)
                 }
             }
         }
@@ -453,8 +492,8 @@ private:
         post_cqe(m_admin_q, 0U, cid);
     }
 
-    void handle_io_cmd(uint8_t opcode, uint16_t cid, uint64_t prp1,
-                       uint32_t cdw10, uint32_t cdw11, uint32_t cdw12) noexcept
+    void handle_io_cmd(uint8_t opcode, uint16_t cid, uint64_t prp1, uint32_t cdw10, uint32_t cdw11,
+                       uint32_t cdw12) noexcept
     {
         const uint64_t slba = static_cast<uint64_t>(cdw10) | (static_cast<uint64_t>(cdw11) << 32U);
         const uint32_t nlb = (cdw12 & 0xFFFFU) + 1U;
@@ -503,9 +542,7 @@ bool verify_block_roundtrip(const char* name, atlas::block::block_device& dev)
     }
     const auto info = dev.info();
     std::printf("  [PASS] %-8s sectors=%llu sector_size=%uB (simulated protocol controller)\n",
-                name,
-                static_cast<unsigned long long>(info.sector_count),
-                info.sector_size);
+                name, static_cast<unsigned long long>(info.sector_count), info.sector_size);
     return true;
 }
 
@@ -558,7 +595,8 @@ int main()
         std::array<atlas::nvme::command_slot, 16U> admin_slots{};
         std::array<atlas::nvme::command_slot, 16U> io_slots{};
 
-        auto make_dma = [&](auto& arr, uint64_t phys) {
+        auto make_dma = [&](auto& arr, uint64_t phys)
+        {
             atlas::nvme::dma_buffer b{arr.data(), phys, arr.size()};
             xport.register_dma(b);
             return b;
@@ -576,8 +614,7 @@ int main()
         atlas::nvme::identify_namespace_data ns{};
 
         if (ctrl.init() != atlas::core::error::ok ||
-            ctrl.create_io_queue_pair(io_q, 1U, 16U,
-                                      make_dma(io_sq, 0x40000ULL),
+            ctrl.create_io_queue_pair(io_q, 1U, 16U, make_dma(io_sq, 0x40000ULL),
                                       make_dma(io_cq, 0x50000ULL),
                                       io_slots) != atlas::core::error::ok ||
             ctrl.identify_namespace(1U, ns) != atlas::core::error::ok)
@@ -587,8 +624,7 @@ int main()
         }
 
         atlas::nvme::nvme_block_device nvme_dev(ctrl, io_q, ns, make_dma(bounce_mem, 0x60000ULL));
-        if (!verify_block_roundtrip("NVMe", nvme_dev) ||
-            ctrl.shutdown() != atlas::core::error::ok)
+        if (!verify_block_roundtrip("NVMe", nvme_dev) || ctrl.shutdown() != atlas::core::error::ok)
         {
             return 1;
         }

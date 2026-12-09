@@ -21,8 +21,7 @@ namespace atlas::sim
 class span_ram_block_device final : public block::block_device
 {
 public:
-    span_ram_block_device(std::span<uint8_t> storage,
-                          uint32_t sector_size = 512U,
+    span_ram_block_device(std::span<uint8_t> storage, uint32_t sector_size = 512U,
                           bool read_only = false) noexcept
         : m_storage(storage)
         , m_sector_size(sector_size == 0U ? 512U : sector_size)
@@ -42,8 +41,7 @@ public:
         };
     }
 
-    [[nodiscard]] core::error read_sectors(uint64_t lba,
-                                           uint32_t count,
+    [[nodiscard]] core::error read_sectors(uint64_t lba, uint32_t count,
                                            std::span<uint8_t> out) noexcept override
     {
         const uint64_t total_sectors = info().sector_count;
@@ -67,8 +65,7 @@ public:
         return core::error::ok;
     }
 
-    [[nodiscard]] core::error write_sectors(uint64_t lba,
-                                            uint32_t count,
+    [[nodiscard]] core::error write_sectors(uint64_t lba, uint32_t count,
                                             std::span<const uint8_t> data) noexcept override
     {
         if (m_read_only)
@@ -141,11 +138,26 @@ public:
         return m_storage;
     }
 
-    [[nodiscard]] uint64_t read_ops() const noexcept { return m_read_ops; }
-    [[nodiscard]] uint64_t write_ops() const noexcept { return m_write_ops; }
-    [[nodiscard]] uint64_t sync_ops() const noexcept { return m_sync_ops; }
-    [[nodiscard]] uint64_t sectors_read() const noexcept { return m_sectors_read; }
-    [[nodiscard]] uint64_t sectors_written() const noexcept { return m_sectors_written; }
+    [[nodiscard]] uint64_t read_ops() const noexcept
+    {
+        return m_read_ops;
+    }
+    [[nodiscard]] uint64_t write_ops() const noexcept
+    {
+        return m_write_ops;
+    }
+    [[nodiscard]] uint64_t sync_ops() const noexcept
+    {
+        return m_sync_ops;
+    }
+    [[nodiscard]] uint64_t sectors_read() const noexcept
+    {
+        return m_sectors_read;
+    }
+    [[nodiscard]] uint64_t sectors_written() const noexcept
+    {
+        return m_sectors_written;
+    }
 
 private:
     std::span<uint8_t> m_storage;
@@ -173,15 +185,13 @@ public:
         return m_inner.info();
     }
 
-    [[nodiscard]] core::error read_sectors(uint64_t lba,
-                                           uint32_t count,
+    [[nodiscard]] core::error read_sectors(uint64_t lba, uint32_t count,
                                            std::span<uint8_t> out) noexcept override
     {
         return m_inner.read_sectors(lba, count, out);
     }
 
-    [[nodiscard]] core::error write_sectors(uint64_t lba,
-                                            uint32_t count,
+    [[nodiscard]] core::error write_sectors(uint64_t lba, uint32_t count,
                                             std::span<const uint8_t> data) noexcept override
     {
         return m_inner.write_sectors(lba, count, data);
@@ -208,7 +218,7 @@ public:
     }
 
 private:
-    std::array<uint8_t, SectorCount * static_cast<std::size_t>(SectorSize)> m_buf{};
+    std::array<uint8_t, SectorCount* static_cast<std::size_t>(SectorSize)> m_buf{};
     span_ram_block_device m_inner;
 };
 

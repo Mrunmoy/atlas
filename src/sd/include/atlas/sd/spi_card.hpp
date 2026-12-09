@@ -27,13 +27,15 @@ struct spi_card_state
 [[nodiscard]] error spi_read_block(spi_host& host, const spi_card_state& state, std::uint32_t block,
                                    std::uint8_t* buf) noexcept;
 
-[[nodiscard]] error spi_write_block(spi_host& host, const spi_card_state& state, std::uint32_t block,
-                                    const std::uint8_t* buf) noexcept;
+[[nodiscard]] error spi_write_block(spi_host& host, const spi_card_state& state,
+                                    std::uint32_t block, const std::uint8_t* buf) noexcept;
 
-[[nodiscard]] error spi_read_blocks(spi_host& host, const spi_card_state& state, std::uint32_t block,
-                                    std::uint8_t* buf, std::uint32_t count) noexcept;
+[[nodiscard]] error spi_read_blocks(spi_host& host, const spi_card_state& state,
+                                    std::uint32_t block, std::uint8_t* buf,
+                                    std::uint32_t count) noexcept;
 
-[[nodiscard]] error spi_write_blocks(spi_host& host, const spi_card_state& state, std::uint32_t block,
-                                     const std::uint8_t* buf, std::uint32_t count) noexcept;
+[[nodiscard]] error spi_write_blocks(spi_host& host, const spi_card_state& state,
+                                     std::uint32_t block, const std::uint8_t* buf,
+                                     std::uint32_t count) noexcept;
 
 } // namespace atlas::sd

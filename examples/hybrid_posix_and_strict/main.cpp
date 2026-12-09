@@ -102,8 +102,7 @@ int main()
         (void)std::fclose(fp);
     }
     (void)std::remove(tmp_stdio);
-    if (fw != k_line.size() || fr != k_line.size() ||
-        std::string_view(cbuf.data(), fr) != k_line)
+    if (fw != k_line.size() || fr != k_line.size() || std::string_view(cbuf.data(), fr) != k_line)
     {
         return 1;
     }
@@ -117,7 +116,7 @@ int main()
 
     std::printf("[hybrid_posix_and_strict] POSIX/syscall/FILE* read %lld bytes: %.*s",
                 static_cast<long long>(n), static_cast<int>(n), buf.data());
-    std::printf("[hybrid_posix_and_strict] compat heap high_water=%zu/%zu B\n",
-                hs.high_water_bytes, hs.total_bytes);
+    std::printf("[hybrid_posix_and_strict] compat heap high_water=%zu/%zu B\n", hs.high_water_bytes,
+                hs.total_bytes);
     return 0;
 }

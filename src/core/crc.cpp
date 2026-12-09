@@ -64,8 +64,8 @@ uint8_t crc7_sd(std::span<const uint8_t> data) noexcept
         for (int bit = 7; bit >= 0; --bit)
         {
             crc = static_cast<uint8_t>(crc << 1U);
-            const uint8_t in_bit =
-                static_cast<uint8_t>((static_cast<unsigned>(byte) >> static_cast<unsigned>(bit)) & 1U);
+            const uint8_t in_bit = static_cast<uint8_t>(
+                (static_cast<unsigned>(byte) >> static_cast<unsigned>(bit)) & 1U);
             if (((in_bit ^ ((crc >> 7U) & 1U)) != 0U))
             {
                 crc ^= 0x09U;

@@ -30,7 +30,10 @@ public:
     {
     }
 
-    void inject_next_stall(uint32_t stall_ticks) noexcept { m_next_stall_ticks = stall_ticks; }
+    void inject_next_stall(uint32_t stall_ticks) noexcept
+    {
+        m_next_stall_ticks = stall_ticks;
+    }
 
     [[nodiscard]] atlas::block::block_device_info info() const noexcept override
     {
@@ -44,10 +47,9 @@ public:
         };
     }
 
-    [[nodiscard]] atlas::core::error submit_read(uint64_t lba,
-                                                 uint32_t count,
-                                                 std::span<uint8_t> out,
-                                                 atlas::block::async_io_token& out_token) noexcept override
+    [[nodiscard]] atlas::core::error
+    submit_read(uint64_t lba, uint32_t count, std::span<uint8_t> out,
+                atlas::block::async_io_token& out_token) noexcept override
     {
         if (m_active)
         {
@@ -64,10 +66,9 @@ public:
         return atlas::core::error::ok;
     }
 
-    [[nodiscard]] atlas::core::error submit_write(uint64_t lba,
-                                                  uint32_t count,
-                                                  std::span<const uint8_t> data,
-                                                  atlas::block::async_io_token& out_token) noexcept override
+    [[nodiscard]] atlas::core::error
+    submit_write(uint64_t lba, uint32_t count, std::span<const uint8_t> data,
+                 atlas::block::async_io_token& out_token) noexcept override
     {
         if (m_active)
         {
@@ -84,7 +85,8 @@ public:
         return atlas::core::error::ok;
     }
 
-    [[nodiscard]] atlas::core::error submit_sync(atlas::block::async_io_token& out_token) noexcept override
+    [[nodiscard]] atlas::core::error
+    submit_sync(atlas::block::async_io_token& out_token) noexcept override
     {
         if (m_active)
         {
@@ -98,7 +100,8 @@ public:
         return atlas::core::error::ok;
     }
 
-    [[nodiscard]] atlas::core::async_result poll(atlas::block::async_io_token token) noexcept override
+    [[nodiscard]] atlas::core::async_result
+    poll(atlas::block::async_io_token token) noexcept override
     {
         if (!m_active || token.id != m_token_id)
         {
@@ -148,12 +151,21 @@ public:
         }
     }
 
-    [[nodiscard]] bool is_stalled() const noexcept { return m_active && m_ticks_remaining > 0U; }
+    [[nodiscard]] bool is_stalled() const noexcept
+    {
+        return m_active && m_ticks_remaining > 0U;
+    }
 
     uint32_t sync_count{0U};
 
 private:
-    enum class op_kind : uint8_t { none, read, write, sync };
+    enum class op_kind : uint8_t
+    {
+        none,
+        read,
+        write,
+        sync
+    };
 
     [[nodiscard]] uint32_t take_latency() noexcept
     {
@@ -319,7 +331,8 @@ int main()
     }
 
     const auto stats = recorder.stats();
-    if (!recorder.is_idle() || stats.dropped_frames != queue_full_events || daq_dev.sync_count == 0U)
+    if (!recorder.is_idle() || stats.dropped_frames != queue_full_events ||
+        daq_dev.sync_count == 0U)
     {
         std::fprintf(stderr, "safe shutdown verification failed\n");
         return 1;
@@ -329,9 +342,7 @@ int main()
                 "high_watermark=%zu/%zu aux_ok_during_stall=yes syncs=%u\n",
                 static_cast<unsigned long long>(stats.committed_frames),
                 static_cast<unsigned long long>(stats.written_frames),
-                static_cast<unsigned long long>(stats.dropped_frames),
-                stats.high_watermark_frames,
-                stats.capacity_frames,
-                daq_dev.sync_count);
+                static_cast<unsigned long long>(stats.dropped_frames), stats.high_watermark_frames,
+                stats.capacity_frames, daq_dev.sync_count);
     return 0;
 }

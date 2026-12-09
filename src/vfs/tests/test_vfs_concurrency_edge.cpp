@@ -48,16 +48,14 @@ public:
         return m_dev.is_present();
     }
 
-    [[nodiscard]] core::error read_sectors(uint64_t lba,
-                                           uint32_t count,
+    [[nodiscard]] core::error read_sectors(uint64_t lba, uint32_t count,
                                            std::span<uint8_t> out) noexcept override
     {
         const core::scoped_lock g(&m_mtx);
         return m_dev.read_sectors(lba, count, out);
     }
 
-    [[nodiscard]] core::error write_sectors(uint64_t lba,
-                                            uint32_t count,
+    [[nodiscard]] core::error write_sectors(uint64_t lba, uint32_t count,
                                             std::span<const uint8_t> data) noexcept override
     {
         const core::scoped_lock g(&m_mtx);
@@ -75,7 +73,8 @@ private:
     core::mutex_interface& m_mtx;
 };
 
-// 1. Case-insensitive and equivalent-path sharing conflicts (FAT/HFS+ case insensitivity + // normalization)
+// 1. Case-insensitive and equivalent-path sharing conflicts (FAT/HFS+ case insensitivity + //
+// normalization)
 TEST(VfsEdgeCases, CaseInsensitiveAndEquivalentPathSharingConflicts)
 {
     std::vector<uint8_t> fat_mem(16384U * 512U, 0U);
@@ -86,8 +85,8 @@ TEST(VfsEdgeCases, CaseInsensitiveAndEquivalentPathSharingConflicts)
     vfs_instance<2U, 8U, 4U> vfs;
     ASSERT_EQ(vfs.mount("/sd", fat_vol), core::error::ok);
 
-    auto h1 = vfs.open("/sd//DATA.TXT", fs::open_flags::write | fs::open_flags::create,
-                       share_mode::none);
+    auto h1 =
+        vfs.open("/sd//DATA.TXT", fs::open_flags::write | fs::open_flags::create, share_mode::none);
     ASSERT_TRUE(h1.has_value());
 
     // Equivalent lowercase path on case-insensitive FAT MUST hit sharing_violation
@@ -151,20 +150,22 @@ TEST(VfsEdgeCases, ConcurrentIoAndCloseIsRaceFree)
         ASSERT_TRUE(h.has_value());
         const file_handle fh = h.value();
 
-        std::thread writer([&]() {
-            std::array<uint8_t, 32> payload{};
-            payload.fill(0x42U);
-            for (int i = 0; i < 10; ++i)
+        std::thread writer(
+            [&]()
             {
-                auto r = vfs.write(fh, payload);
-                if (!r.has_value())
+                std::array<uint8_t, 32> payload{};
+                payload.fill(0x42U);
+                for (int i = 0; i < 10; ++i)
                 {
-                    EXPECT_TRUE(r.err() == core::error::invalid_argument ||
-                                r.err() == core::error::not_mounted);
-                    break;
+                    auto r = vfs.write(fh, payload);
+                    if (!r.has_value())
+                    {
+                        EXPECT_TRUE(r.err() == core::error::invalid_argument ||
+                                    r.err() == core::error::not_mounted);
+                        break;
+                    }
                 }
-            }
-        });
+            });
         std::thread closer([&]() { (void)vfs.close(fh); });
         writer.join();
         closer.join();
@@ -188,19 +189,21 @@ TEST(VfsEdgeCases, ForcedUnmountDuringOutstandingIoCompletesSafely)
     ASSERT_TRUE(h.has_value());
 
     std::atomic<bool> started{false};
-    std::thread io_thread([&]() {
-        started.store(true, std::memory_order_release);
-        std::array<uint8_t, 16> data{};
-        data.fill(0xABU);
-        for (int i = 0; i < 50; ++i)
+    std::thread io_thread(
+        [&]()
         {
-            auto r = vfs.write(h.value(), data);
-            if (!r.has_value())
+            started.store(true, std::memory_order_release);
+            std::array<uint8_t, 16> data{};
+            data.fill(0xABU);
+            for (int i = 0; i < 50; ++i)
             {
-                break;
+                auto r = vfs.write(h.value(), data);
+                if (!r.has_value())
+                {
+                    break;
+                }
             }
-        }
-    });
+        });
 
     while (!started.load(std::memory_order_acquire))
     {
@@ -210,7 +213,8 @@ TEST(VfsEdgeCases, ForcedUnmountDuringOutstandingIoCompletesSafely)
     EXPECT_EQ(vfs.active_open_files(), 0U);
 }
 
-// 5. Multiple independent volumes sharing ONE physical device via partition_block_device + device lock
+// 5. Multiple independent volumes sharing ONE physical device via partition_block_device + device
+// lock
 TEST(VfsEdgeCases, MultipleVolumesSharingOnePhysicalDevice)
 {
     sim::static_ram_block_device<256U> raw_phys;
@@ -233,7 +237,8 @@ TEST(VfsEdgeCases, MultipleVolumesSharingOnePhysicalDevice)
     ASSERT_EQ(vfs.mount("/p2", vol_b, mount_options{.volume_mutex = &mtx_b}), core::error::ok);
 
     std::atomic<int> errs{0};
-    auto worker = [&](const char* mp, uint8_t tag) {
+    auto worker = [&](const char* mp, uint8_t tag)
+    {
         for (int i = 0; i < 15; ++i)
         {
             const std::string p = std::string(mp) + "/f" + std::to_string(i);
@@ -260,7 +265,8 @@ TEST(VfsEdgeCases, MultipleVolumesSharingOnePhysicalDevice)
     EXPECT_EQ(errs.load(), 0);
 }
 
-// 6. Failed sync/close/device-removal during I/O propagates errors explicitly without leaking handles
+// 6. Failed sync/close/device-removal during I/O propagates errors explicitly without leaking
+// handles
 TEST(VfsEdgeCases, FailedSyncAndDeviceRemovalDuringIoNoHandleLeak)
 {
     sim::static_ram_block_device<64U> backing;
@@ -294,8 +300,8 @@ TEST(VfsEdgeCases, RequestSchedulerPreservesFifoOrderingOnSameHandle)
 
     vfs_instance<2U, 8U, 4U> vfs;
     ASSERT_EQ(vfs.mount("/", lfs), core::error::ok);
-    auto h = vfs.open("/seq.bin", fs::open_flags::read | fs::open_flags::write |
-                                      fs::open_flags::create);
+    auto h =
+        vfs.open("/seq.bin", fs::open_flags::read | fs::open_flags::write | fs::open_flags::create);
     ASSERT_TRUE(h.has_value());
 
     scheduler::request_scheduler<decltype(vfs), 8U, 64U> sched(vfs);
@@ -343,8 +349,7 @@ TEST(VfsEdgeCases, InFlightCancellationAndCallerBufferQuiescence)
         {
             return inner.is_present();
         }
-        [[nodiscard]] core::error read_sectors(uint64_t lba,
-                                               uint32_t count,
+        [[nodiscard]] core::error read_sectors(uint64_t lba, uint32_t count,
                                                std::span<uint8_t> dst) noexcept override
         {
             if (gate_reads.load(std::memory_order_acquire))
@@ -357,8 +362,7 @@ TEST(VfsEdgeCases, InFlightCancellationAndCallerBufferQuiescence)
             }
             return inner.read_sectors(lba, count, dst);
         }
-        [[nodiscard]] core::error write_sectors(uint64_t lba,
-                                                uint32_t count,
+        [[nodiscard]] core::error write_sectors(uint64_t lba, uint32_t count,
                                                 std::span<const uint8_t> src) noexcept override
         {
             return inner.write_sectors(lba, count, src);
@@ -380,8 +384,8 @@ TEST(VfsEdgeCases, InFlightCancellationAndCallerBufferQuiescence)
     vfs_instance<2U, 8U, 4U> vfs(&tbl_mtx);
     ASSERT_EQ(vfs.mount("/", lfs, mount_options{.volume_mutex = &vol_mtx}), core::error::ok);
 
-    auto h = vfs.open("/slow.bin", fs::open_flags::read | fs::open_flags::write |
-                                       fs::open_flags::create);
+    auto h = vfs.open("/slow.bin",
+                      fs::open_flags::read | fs::open_flags::write | fs::open_flags::create);
     ASSERT_TRUE(h.has_value());
     std::array<uint8_t, 1024> payload{};
     for (std::size_t i = 0; i < payload.size(); ++i)
@@ -405,10 +409,12 @@ TEST(VfsEdgeCases, InFlightCancellationAndCallerBufferQuiescence)
     ASSERT_TRUE(rid.has_value());
 
     std::atomic<bool> worker_done{false};
-    std::thread worker([&]() {
-        (void)sched.step_one();
-        worker_done.store(true, std::memory_order_release);
-    });
+    std::thread worker(
+        [&]()
+        {
+            (void)sched.step_one();
+            worker_done.store(true, std::memory_order_release);
+        });
 
     // Wait until worker is genuinely in-flight inside the block read (bounded by worker_done)
     while (!gated.in_read.load(std::memory_order_acquire) &&
@@ -452,8 +458,7 @@ TEST(VfsEdgeCases, HandleAndRequestExhaustionRecovery)
     std::array<file_handle, 4> handles{};
     for (std::size_t i = 0; i < 4; ++i)
     {
-        auto h = vfs.open("/shared.txt",
-                          fs::open_flags::read | fs::open_flags::create,
+        auto h = vfs.open("/shared.txt", fs::open_flags::read | fs::open_flags::create,
                           share_mode::read_write);
         ASSERT_TRUE(h.has_value());
         handles[i] = h.value();
@@ -529,38 +534,39 @@ TEST(VfsEdgeCases, ConcurrentCloseAndHandleReuseNeverCorruptsNewFile)
     a_pattern.fill('A');
 
     // Thread C aggressively opens/reads/closes /b.bin to trigger backend handle slot reuse
-    std::thread b_checker([&]() {
-        std::array<uint8_t, 256> rbuf{};
-        while (!stop.load(std::memory_order_acquire))
+    std::thread b_checker(
+        [&]()
         {
-            auto fb = vfs.open("/b.bin", fs::open_flags::read, share_mode::read_write);
-            if (!fb.has_value())
+            std::array<uint8_t, 256> rbuf{};
+            while (!stop.load(std::memory_order_acquire))
             {
-                continue;
-            }
-            auto nr = vfs.read(fb.value(), rbuf);
-            (void)vfs.close(fb.value());
-            if (nr.has_value() && nr.value() == b_pattern.size())
-            {
-                for (uint8_t byte : rbuf)
+                auto fb = vfs.open("/b.bin", fs::open_flags::read, share_mode::read_write);
+                if (!fb.has_value())
                 {
-                    if (byte != 'B')
+                    continue;
+                }
+                auto nr = vfs.read(fb.value(), rbuf);
+                (void)vfs.close(fb.value());
+                if (nr.has_value() && nr.value() == b_pattern.size())
+                {
+                    for (uint8_t byte : rbuf)
                     {
-                        b_corruptions.fetch_add(1, std::memory_order_relaxed);
-                        break;
+                        if (byte != 'B')
+                        {
+                            b_corruptions.fetch_add(1, std::memory_order_relaxed);
+                            break;
+                        }
                     }
                 }
             }
-        }
-    });
+        });
 
     // Race concurrent write(h_a) against close(h_a) for 150 rounds while Thread C reuses handles
     for (int round = 0; round < 150; ++round)
     {
-        auto fa = vfs.open("/a.bin",
-                           fs::open_flags::write | fs::open_flags::create |
-                               fs::open_flags::truncate,
-                           share_mode::read_write);
+        auto fa = vfs.open(
+            "/a.bin", fs::open_flags::write | fs::open_flags::create | fs::open_flags::truncate,
+            share_mode::read_write);
         ASSERT_TRUE(fa.has_value());
         const file_handle h = fa.value();
 
@@ -600,7 +606,8 @@ TEST(VfsEdgeCases, RequestSchedulerEnforcesMixedPriorityDependenciesAndPriorityI
     scheduler::request_scheduler<decltype(vfs), 16U, 64U> sched(vfs, &sched_mtx);
 
     std::vector<int> exec_order;
-    auto record_cb = [](void* ctx, scheduler::request_id, scheduler::completion_result) noexcept {
+    auto record_cb = [](void* ctx, scheduler::request_id, scheduler::completion_result) noexcept
+    {
         // Not used directly; per-tag callback wrapper below records exact completion order.
         (void)ctx;
     };
@@ -611,7 +618,8 @@ TEST(VfsEdgeCases, RequestSchedulerEnforcesMixedPriorityDependenciesAndPriorityI
         std::vector<int>* log;
         int tag;
     };
-    auto tag_cb = [](void* v, scheduler::request_id, scheduler::completion_result) noexcept {
+    auto tag_cb = [](void* v, scheduler::request_id, scheduler::completion_result) noexcept
+    {
         auto* c = static_cast<tag_ctx*>(v);
         c->log->push_back(c->tag);
     };
@@ -626,9 +634,12 @@ TEST(VfsEdgeCases, RequestSchedulerEnforcesMixedPriorityDependenciesAndPriorityI
     const std::array<uint8_t, 3> other = {'O', 'T', 'H'};
 
     // Submit: background write1(h1), normal write(h2), critical write2(h1), critical sync(h1)
-    auto r1 = sched.submit_write(h1.value(), first, scheduler::priority::background, 0U, tag_cb, &c_w1);
-    auto ro = sched.submit_write(h2.value(), other, scheduler::priority::normal, 0U, tag_cb, &c_other);
-    auto r2 = sched.submit_write(h1.value(), second, scheduler::priority::critical, 0U, tag_cb, &c_w2);
+    auto r1 =
+        sched.submit_write(h1.value(), first, scheduler::priority::background, 0U, tag_cb, &c_w1);
+    auto ro =
+        sched.submit_write(h2.value(), other, scheduler::priority::normal, 0U, tag_cb, &c_other);
+    auto r2 =
+        sched.submit_write(h1.value(), second, scheduler::priority::critical, 0U, tag_cb, &c_w2);
     auto rs = sched.submit_sync(h1.value(), scheduler::priority::critical, 0U, tag_cb, &c_sync);
     ASSERT_TRUE(r1.has_value() && ro.has_value() && r2.has_value() && rs.has_value());
 
@@ -680,26 +691,30 @@ TEST(VfsEdgeCases, RequestSchedulerEnforcesMixedPriorityDependenciesAndPriorityI
     for (std::size_t i = 0; i < 8U; ++i)
     {
         // Alternate priorities to aggressively test dependency blocking across 2 worker threads
-        const auto prio = (i % 2U == 0U) ? scheduler::priority::background
-                                         : scheduler::priority::critical;
+        const auto prio =
+            (i % 2U == 0U) ? scheduler::priority::background : scheduler::priority::critical;
         auto rid = sched.submit_write(h3.value(), std::span<const uint8_t>(&digits[i], 1U), prio);
         ASSERT_TRUE(rid.has_value());
         ids[i] = rid.value();
     }
-    std::thread w_a([&]() {
-        while (sched.pending_count() > 0U)
+    std::thread w_a(
+        [&]()
         {
-            (void)sched.step_one();
-            std::this_thread::yield();
-        }
-    });
-    std::thread w_b([&]() {
-        while (sched.pending_count() > 0U)
+            while (sched.pending_count() > 0U)
+            {
+                (void)sched.step_one();
+                std::this_thread::yield();
+            }
+        });
+    std::thread w_b(
+        [&]()
         {
-            (void)sched.step_one();
-            std::this_thread::yield();
-        }
-    });
+            while (sched.pending_count() > 0U)
+            {
+                (void)sched.step_one();
+                std::this_thread::yield();
+            }
+        });
     w_a.join();
     w_b.join();
     for (auto id : ids)

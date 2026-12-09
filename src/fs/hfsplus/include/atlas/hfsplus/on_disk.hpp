@@ -8,8 +8,8 @@
 // HFS+ on-disk constants and packed layout helpers (TN1150 / hfs_format.h).
 // Host-endian structs are filled via Endian load/store -- no packed ABI reliance.
 
-#include "atlas/hfsplus/endian.hpp"
 #include "atlas/hfsplus/compat_types.hpp"
+#include "atlas/hfsplus/endian.hpp"
 
 #include <array>
 #include <cstdint>

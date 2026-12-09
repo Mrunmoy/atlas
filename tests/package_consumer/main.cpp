@@ -57,7 +57,8 @@ public:
     {
         return atlas::core::error::ok;
     }
-    [[nodiscard]] atlas::core::error set_signal_voltage(atlas::mmc::signal_voltage) noexcept override
+    [[nodiscard]] atlas::core::error
+    set_signal_voltage(atlas::mmc::signal_voltage) noexcept override
     {
         return atlas::core::error::ok;
     }
@@ -82,34 +83,33 @@ bool write_and_verify_file(VfsT& vfs, std::string_view path, std::string_view pa
                                  atlas::fs::open_flags::truncate);
     if (!wf.has_value())
     {
-        std::printf("[FAIL] open for write failed on %.*s\n",
-                    static_cast<int>(path.size()), path.data());
+        std::printf("[FAIL] open for write failed on %.*s\n", static_cast<int>(path.size()),
+                    path.data());
         return false;
     }
 
-    const std::span<const uint8_t> bytes(
-        reinterpret_cast<const uint8_t*>(payload.data()), payload.size());
+    const std::span<const uint8_t> bytes(reinterpret_cast<const uint8_t*>(payload.data()),
+                                         payload.size());
     const auto written = vfs.write(wf.value(), bytes);
     if (!written.has_value() || written.value() != payload.size())
     {
         (void)vfs.close(wf.value());
-        std::printf("[FAIL] write failed on %.*s\n",
-                    static_cast<int>(path.size()), path.data());
+        std::printf("[FAIL] write failed on %.*s\n", static_cast<int>(path.size()), path.data());
         return false;
     }
     if (vfs.sync(wf.value()) != atlas::core::error::ok ||
         vfs.close(wf.value()) != atlas::core::error::ok)
     {
-        std::printf("[FAIL] sync/close failed on %.*s\n",
-                    static_cast<int>(path.size()), path.data());
+        std::printf("[FAIL] sync/close failed on %.*s\n", static_cast<int>(path.size()),
+                    path.data());
         return false;
     }
 
     auto rf = vfs.open(path, atlas::fs::open_flags::read);
     if (!rf.has_value())
     {
-        std::printf("[FAIL] open for read failed on %.*s\n",
-                    static_cast<int>(path.size()), path.data());
+        std::printf("[FAIL] open for read failed on %.*s\n", static_cast<int>(path.size()),
+                    path.data());
         return false;
     }
 
@@ -119,8 +119,8 @@ bool write_and_verify_file(VfsT& vfs, std::string_view path, std::string_view pa
     if (!n.has_value() || n.value() != payload.size() ||
         std::memcmp(buf.data(), payload.data(), payload.size()) != 0)
     {
-        std::printf("[FAIL] readback mismatch on %.*s\n",
-                    static_cast<int>(path.size()), path.data());
+        std::printf("[FAIL] readback mismatch on %.*s\n", static_cast<int>(path.size()),
+                    path.data());
         return false;
     }
     return true;
@@ -184,9 +184,9 @@ int main() noexcept
     // 5. Exercise sequential_stream_writer through VFS + page cache on /lfs/stream.bin
     constexpr std::string_view k_stream_payload = "atlas-stream-writer-end-to-end-ok";
     {
-        auto sh = vfs.open("/lfs/stream.bin",
-                           atlas::fs::open_flags::write | atlas::fs::open_flags::create |
-                               atlas::fs::open_flags::truncate);
+        auto sh = vfs.open("/lfs/stream.bin", atlas::fs::open_flags::write |
+                                                  atlas::fs::open_flags::create |
+                                                  atlas::fs::open_flags::truncate);
         if (!sh.has_value())
         {
             std::printf("[FAIL] open /lfs/stream.bin\n");
@@ -222,7 +222,8 @@ int main() noexcept
             return 11;
         }
         std::array<uint8_t, 64U> readback{};
-        const auto n = vfs.read(rh.value(), std::span<uint8_t>(readback.data(), k_stream_payload.size()));
+        const auto n =
+            vfs.read(rh.value(), std::span<uint8_t>(readback.data(), k_stream_payload.size()));
         (void)vfs.close(rh.value());
         if (!n.has_value() || n.value() != k_stream_payload.size() ||
             std::memcmp(readback.data(), k_stream_payload.data(), k_stream_payload.size()) != 0)

@@ -291,7 +291,8 @@ std::int32_t extent_map::read_fork_data(block_io& io, const fork_data& fork, std
         }
         else
         {
-            std::array<std::uint8_t, k_max_allocation_block_size>& scratch = io.arena()->io_scratch();
+            std::array<std::uint8_t, k_max_allocation_block_size>& scratch =
+                io.arena()->io_scratch();
             const std::int32_t br = io.read_block(abn, scratch.data(), block_size);
             if (br != k_fs_ok)
             {
@@ -343,7 +344,8 @@ std::int32_t extent_map::write_fork_data(block_io& io, fork_data& fork, std::uin
         }
         else
         {
-            std::array<std::uint8_t, k_max_allocation_block_size>& scratch = io.arena()->io_scratch();
+            std::array<std::uint8_t, k_max_allocation_block_size>& scratch =
+                io.arena()->io_scratch();
             const std::int32_t br = io.read_block(abn, scratch.data(), block_size);
             if (br != k_fs_ok)
             {

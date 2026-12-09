@@ -11,9 +11,9 @@
 // Static scratch; no heap.
 
 #include "atlas/hfsplus/b_tree.hpp"
+#include "atlas/hfsplus/compat_types.hpp"
 #include "atlas/hfsplus/on_disk.hpp"
 #include "atlas/hfsplus/unicode.hpp"
-#include "atlas/hfsplus/compat_types.hpp"
 
 #include <array>
 #include <cstdint>

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Mrunmoy <mrunmoy@gmail.com>
 /// @file stream_writer.hpp
-/// @brief Optional bounded, zero-allocation sequential streaming writer with caller-owned buffer leases and explicit backpressure.
+/// @brief Optional bounded, zero-allocation sequential streaming writer with caller-owned buffer
+/// leases and explicit backpressure.
 
 #pragma once
 
@@ -49,10 +50,12 @@ struct stream_writer_stats
 /// Caller-owned, fixed-capacity sequential streaming writer for continuous data acquisition.
 ///
 /// Workflow (zero copy from producer into Atlas):
-/// 1. Producer calls `acquire_lease()` -> receives a writable `stream_buffer_lease` or `error::queue_full`.
+/// 1. Producer calls `acquire_lease()` -> receives a writable `stream_buffer_lease` or
+/// `error::queue_full`.
 /// 2. Producer fills `lease.buffer.subspan(0, n)` directly (e.g. from DMA/ADC/sensor).
 /// 3. Producer calls `commit_lease(lease, n)` (or `cancel_lease(lease)` to discard).
-/// 4. Consumer/storage task calls `drain_one()` / `drain_all()` to write committed buffers sequentially
+/// 4. Consumer/storage task calls `drain_one()` / `drain_all()` to write committed buffers
+/// sequentially
 ///    into the target VFS `file_handle`, then `flush_and_sync()` for a durability barrier.
 ///
 /// Zero heap allocation, zero external repository dependencies, explicit buffer lifetimes.
@@ -63,8 +66,7 @@ class sequential_stream_writer
     static_assert(BufferBytes >= 64U, "BufferBytes must be >= 64");
 
 public:
-    explicit sequential_stream_writer(VfsType& vfs,
-                                      file_handle fh,
+    explicit sequential_stream_writer(VfsType& vfs, file_handle fh,
                                       core::mutex_interface* queue_mtx = nullptr,
                                       core::condvar_interface* queue_cv = nullptr) noexcept
         : m_vfs(vfs)

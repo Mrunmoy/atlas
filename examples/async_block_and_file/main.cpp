@@ -47,10 +47,9 @@ public:
         };
     }
 
-    [[nodiscard]] atlas::core::error submit_read(uint64_t lba,
-                                                 uint32_t count,
-                                                 std::span<uint8_t> out,
-                                                 atlas::block::async_io_token& out_token) noexcept override
+    [[nodiscard]] atlas::core::error
+    submit_read(uint64_t lba, uint32_t count, std::span<uint8_t> out,
+                atlas::block::async_io_token& out_token) noexcept override
     {
         if (m_active)
         {
@@ -72,10 +71,9 @@ public:
         return atlas::core::error::ok;
     }
 
-    [[nodiscard]] atlas::core::error submit_write(uint64_t lba,
-                                                  uint32_t count,
-                                                  std::span<const uint8_t> data,
-                                                  atlas::block::async_io_token& out_token) noexcept override
+    [[nodiscard]] atlas::core::error
+    submit_write(uint64_t lba, uint32_t count, std::span<const uint8_t> data,
+                 atlas::block::async_io_token& out_token) noexcept override
     {
         if (m_active)
         {
@@ -97,7 +95,8 @@ public:
         return atlas::core::error::ok;
     }
 
-    [[nodiscard]] atlas::core::error submit_sync(atlas::block::async_io_token& out_token) noexcept override
+    [[nodiscard]] atlas::core::error
+    submit_sync(atlas::block::async_io_token& out_token) noexcept override
     {
         if (m_active)
         {
@@ -111,7 +110,8 @@ public:
         return atlas::core::error::ok;
     }
 
-    [[nodiscard]] atlas::core::async_result poll(atlas::block::async_io_token token) noexcept override
+    [[nodiscard]] atlas::core::async_result
+    poll(atlas::block::async_io_token token) noexcept override
     {
         if (!m_active || token.id != m_token_id)
         {
@@ -165,7 +165,13 @@ public:
     uint32_t sync_completions{0U};
 
 private:
-    enum class op_kind : uint8_t { none, read, write, sync };
+    enum class op_kind : uint8_t
+    {
+        none,
+        read,
+        write,
+        sync
+    };
 
     std::array<uint8_t, SectorCount * k_sector_size> m_storage{};
     uint32_t m_ticks_per_op{3U};

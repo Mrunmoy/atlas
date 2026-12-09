@@ -22,7 +22,8 @@ protected:
     void SetUp() override
     {
         atlas::hfsplus::test_support::init_test_disk(2048);
-        m_io.bind(&atlas::hfsplus::test_support::g_test_disk, atlas::hfsplus::k_default_block_size, 0, &atlas::hfsplus::test_support::g_test_arena);
+        m_io.bind(&atlas::hfsplus::test_support::g_test_disk, atlas::hfsplus::k_default_block_size,
+                  0, &atlas::hfsplus::test_support::g_test_arena);
     }
 
     atlas::hfsplus::block_io m_io;
@@ -56,8 +57,7 @@ TEST(hfs_plus_extents, resolve_first_and_second_extent)
     EXPECT_EQ(abn, 20u);
     EXPECT_EQ(atlas::hfsplus::extent_map::resolve(fork, 4, abn), atlas::hfsplus::k_fs_ok);
     EXPECT_EQ(abn, 22u);
-    EXPECT_EQ(atlas::hfsplus::extent_map::resolve(fork, 5, abn),
-              atlas::hfsplus::k_fs_err_invalid);
+    EXPECT_EQ(atlas::hfsplus::extent_map::resolve(fork, 5, abn), atlas::hfsplus::k_fs_err_invalid);
 }
 
 TEST_F(extents_test, read_write_fork_across_extent_boundary)
@@ -81,7 +81,7 @@ TEST_F(extents_test, read_write_fork_across_extent_boundary)
                                        16;
     std::array<std::uint8_t, 32> out{};
     ASSERT_EQ(atlas::hfsplus::extent_map::read_fork(m_io, fork, cross_offset, out.data(),
-                                                          static_cast<std::uint32_t>(out.size())),
+                                                    static_cast<std::uint32_t>(out.size())),
               atlas::hfsplus::k_fs_ok);
     for (std::uint32_t i = 0; i < 16; ++i)
     {
@@ -93,16 +93,14 @@ TEST_F(extents_test, read_write_fork_across_extent_boundary)
     }
 
     const std::array<std::uint8_t, 8> patch = {1, 2, 3, 4, 5, 6, 7, 8};
-    ASSERT_EQ(
-        atlas::hfsplus::extent_map::write_fork(m_io, fork, cross_offset + 12, patch.data(),
+    ASSERT_EQ(atlas::hfsplus::extent_map::write_fork(m_io, fork, cross_offset + 12, patch.data(),
                                                      static_cast<std::uint32_t>(patch.size())),
-        atlas::hfsplus::k_fs_ok);
+              atlas::hfsplus::k_fs_ok);
 
     std::array<std::uint8_t, 8> verify{};
-    ASSERT_EQ(
-        atlas::hfsplus::extent_map::read_fork(m_io, fork, cross_offset + 12, verify.data(),
+    ASSERT_EQ(atlas::hfsplus::extent_map::read_fork(m_io, fork, cross_offset + 12, verify.data(),
                                                     static_cast<std::uint32_t>(verify.size())),
-        atlas::hfsplus::k_fs_ok);
+              atlas::hfsplus::k_fs_ok);
     EXPECT_EQ(std::memcmp(verify.data(), patch.data(), patch.size()), 0);
 }
 
@@ -155,7 +153,9 @@ TEST_F(extents_test, overflow_append_resolve_read_write_and_remove)
 {
     // Use a real formatted volume so the extents B-tree exists.
     atlas::hfsplus::hfs_plus_volume vol;
-    ASSERT_EQ(vol.bind(&atlas::hfsplus::test_support::g_test_disk, &atlas::hfsplus::test_support::g_test_arena), atlas::hfsplus::k_fs_ok);
+    ASSERT_EQ(vol.bind(&atlas::hfsplus::test_support::g_test_disk,
+                       &atlas::hfsplus::test_support::g_test_arena),
+              atlas::hfsplus::k_fs_ok);
     ASSERT_EQ(vol.format(), atlas::hfsplus::k_fs_ok);
     ASSERT_EQ(vol.mount(), atlas::hfsplus::k_fs_ok);
 
@@ -172,9 +172,8 @@ TEST_F(extents_test, overflow_append_resolve_read_write_and_remove)
     atlas::hfsplus::extent_map& emap = vol.get_extent_map();
 
     // Ninth non-contiguous extent goes to the overflow tree.
-    ASSERT_EQ(
-        emap.append_extent_for_file(fork, k_file_id, atlas::hfsplus::k_fork_type_data, 80, 2),
-        atlas::hfsplus::k_fs_ok);
+    ASSERT_EQ(emap.append_extent_for_file(fork, k_file_id, atlas::hfsplus::k_fork_type_data, 80, 2),
+              atlas::hfsplus::k_fs_ok);
     EXPECT_EQ(fork.total_blocks, 10u);
     // Inline slots unchanged.
     EXPECT_EQ(fork.extents[7].start_block, 100u + 7u * 3u);
@@ -195,11 +194,10 @@ TEST_F(extents_test, overflow_append_resolve_read_write_and_remove)
     ASSERT_EQ(m_io.write_block(81, pat.data(), static_cast<std::uint32_t>(pat.size())),
               atlas::hfsplus::k_fs_ok);
 
-    const std::uint64_t off =
-        static_cast<std::uint64_t>(8) * atlas::hfsplus::k_default_block_size;
+    const std::uint64_t off = static_cast<std::uint64_t>(8) * atlas::hfsplus::k_default_block_size;
     std::array<std::uint8_t, 16> out{};
-    ASSERT_EQ(emap.read_fork_data(m_io, fork, k_file_id, atlas::hfsplus::k_fork_type_data,
-                                  off, out.data(), static_cast<std::uint32_t>(out.size())),
+    ASSERT_EQ(emap.read_fork_data(m_io, fork, k_file_id, atlas::hfsplus::k_fork_type_data, off,
+                                  out.data(), static_cast<std::uint32_t>(out.size())),
               atlas::hfsplus::k_fs_ok);
     for (std::uint8_t b : out)
     {
@@ -225,7 +223,9 @@ TEST_F(extents_test, overflow_spills_into_second_record_for_same_file)
     // (extents.cpp:612-624), multi-record resolve_fork/lookup_overflow_record,
     // and for_each_overflow_extent/remove_overflow_for_file spanning both records.
     atlas::hfsplus::hfs_plus_volume vol;
-    ASSERT_EQ(vol.bind(&atlas::hfsplus::test_support::g_test_disk, &atlas::hfsplus::test_support::g_test_arena), atlas::hfsplus::k_fs_ok);
+    ASSERT_EQ(vol.bind(&atlas::hfsplus::test_support::g_test_disk,
+                       &atlas::hfsplus::test_support::g_test_arena),
+              atlas::hfsplus::k_fs_ok);
     ASSERT_EQ(vol.format(), atlas::hfsplus::k_fs_ok);
     ASSERT_EQ(vol.mount(), atlas::hfsplus::k_fs_ok);
 
@@ -245,8 +245,8 @@ TEST_F(extents_test, overflow_spills_into_second_record_for_same_file)
     // each a distinct non-contiguous single-block extent so none coalesce.
     for (std::uint32_t j = 0; j < 8; ++j)
     {
-        ASSERT_EQ(emap.append_extent_for_file(
-                      fork, k_file_id, atlas::hfsplus::k_fork_type_data, 200 + j * 3, 1),
+        ASSERT_EQ(emap.append_extent_for_file(fork, k_file_id, atlas::hfsplus::k_fork_type_data,
+                                              200 + j * 3, 1),
                   atlas::hfsplus::k_fs_ok)
             << "j=" << j;
     }
@@ -254,9 +254,9 @@ TEST_F(extents_test, overflow_spills_into_second_record_for_same_file)
 
     // The 9th overflow extent (logical block 16) must spill into a genuinely
     // new second overflow record for this same file.
-    ASSERT_EQ(emap.append_extent_for_file(fork, k_file_id, atlas::hfsplus::k_fork_type_data,
-                                          300, 2),
-              atlas::hfsplus::k_fs_ok);
+    ASSERT_EQ(
+        emap.append_extent_for_file(fork, k_file_id, atlas::hfsplus::k_fork_type_data, 300, 2),
+        atlas::hfsplus::k_fs_ok);
     EXPECT_EQ(fork.total_blocks, 18u);
 
     // Every logical block across both overflow records must resolve
@@ -264,9 +264,8 @@ TEST_F(extents_test, overflow_spills_into_second_record_for_same_file)
     std::uint32_t abn = 0;
     for (std::uint32_t j = 0; j < 8; ++j)
     {
-        ASSERT_EQ(
-            emap.resolve_fork(fork, k_file_id, atlas::hfsplus::k_fork_type_data, 8 + j, abn),
-            atlas::hfsplus::k_fs_ok)
+        ASSERT_EQ(emap.resolve_fork(fork, k_file_id, atlas::hfsplus::k_fork_type_data, 8 + j, abn),
+                  atlas::hfsplus::k_fs_ok)
             << "j=" << j;
         EXPECT_EQ(abn, 200u + j * 3u);
     }
@@ -317,7 +316,9 @@ TEST_F(extents_test, overflow_tree_grows_beyond_single_leaf_node)
     // record capacity and confirm it grows (depth increases / multiple leaf
     // nodes) instead of silently failing or corrupting existing records.
     atlas::hfsplus::hfs_plus_volume vol;
-    ASSERT_EQ(vol.bind(&atlas::hfsplus::test_support::g_test_disk, &atlas::hfsplus::test_support::g_test_arena), atlas::hfsplus::k_fs_ok);
+    ASSERT_EQ(vol.bind(&atlas::hfsplus::test_support::g_test_disk,
+                       &atlas::hfsplus::test_support::g_test_arena),
+              atlas::hfsplus::k_fs_ok);
     ASSERT_EQ(vol.format(), atlas::hfsplus::k_fs_ok);
     ASSERT_EQ(vol.mount(), atlas::hfsplus::k_fs_ok);
 
@@ -392,6 +393,5 @@ TEST(hfs_plus_extents, resolve_rejects_wrapping_start_block)
     std::uint32_t abn = 0;
     EXPECT_EQ(atlas::hfsplus::extent_map::resolve(fork, 0, abn), atlas::hfsplus::k_fs_ok);
     EXPECT_EQ(abn, 0xFFFFFFF0u);
-    EXPECT_EQ(atlas::hfsplus::extent_map::resolve(fork, 16, abn),
-              atlas::hfsplus::k_fs_err_corrupt);
+    EXPECT_EQ(atlas::hfsplus::extent_map::resolve(fork, 16, abn), atlas::hfsplus::k_fs_err_corrupt);
 }

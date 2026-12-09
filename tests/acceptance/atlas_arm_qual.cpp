@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Mrunmoy <mrunmoy@gmail.com>
 /// @file atlas_arm_qual.cpp
-/// @brief Standalone native ARMv7l (Raspberry Pi 2B) qualification harness exercising VFS page cache,
+/// @brief Standalone native ARMv7l (Raspberry Pi 2B) qualification harness exercising VFS page
+/// cache,
 ///        160 KiB/s DAQ streaming + repeated 2.5s stalls, resumable async, ext4 RW + JBD2, exFAT,
 ///        HFS+, FAT16, LittleFS, MMC/eMMC, and NVMe — zero external test framework dependencies.
 
 #include "atlas/adapters/posix_linux.hpp"
 #include "atlas/block/async_transfer_machine.hpp"
 #include "atlas/cache/block_cache.hpp"
-#include "atlas/core/crc.hpp"
 #include "atlas/core/byte_order.hpp"
+#include "atlas/core/crc.hpp"
 #include "atlas/exfat/exfat_volume.hpp"
 #include "atlas/ext/ext_volume.hpp"
 #include "atlas/fat/fat_volume.hpp"
@@ -40,20 +41,23 @@ namespace
 
 using steady_clock = std::chrono::steady_clock;
 
-#define CHECK(cond, msg)                                                                  \
-    do                                                                                    \
-    {                                                                                     \
-        if (!(cond))                                                                      \
-        {                                                                                 \
-            std::fprintf(stderr, "[ARM-QUAL] FAIL (%s:%d): %s\n", __FILE__, __LINE__, msg); \
-            return false;                                                                 \
-        }                                                                                 \
+#define CHECK(cond, msg)                                                                           \
+    do                                                                                             \
+    {                                                                                              \
+        if (!(cond))                                                                               \
+        {                                                                                          \
+            std::fprintf(stderr, "[ARM-QUAL] FAIL (%s:%d): %s\n", __FILE__, __LINE__, msg);        \
+            return false;                                                                          \
+        }                                                                                          \
     } while (0)
 
 class stall_block_device final : public atlas::block::block_device
 {
 public:
-    explicit stall_block_device(atlas::block::block_device& inner) noexcept : m_inner(inner) {}
+    explicit stall_block_device(atlas::block::block_device& inner) noexcept
+        : m_inner(inner)
+    {
+    }
 
     void arm_read_stall(uint32_t ms) noexcept
     {
@@ -82,9 +86,15 @@ public:
         return true;
     }
 
-    uint32_t write_stalls_done() const noexcept { return m_write_stalls.load(std::memory_order_acquire); }
+    uint32_t write_stalls_done() const noexcept
+    {
+        return m_write_stalls.load(std::memory_order_acquire);
+    }
 
-    atlas::block::block_device_info info() const noexcept override { return m_inner.info(); }
+    atlas::block::block_device_info info() const noexcept override
+    {
+        return m_inner.info();
+    }
 
     atlas::core::error read_sectors(uint64_t lba, uint32_t count,
                                     std::span<uint8_t> out) noexcept override
@@ -112,7 +122,10 @@ public:
         return m_inner.write_sectors(lba, count, data);
     }
 
-    atlas::core::error sync() noexcept override { return m_inner.sync(); }
+    atlas::core::error sync() noexcept override
+    {
+        return m_inner.sync();
+    }
 
 private:
     atlas::block::block_device& m_inner;
@@ -146,7 +159,10 @@ public:
         after_jbd2_descriptor_and_one_block = 2U,
     };
 
-    explicit power_cut_block_device(atlas::block::block_device& inner) noexcept : m_inner(inner) {}
+    explicit power_cut_block_device(atlas::block::block_device& inner) noexcept
+        : m_inner(inner)
+    {
+    }
 
     void arm(cut_mode mode) noexcept
     {
@@ -167,15 +183,24 @@ public:
         m_blocks_after_descriptor = 0U;
     }
 
-    [[nodiscard]] bool power_was_cut() const noexcept { return m_power_cut; }
-    [[nodiscard]] uint32_t commit_blocks_written() const noexcept { return m_commit_blocks_written; }
+    [[nodiscard]] bool power_was_cut() const noexcept
+    {
+        return m_power_cut;
+    }
+    [[nodiscard]] uint32_t commit_blocks_written() const noexcept
+    {
+        return m_commit_blocks_written;
+    }
 
     [[nodiscard]] atlas::block::block_device_info info() const noexcept override
     {
         return m_inner.info();
     }
 
-    [[nodiscard]] bool is_present() const noexcept override { return m_inner.is_present(); }
+    [[nodiscard]] bool is_present() const noexcept override
+    {
+        return m_inner.is_present();
+    }
 
     [[nodiscard]] atlas::core::error read_sectors(uint64_t lba, uint32_t count,
                                                   std::span<uint8_t> out) noexcept override
@@ -262,27 +287,44 @@ class sim_async_dma_device final : public atlas::block::async_block_device
 public:
     sim_async_dma_device(std::span<uint8_t> backing, uint32_t sector_size = 512U,
                          uint32_t max_chunk_sectors = 16U, uint64_t dma_latency_us = 300U) noexcept
-        : m_backing(backing),
-          m_sector_size(sector_size),
-          m_max_chunk(max_chunk_sectors),
-          m_default_latency_us(dma_latency_us)
+        : m_backing(backing)
+        , m_sector_size(sector_size)
+        , m_max_chunk(max_chunk_sectors)
+        , m_default_latency_us(dma_latency_us)
     {
     }
 
-    void set_now_us(uint64_t now_us) noexcept { m_now_us = now_us; }
-    void arm_next_stall_us(uint64_t stall_us) noexcept { m_next_stall_us = stall_us; }
-    void inject_transient_queue_full_once() noexcept { m_transient_queue_full = true; }
+    void set_now_us(uint64_t now_us) noexcept
+    {
+        m_now_us = now_us;
+    }
+    void arm_next_stall_us(uint64_t stall_us) noexcept
+    {
+        m_next_stall_us = stall_us;
+    }
+    void inject_transient_queue_full_once() noexcept
+    {
+        m_transient_queue_full = true;
+    }
 
-    [[nodiscard]] uint32_t sync_count() const noexcept { return m_sync_count; }
-    [[nodiscard]] uint32_t submit_write_count() const noexcept { return m_submit_write_count; }
-    [[nodiscard]] uint32_t stalls_triggered() const noexcept { return m_stalls_triggered; }
+    [[nodiscard]] uint32_t sync_count() const noexcept
+    {
+        return m_sync_count;
+    }
+    [[nodiscard]] uint32_t submit_write_count() const noexcept
+    {
+        return m_submit_write_count;
+    }
+    [[nodiscard]] uint32_t stalls_triggered() const noexcept
+    {
+        return m_stalls_triggered;
+    }
 
     atlas::block::block_device_info info() const noexcept override
     {
         atlas::block::block_device_info bi{};
-        bi.sector_count = (m_sector_size > 0U)
-                              ? (static_cast<uint64_t>(m_backing.size()) / m_sector_size)
-                              : 0U;
+        bi.sector_count =
+            (m_sector_size > 0U) ? (static_cast<uint64_t>(m_backing.size()) / m_sector_size) : 0U;
         bi.sector_size = m_sector_size;
         bi.physical_sector_size = m_sector_size;
         bi.dma_alignment_bytes = 4U;
@@ -291,7 +333,10 @@ public:
         return bi;
     }
 
-    bool is_present() const noexcept override { return true; }
+    bool is_present() const noexcept override
+    {
+        return true;
+    }
 
     atlas::core::error submit_read(uint64_t lba, uint32_t count, std::span<uint8_t> out,
                                    atlas::block::async_io_token& out_token) noexcept override
@@ -467,8 +512,10 @@ bool test_page_cache_and_stall_isolation()
         const char* p = (i == 0) ? "/a/hot.bin" : ((i == 1) ? "/a/cold.bin" : "/a/buf.bin");
         auto h = vfs.open(p, fs::open_flags::read | fs::open_flags::write | fs::open_flags::create);
         CHECK(h.has_value(), "seed open");
-        if (i == 0) CHECK(vfs.write(h.value(), hot).value() == 512U, "seed hot");
-        if (i == 1) CHECK(vfs.write(h.value(), cold).value() == 512U, "seed cold");
+        if (i == 0)
+            CHECK(vfs.write(h.value(), hot).value() == 512U, "seed hot");
+        if (i == 1)
+            CHECK(vfs.write(h.value(), cold).value() == 512U, "seed cold");
         CHECK(vfs.sync(h.value()) == core::error::ok, "seed sync");
         CHECK(vfs.close(h.value()) == core::error::ok, "seed close");
     }
@@ -486,12 +533,15 @@ bool test_page_cache_and_stall_isolation()
 
     stall.arm_read_stall(2500U);
     double cached_ms = 0.0, write_ms = 0.0, uncached_ms = 0.0;
-    std::thread t_stall([&]() {
-        const auto t0 = steady_clock::now();
-        std::array<uint8_t, 512U> out{};
-        (void)vfs.read(ch.value(), out);
-        uncached_ms = std::chrono::duration<double, std::milli>(steady_clock::now() - t0).count();
-    });
+    std::thread t_stall(
+        [&]()
+        {
+            const auto t0 = steady_clock::now();
+            std::array<uint8_t, 512U> out{};
+            (void)vfs.read(ch.value(), out);
+            uncached_ms =
+                std::chrono::duration<double, std::milli>(steady_clock::now() - t0).count();
+        });
     CHECK(stall.wait_entered(1000U), "stall entered");
 
     const auto tr0 = steady_clock::now();
@@ -575,21 +625,23 @@ bool test_daq_streaming_160kbps_repeated_stalls()
     std::atomic<uint32_t> cons_err{0U};
 
     const auto t0 = steady_clock::now();
-    std::thread consumer([&]() {
-        while (!prod_done.load(std::memory_order_acquire) || writer->stats().queued_leases > 0U)
+    std::thread consumer(
+        [&]()
         {
-            auto r = writer->drain_one();
-            if (!r.has_value())
+            while (!prod_done.load(std::memory_order_acquire) || writer->stats().queued_leases > 0U)
             {
-                cons_err.fetch_add(1U);
-                break;
+                auto r = writer->drain_one();
+                if (!r.has_value())
+                {
+                    cons_err.fetch_add(1U);
+                    break;
+                }
+                if (!r.value())
+                {
+                    std::this_thread::sleep_for(std::chrono::microseconds(250));
+                }
             }
-            if (!r.value())
-            {
-                std::this_thread::sleep_for(std::chrono::microseconds(250));
-            }
-        }
-    });
+        });
 
     uint32_t dropped = 0U;
     for (uint32_t f = 0; f < k_frames; ++f)
@@ -618,7 +670,8 @@ bool test_daq_streaming_160kbps_repeated_stalls()
     }
     prod_done.store(true, std::memory_order_release);
     consumer.join();
-    CHECK(cons_err.load() == 0U && writer->flush_and_sync() == core::error::ok, "DAQ flush_and_sync");
+    CHECK(cons_err.load() == 0U && writer->flush_and_sync() == core::error::ok,
+          "DAQ flush_and_sync");
     const double secs = std::chrono::duration<double>(steady_clock::now() - t0).count();
 
     (void)pc->invalidate_mount(1U, false);
@@ -696,7 +749,8 @@ bool test_ext4_exfat_fat_fsck_interop(const std::string& tmp_dir)
         CHECK(write_file_img(p.c_str(), mem), "write exFAT img");
         if (::access("/usr/sbin/fsck.exfat", X_OK) == 0)
         {
-            const int rc = std::system(("/usr/sbin/fsck.exfat -n " + p + " >/dev/null 2>&1").c_str());
+            const int rc =
+                std::system(("/usr/sbin/fsck.exfat -n " + p + " >/dev/null 2>&1").c_str());
             std::remove(p.c_str());
             CHECK(rc == 0, "native ARM fsck.exfat -n on Atlas exFAT");
             ran_fsck_exfat = true;
@@ -707,7 +761,8 @@ bool test_ext4_exfat_fat_fsck_interop(const std::string& tmp_dir)
 #if defined(__arm__) || defined(__aarch64__)
             CHECK(false, "/usr/sbin/fsck.exfat required on ARM target");
 #else
-            // Host fallback when exfatprogs is not installed: verify remount + byte-for-byte readback.
+            // Host fallback when exfatprogs is not installed: verify remount + byte-for-byte
+            // readback.
             CHECK(vol.mount(true) == core::error::ok, "exFAT remount RO");
             auto hr = vol.open("/hello_exfat.bin", fs::open_flags::read);
             CHECK(hr.has_value(), "exFAT reopen");
@@ -730,7 +785,8 @@ bool test_ext4_exfat_fat_fsck_interop(const std::string& tmp_dir)
         auto h = vol.open("/vfat_test.txt",
                           fs::open_flags::read | fs::open_flags::write | fs::open_flags::create);
         CHECK(h.has_value(), "FAT open");
-        const std::array<uint8_t, 12> msg{'A', 't', 'l', 'a', 's', '-', 'A', 'R', 'M', 'v', '7', '!'};
+        const std::array<uint8_t, 12> msg{'A', 't', 'l', 'a', 's', '-',
+                                          'A', 'R', 'M', 'v', '7', '!'};
         CHECK(vol.write(h.value(), msg).value() == 12U, "FAT write");
         CHECK(vol.close(h.value()) == core::error::ok, "FAT close");
         CHECK(vol.unmount() == core::error::ok, "FAT unmount");
@@ -742,8 +798,9 @@ bool test_ext4_exfat_fat_fsck_interop(const std::string& tmp_dir)
         CHECK(rc == 0, "native ARM fsck.vfat -n on Atlas FAT");
     }
 
-    std::printf("[ARM-QUAL] PASS: Check 1 Native fsck interop (ext4 e2fsck=0, exFAT %s, FAT fsck.vfat=0)\n",
-                ran_fsck_exfat ? "fsck.exfat=0" : "readback=ok[fsck.exfat absent on host]");
+    std::printf(
+        "[ARM-QUAL] PASS: Check 1 Native fsck interop (ext4 e2fsck=0, exFAT %s, FAT fsck.vfat=0)\n",
+        ran_fsck_exfat ? "fsck.exfat=0" : "readback=ok[fsck.exfat absent on host]");
     return true;
 }
 
@@ -751,9 +808,11 @@ bool test_ext4_jbd2_power_cut_recovery(const std::string& tmp_dir)
 {
     using namespace atlas;
 
-    // 4a. Post-commit power cut (after JBD2 commit sync, before home checkpoint) -> replay restores!
+    // 4a. Post-commit power cut (after JBD2 commit sync, before home checkpoint) -> replay
+    // restores!
     {
-        std::vector<uint8_t> mem(4096U * 512U, 0U); // 2 MiB (1 KiB blocks + 1024-block JBD2 journal)
+        std::vector<uint8_t> mem(4096U * 512U,
+                                 0U); // 2 MiB (1 KiB blocks + 1024-block JBD2 journal)
         sim::span_ram_block_device raw(mem);
         power_cut_block_device pcdev(raw);
 
@@ -771,18 +830,18 @@ bool test_ext4_jbd2_power_cut_recovery(const std::string& tmp_dir)
                       vol.journal_status().valid && !vol.journal_status().dirty,
                   "JBD2 superblock active & clean");
 
-            auto hb = vol.open("/baseline.txt",
-                               fs::open_flags::read | fs::open_flags::write | fs::open_flags::create);
+            auto hb = vol.open("/baseline.txt", fs::open_flags::read | fs::open_flags::write |
+                                                    fs::open_flags::create);
             CHECK(hb.has_value(), "JBD2 open baseline");
             CHECK(vol.write(hb.value(),
                             std::span<const uint8_t>(
                                 reinterpret_cast<const uint8_t*>(base_str.data()), base_str.size()))
-                      .value() == base_str.size(),
+                          .value() == base_str.size(),
                   "JBD2 write baseline");
             CHECK(vol.close(hb.value()) == core::error::ok, "JBD2 close baseline");
 
-            auto hc = vol.open("/committed.txt",
-                               fs::open_flags::read | fs::open_flags::write | fs::open_flags::create);
+            auto hc = vol.open("/committed.txt", fs::open_flags::read | fs::open_flags::write |
+                                                     fs::open_flags::create);
             CHECK(hc.has_value(), "JBD2 open committed");
 
             pcdev.arm(power_cut_block_device::cut_mode::after_jbd2_commit);
@@ -824,16 +883,16 @@ bool test_ext4_jbd2_power_cut_recovery(const std::string& tmp_dir)
             CHECK(hc.has_value(), "JBD2 reopen committed");
             std::array<uint8_t, 128U> buf{};
             const auto r = vol.read(hc.value(), buf);
-            CHECK(r.has_value() &&
-                      std::string(reinterpret_cast<const char*>(buf.data()), r.value()) == commit_str,
+            CHECK(r.has_value() && std::string(reinterpret_cast<const char*>(buf.data()),
+                                               r.value()) == commit_str,
                   "JBD2 replayed committed.txt matches byte-for-byte");
             CHECK(vol.close(hc.value()) == core::error::ok, "JBD2 close committed");
 
             auto hb = vol.open("/baseline.txt", fs::open_flags::read);
             CHECK(hb.has_value(), "JBD2 reopen baseline");
             const auto rb = vol.read(hb.value(), buf);
-            CHECK(rb.has_value() &&
-                      std::string(reinterpret_cast<const char*>(buf.data()), rb.value()) == base_str,
+            CHECK(rb.has_value() && std::string(reinterpret_cast<const char*>(buf.data()),
+                                                rb.value()) == base_str,
                   "JBD2 baseline.txt intact after replay");
             CHECK(vol.close(hb.value()) == core::error::ok, "JBD2 close baseline");
             CHECK(vol.unmount() == core::error::ok, "JBD2 unmount post-replay");
@@ -862,13 +921,13 @@ bool test_ext4_jbd2_power_cut_recovery(const std::string& tmp_dir)
                   "JBD2 mid-tx format_ext4(journal=true)");
             CHECK(vol.mount(false) == core::error::ok, "JBD2 mid-tx mount");
 
-            auto h = vol.open("/keep_me.txt",
-                              fs::open_flags::read | fs::open_flags::write | fs::open_flags::create);
+            auto h = vol.open("/keep_me.txt", fs::open_flags::read | fs::open_flags::write |
+                                                  fs::open_flags::create);
             CHECK(h.has_value(), "JBD2 mid-tx open keep_me");
             CHECK(vol.write(h.value(),
                             std::span<const uint8_t>(
                                 reinterpret_cast<const uint8_t*>(keep_str.data()), keep_str.size()))
-                      .value() == keep_str.size(),
+                          .value() == keep_str.size(),
                   "JBD2 mid-tx write keep_me");
             CHECK(vol.close(h.value()) == core::error::ok, "JBD2 mid-tx close keep_me");
 
@@ -976,8 +1035,7 @@ bool test_async_extent_file_and_bare_metal_daq()
 
         // Immediate cancellation before first poll()
         CHECK(file.start_write(0U, write_buf, false) == core::error::ok, "cancel immediate start");
-        CHECK(file.request_cancel() == core::error::ok && !file.is_active(),
-              "cancel immediate ok");
+        CHECK(file.request_cancel() == core::error::ok && !file.is_active(), "cancel immediate ok");
 
         // Deferred mid-extent cancellation while DMA is in flight
         std::vector<uint8_t> disk_c(256U * 512U, 0x00U);
@@ -1117,7 +1175,8 @@ bool test_async_extent_file_and_bare_metal_daq()
         }
     }
 
-    // 5c. Undersized ring backpressure (queue_full + overrun accounting) & cancellation/safe shutdown
+    // 5c. Undersized ring backpressure (queue_full + overrun accounting) & cancellation/safe
+    // shutdown
     {
         std::vector<uint8_t> disk_mem(512U * 512U, 0x00U);
         sim_async_dma_device dev(disk_mem, 512U, 8U, 200U);
@@ -1207,19 +1266,21 @@ bool test_unrelated_device_stall_isolation()
     double dev_a_ms = 0.0;
     bool dev_a_ok = false;
 
-    std::thread t_stall([&]() {
-        const auto t0 = steady_clock::now();
-        auto h = vfs.open("/devA/stall.bin", fs::open_flags::read);
-        if (h.has_value())
+    std::thread t_stall(
+        [&]()
         {
-            std::array<uint8_t, 512U> out{};
-            auto r = vfs.read(h.value(), out);
-            (void)vfs.close(h.value());
-            dev_a_ok = r.has_value() && r.value() == seed_a.size() && out == seed_a;
-        }
-        dev_a_ms = std::chrono::duration<double, std::milli>(steady_clock::now() - t0).count();
-        dev_a_done.store(true, std::memory_order_release);
-    });
+            const auto t0 = steady_clock::now();
+            auto h = vfs.open("/devA/stall.bin", fs::open_flags::read);
+            if (h.has_value())
+            {
+                std::array<uint8_t, 512U> out{};
+                auto r = vfs.read(h.value(), out);
+                (void)vfs.close(h.value());
+                dev_a_ok = r.has_value() && r.value() == seed_a.size() && out == seed_a;
+            }
+            dev_a_ms = std::chrono::duration<double, std::milli>(steady_clock::now() - t0).count();
+            dev_a_done.store(true, std::memory_order_release);
+        });
     CHECK(stall_a.wait_entered(1000U), "Device A stall entered");
 
     // While Device A is stalled in a 2.5s transaction, run 50 R/W cycles on unrelated Device B

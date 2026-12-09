@@ -17,7 +17,8 @@
 namespace atlas::block
 {
 
-/// Bounded, caller-owned registry mapping logical device names (e.g., "sd0", "flash0") to block devices.
+/// Bounded, caller-owned registry mapping logical device names (e.g., "sd0", "flash0") to block
+/// devices.
 template <std::size_t MaxDevices = 8U, std::size_t MaxNameLen = 31U>
 class device_manager
 {

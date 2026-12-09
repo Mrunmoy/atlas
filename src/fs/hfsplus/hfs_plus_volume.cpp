@@ -832,8 +832,8 @@ std::int32_t hfs_plus_volume::mount()
                     if (hot_tree.read_header(hh) == k_fs_ok && hot_tree.read_node(0) == k_fs_ok)
                     {
                         hot_files_info info{};
-                        decode_hot_files_info(m_arena->hot_files_node_buf.data() + k_bt_header_data_offset,
-                                              info);
+                        decode_hot_files_info(
+                            m_arena->hot_files_node_buf.data() + k_bt_header_data_offset, info);
                         if (info.magic == k_hot_files_info_magic)
                         {
                             if (info.timeleft > 0)
@@ -1389,7 +1389,8 @@ std::int32_t hfs_plus_volume::read(std::int32_t handle, std::uint8_t* buf, std::
         {
             return k_fs_err_invalid;
         }
-        std::memcpy(buf, m_arena->decmpfs_cache.data() + static_cast<std::size_t>(s->position), to_read);
+        std::memcpy(buf, m_arena->decmpfs_cache.data() + static_cast<std::size_t>(s->position),
+                    to_read);
         s->position += to_read;
         if (!m_read_only)
         {
@@ -1605,8 +1606,8 @@ std::int32_t hfs_plus_volume::truncate(std::int32_t handle, std::uint64_t new_si
         std::uint64_t remaining = new_size - old_size;
         while (remaining > 0)
         {
-            const std::uint32_t chunk =
-                (remaining > sizeof(zeros)) ? static_cast<std::uint32_t>(sizeof(zeros))
+            const std::uint32_t chunk = (remaining > sizeof(zeros))
+                                            ? static_cast<std::uint32_t>(sizeof(zeros))
                                             : static_cast<std::uint32_t>(remaining);
             const std::int32_t w = write(handle, zeros, chunk);
             if (w < 0)
@@ -1629,8 +1630,7 @@ std::int32_t hfs_plus_volume::truncate(std::int32_t handle, std::uint64_t new_si
         const std::uint32_t block_size = m_io.block_size();
         const std::uint32_t keep_blocks =
             static_cast<std::uint32_t>((new_size + block_size - 1U) / block_size);
-        const std::uint8_t fork_type =
-            s->resource_fork ? k_fork_type_resource : k_fork_type_data;
+        const std::uint8_t fork_type = s->resource_fork ? k_fork_type_resource : k_fork_type_data;
         const std::uint32_t cnid = s->cnid;
 
         const auto saved_fork = s->fork;
@@ -1781,10 +1781,10 @@ std::int32_t hfs_plus_volume::truncate(std::int32_t handle, std::uint64_t new_si
         // Persist updated fork metadata in the catalog B-tree immediately
         const std::uint32_t upd_parent = s->hard_link ? s->data_parent_cnid : s->parent_cnid;
         const char* upd_name = s->hard_link ? s->data_name.data() : s->name.data();
-        const std::int32_t up = s->resource_fork
-                                    ? m_catalog.update_file_forks(upd_parent, upd_name,
-                                                                  s->companion_fork, &s->fork)
-                                    : m_catalog.update_file_fork(upd_parent, upd_name, s->fork);
+        const std::int32_t up =
+            s->resource_fork
+                ? m_catalog.update_file_forks(upd_parent, upd_name, s->companion_fork, &s->fork)
+                : m_catalog.update_file_fork(upd_parent, upd_name, s->fork);
         if (up != k_fs_ok)
         {
             rollback_shrink();
@@ -1820,10 +1820,10 @@ std::int32_t hfs_plus_volume::truncate(std::int32_t handle, std::uint64_t new_si
     }
     const std::uint32_t upd_parent = s->hard_link ? s->data_parent_cnid : s->parent_cnid;
     const char* upd_name = s->hard_link ? s->data_name.data() : s->name.data();
-    const std::int32_t up = s->resource_fork
-                                ? m_catalog.update_file_forks(upd_parent, upd_name,
-                                                              s->companion_fork, &s->fork)
-                                : m_catalog.update_file_fork(upd_parent, upd_name, s->fork);
+    const std::int32_t up =
+        s->resource_fork
+            ? m_catalog.update_file_forks(upd_parent, upd_name, s->companion_fork, &s->fork)
+            : m_catalog.update_file_fork(upd_parent, upd_name, s->fork);
     if (up != k_fs_ok)
     {
         (void)m_journal.abort();
@@ -4326,11 +4326,10 @@ std::int32_t hfs_plus_volume::load_decmpfs_into_slot(open_slot& slot)
     std::int32_t n = k_fs_err_invalid;
     if (decmpfs_type_is_inline(hdr.compression_type))
     {
-        n = decompress_decmpfs_inline(attr.data(), static_cast<std::uint32_t>(got),
-                                      m_arena->decmpfs_cache.data(),
-                                      static_cast<std::uint32_t>(m_arena->decmpfs_cache.size()),
-                                      m_arena->scratch.data(),
-                                      static_cast<std::uint32_t>(m_arena->scratch.size()));
+        n = decompress_decmpfs_inline(
+            attr.data(), static_cast<std::uint32_t>(got), m_arena->decmpfs_cache.data(),
+            static_cast<std::uint32_t>(m_arena->decmpfs_cache.size()), m_arena->scratch.data(),
+            static_cast<std::uint32_t>(m_arena->scratch.size()));
     }
     else if (decmpfs_type_is_resource(hdr.compression_type))
     {
@@ -4349,11 +4348,11 @@ std::int32_t hfs_plus_volume::load_decmpfs_into_slot(open_slot& slot)
         {
             return rr;
         }
-        n = decompress_decmpfs_resource(hdr.compression_type, hdr.uncompressed_size,
-                                        m_catalog_node_buf.data(), rsrc_len, m_arena->decmpfs_cache.data(),
-                                        static_cast<std::uint32_t>(m_arena->decmpfs_cache.size()),
-                                        m_arena->scratch.data(),
-                                        static_cast<std::uint32_t>(m_arena->scratch.size()));
+        n = decompress_decmpfs_resource(
+            hdr.compression_type, hdr.uncompressed_size, m_catalog_node_buf.data(), rsrc_len,
+            m_arena->decmpfs_cache.data(),
+            static_cast<std::uint32_t>(m_arena->decmpfs_cache.size()), m_arena->scratch.data(),
+            static_cast<std::uint32_t>(m_arena->scratch.size()));
     }
     if (n < 0)
     {

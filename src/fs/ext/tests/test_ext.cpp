@@ -7,6 +7,8 @@
 #include "atlas/sim/ram_block_device.hpp"
 
 #include <gtest/gtest.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #include <array>
 #include <cstdio>
@@ -14,8 +16,6 @@
 #include <cstring>
 #include <fstream>
 #include <string>
-#include <sys/wait.h>
-#include <unistd.h>
 #include <vector>
 
 namespace
@@ -77,8 +77,7 @@ CmdResult run_cmd(const std::string& cmd)
 
 bool has_e2fsprogs()
 {
-    return (::access("/usr/sbin/mke2fs", X_OK) == 0 &&
-            ::access("/usr/sbin/e2fsck", X_OK) == 0 &&
+    return (::access("/usr/sbin/mke2fs", X_OK) == 0 && ::access("/usr/sbin/e2fsck", X_OK) == 0 &&
             ::access("/usr/sbin/debugfs", X_OK) == 0);
 }
 
@@ -130,9 +129,9 @@ TEST_F(ExtRamTest, FileReadWriteSeekTellTruncate)
     ASSERT_TRUE(h.has_value());
 
     const char msg[] = "Hello Atlas ext2!";
-    const auto w = vol.write(
-        h.value(),
-        std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(msg), sizeof(msg) - 1U));
+    const auto w =
+        vol.write(h.value(), std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(msg),
+                                                      sizeof(msg) - 1U));
     ASSERT_TRUE(w.has_value());
     EXPECT_EQ(w.value(), sizeof(msg) - 1U);
 
@@ -302,10 +301,10 @@ TEST_F(ExtRamTest, SymlinksFastAndSlowAndHardLinks)
                       fs::open_flags::read | fs::open_flags::write | fs::open_flags::create);
     ASSERT_TRUE(h.has_value());
     const char payload[] = "link-target-data";
-    ASSERT_TRUE(vol.write(h.value(), std::span<const uint8_t>(
-                                         reinterpret_cast<const uint8_t*>(payload),
-                                         sizeof(payload) - 1U))
-                    .has_value());
+    ASSERT_TRUE(
+        vol.write(h.value(), std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(payload),
+                                                      sizeof(payload) - 1U))
+            .has_value());
     ASSERT_EQ(vol.close(h.value()), core::error::ok);
 
     // Fast symlink (<= 60 bytes)
@@ -443,10 +442,10 @@ TEST(ExtInteropTest, AtlasFormattedExt2PassesE2fsckAndDebugfs)
                            fs::open_flags::read | fs::open_flags::write | fs::open_flags::create);
         ASSERT_TRUE(h1.has_value());
         const std::string text = "Atlas Native ext2 Interop Verified!";
-        ASSERT_TRUE(vol.write(h1.value(),
-                              std::span<const uint8_t>(
-                                  reinterpret_cast<const uint8_t*>(text.data()), text.size()))
-                        .has_value());
+        ASSERT_TRUE(
+            vol.write(h1.value(), std::span<const uint8_t>(
+                                      reinterpret_cast<const uint8_t*>(text.data()), text.size()))
+                .has_value());
         ASSERT_EQ(vol.close(h1.value()), core::error::ok);
 
         // Indirect-block file (80 KiB)
@@ -459,8 +458,10 @@ TEST(ExtInteropTest, AtlasFormattedExt2PassesE2fsckAndDebugfs)
 
         // Symlinks (fast + slow) and hardlink
         ASSERT_EQ(vol.symlink("/docs/readme.txt", "/link_readme"), core::error::ok);
-        ASSERT_EQ(vol.symlink("/docs/nested/very_long_symlink_target_name_exceeding_60_bytes_for_slow_symlink_test.txt",
-                              "/slow_sym"),
+        ASSERT_EQ(vol.symlink(
+                      "/docs/nested/"
+                      "very_long_symlink_target_name_exceeding_60_bytes_for_slow_symlink_test.txt",
+                      "/slow_sym"),
                   core::error::ok);
         ASSERT_EQ(vol.link("/docs/readme.txt", "/hard_readme"), core::error::ok);
 
@@ -511,11 +512,10 @@ TEST(ExtInteropTest, Mke2fsExt2ReadModifyAndVerifyWithE2fsck)
                       img.path)
                   .exit_code,
               0);
-    ASSERT_EQ(
-        run_cmd("/usr/sbin/debugfs -w -R 'symlink /from_linux/sym /from_linux/hello.txt' " +
-                img.path)
-            .exit_code,
-        0);
+    ASSERT_EQ(run_cmd("/usr/sbin/debugfs -w -R 'symlink /from_linux/sym /from_linux/hello.txt' " +
+                      img.path)
+                  .exit_code,
+              0);
 
     // Mount RW with Atlas, verify reading Linux-created data, then mutate
     {
@@ -545,10 +545,10 @@ TEST(ExtInteropTest, Mke2fsExt2ReadModifyAndVerifyWithE2fsck)
                            fs::open_flags::read | fs::open_flags::write | fs::open_flags::create);
         ASSERT_TRUE(hw.has_value());
         const char msg[] = "Written by Atlas onto mke2fs ext2";
-        ASSERT_TRUE(vol.write(hw.value(),
-                              std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(msg),
-                                                       sizeof(msg) - 1U))
-                        .has_value());
+        ASSERT_TRUE(
+            vol.write(hw.value(), std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(msg),
+                                                           sizeof(msg) - 1U))
+                .has_value());
         ASSERT_EQ(vol.close(hw.value()), core::error::ok);
         ASSERT_EQ(vol.link("/from_linux/hello.txt", "/from_atlas/hard_hello.txt"), core::error::ok);
 
@@ -595,18 +595,18 @@ TEST(ExtInteropTest, Mke2fsExt4ReadOnlyExtentsCrc32cAndJbd2)
     }
 
     ASSERT_EQ(run_cmd("/usr/sbin/debugfs -w -R 'mkdir /ext4dir' " + img.path).exit_code, 0);
-    ASSERT_EQ(run_cmd("/usr/sbin/debugfs -w -R 'write " + src_small.path +
-                      " /ext4dir/small.txt' " + img.path)
-                  .exit_code,
-              0);
-    ASSERT_EQ(run_cmd("/usr/sbin/debugfs -w -R 'write " + src_large.path +
-                      " /ext4dir/large.bin' " + img.path)
-                  .exit_code,
-              0);
-    ASSERT_EQ(run_cmd("/usr/sbin/debugfs -w -R 'symlink /ext4dir/sym /ext4dir/small.txt' " +
+    ASSERT_EQ(run_cmd("/usr/sbin/debugfs -w -R 'write " + src_small.path + " /ext4dir/small.txt' " +
                       img.path)
                   .exit_code,
               0);
+    ASSERT_EQ(run_cmd("/usr/sbin/debugfs -w -R 'write " + src_large.path + " /ext4dir/large.bin' " +
+                      img.path)
+                  .exit_code,
+              0);
+    ASSERT_EQ(
+        run_cmd("/usr/sbin/debugfs -w -R 'symlink /ext4dir/sym /ext4dir/small.txt' " + img.path)
+            .exit_code,
+        0);
 
     // 1. Verify RO mount succeeds with CRC32c + JBD2 + extents and refuses mutations
     {
@@ -810,9 +810,9 @@ TEST_F(ExtRamTest, SparseTripleIndirectBlockWriteReadAndReclaim)
 
 TEST(ExtMultiGroupTest, BackupSuperblockValidationDetectsCorruption)
 {
-    // 10 MiB with 1 KiB blocks? No, >= 4 MiB uses 4 KiB blocks (32768 blocks/group = 128 MiB/group).
-    // Use 3.5 MiB (< 4 MiB) -> 1 KiB blocks (8192 blocks/group = 8 MiB/group), so let's use
-    // file_block_device with 140 MiB sparse file -> 2 block groups with 4 KiB blocks!
+    // 10 MiB with 1 KiB blocks? No, >= 4 MiB uses 4 KiB blocks (32768 blocks/group = 128
+    // MiB/group). Use 3.5 MiB (< 4 MiB) -> 1 KiB blocks (8192 blocks/group = 8 MiB/group), so let's
+    // use file_block_device with 140 MiB sparse file -> 2 block groups with 4 KiB blocks!
     TempFile img("atlas_multigroup");
     ASSERT_FALSE(img.path.empty());
 
@@ -824,9 +824,8 @@ TEST(ExtMultiGroupTest, BackupSuperblockValidationDetectsCorruption)
     ASSERT_EQ(vol.format(partition::destructive_authorization::authorize()), core::error::ok);
     ASSERT_EQ(vol.mount(false), core::error::ok);
     EXPECT_GE(vol.block_group_count(), 2U);
-    const uint64_t backup_blk =
-        static_cast<uint64_t>(vol.get_superblock().first_data_block) +
-        static_cast<uint64_t>(vol.get_superblock().blocks_per_group);
+    const uint64_t backup_blk = static_cast<uint64_t>(vol.get_superblock().first_data_block) +
+                                static_cast<uint64_t>(vol.get_superblock().blocks_per_group);
     const uint32_t bsz = vol.get_superblock().block_size();
     ASSERT_EQ(vol.unmount(), core::error::ok);
 
@@ -875,17 +874,19 @@ TEST(ExtInteropTest, Ext4Depth1ExtentTreeTraversal)
     ASSERT_GT(blk_data_0, 0U);
     ASSERT_GT(blk_data_1, 0U);
 
-    // Write known patterns into blk_data_0 (logical block 0) and blk_data_1 (logical block 2; block 1 is a hole!)
+    // Write known patterns into blk_data_0 (logical block 0) and blk_data_1 (logical block 2; block
+    // 1 is a hole!)
     std::memset(storage.data() + static_cast<std::size_t>(blk_data_0) * 1024U, 0xA1, 1024U);
     std::memset(storage.data() + static_cast<std::size_t>(blk_data_1) * 1024U, 0xB2, 1024U);
 
-    // Build depth-0 leaf extent block in blk_idx_node with 2 extents: [lblock 0 -> blk_data_0], [lblock 2 -> blk_data_1]
+    // Build depth-0 leaf extent block in blk_idx_node with 2 extents: [lblock 0 -> blk_data_0],
+    // [lblock 2 -> blk_data_1]
     uint8_t* leaf_blk = storage.data() + static_cast<std::size_t>(blk_idx_node) * 1024U;
     std::memset(leaf_blk, 0, 1024U);
     (void)core::store_le16(std::span<uint8_t>(leaf_blk, 1024U), 0U, ext::k_extent_magic);
-    (void)core::store_le16(std::span<uint8_t>(leaf_blk, 1024U), 2U, 2U);   // eh_entries = 2
-    (void)core::store_le16(std::span<uint8_t>(leaf_blk, 1024U), 4U, 84U);  // eh_max
-    (void)core::store_le16(std::span<uint8_t>(leaf_blk, 1024U), 6U, 0U);   // eh_depth = 0
+    (void)core::store_le16(std::span<uint8_t>(leaf_blk, 1024U), 2U, 2U);  // eh_entries = 2
+    (void)core::store_le16(std::span<uint8_t>(leaf_blk, 1024U), 4U, 84U); // eh_max
+    (void)core::store_le16(std::span<uint8_t>(leaf_blk, 1024U), 6U, 0U);  // eh_depth = 0
     // Leaf 0: lblock 0, len 1, phys blk_data_0
     (void)core::store_le32(std::span<uint8_t>(leaf_blk, 1024U), 12U, 0U);
     (void)core::store_le16(std::span<uint8_t>(leaf_blk, 1024U), 16U, 1U);
@@ -989,18 +990,17 @@ TEST_F(Ext4RamTest, FormatExt4AndExtentCoalescing)
 
     // Inspect on-disk inode extent header: depth == 0, entries == 1, len == 32 (coalesced!)
     const uint32_t it_block = core::read_le32_unchecked(storage.data() + 2U * 1024U + 8U);
-    const std::size_t ino_off =
-        static_cast<std::size_t>(it_block) * 1024U +
-        static_cast<std::size_t>(ino_num - 1U) * ext::k_inode_size_ext4;
+    const std::size_t ino_off = static_cast<std::size_t>(it_block) * 1024U +
+                                static_cast<std::size_t>(ino_num - 1U) * ext::k_inode_size_ext4;
     ext::extent_header eh{};
-    ASSERT_TRUE(ext::parse_extent_header(std::span<const uint8_t>(storage.data() + ino_off + 0x28U, 12U),
-                                         eh));
+    ASSERT_TRUE(ext::parse_extent_header(
+        std::span<const uint8_t>(storage.data() + ino_off + 0x28U, 12U), eh));
     EXPECT_EQ(eh.magic, ext::k_extent_magic);
     EXPECT_EQ(eh.depth, 0U);
     EXPECT_EQ(eh.entries, 1U);
     ext::extent_leaf leaf{};
-    ASSERT_TRUE(ext::parse_extent_leaf(std::span<const uint8_t>(storage.data() + ino_off + 0x34U, 12U),
-                                       leaf));
+    ASSERT_TRUE(ext::parse_extent_leaf(
+        std::span<const uint8_t>(storage.data() + ino_off + 0x34U, 12U), leaf));
     EXPECT_EQ(leaf.block, 0U);
     EXPECT_EQ(leaf.len, 32U);
 }
@@ -1054,7 +1054,8 @@ TEST_F(Ext4RamTest, ExtentTreeDepth1GrowthLeafSplitAndFullReclaim)
 
     // Partial truncate to half (keeps first 50 extents, frees second leaf block!)
     ASSERT_EQ(vol.truncate(h.value(), static_cast<uint64_t>(100U) * 1024U), core::error::ok);
-    ASSERT_TRUE(vol.seek(h.value(), static_cast<int64_t>(98U) * 1024, fs::seek_origin::set).has_value());
+    ASSERT_TRUE(
+        vol.seek(h.value(), static_cast<int64_t>(98U) * 1024, fs::seek_origin::set).has_value());
     std::array<uint8_t, 16U> check_kept{};
     ASSERT_TRUE(vol.read(h.value(), check_kept).has_value());
     EXPECT_EQ(check_kept[0], 50U);
@@ -1074,9 +1075,8 @@ namespace
 
 uint64_t debugfs_bmap(const std::string& img_path, const std::string& spec, uint32_t lblock)
 {
-    const auto out =
-        run_cmd("/usr/sbin/debugfs -R 'bmap " + spec + " " + std::to_string(lblock) + "' " +
-                img_path);
+    const auto out = run_cmd("/usr/sbin/debugfs -R 'bmap " + spec + " " + std::to_string(lblock) +
+                             "' " + img_path);
     if (out.exit_code != 0)
     {
         return 0U;
@@ -1116,7 +1116,8 @@ TEST(ExtInteropTest, AtlasFormattedExt4PassesE2fsckAndDebugfs)
 
         ext::ext_arena arena{};
         ext::ext_volume vol(fdev, arena);
-        ASSERT_EQ(vol.format_ext4(partition::destructive_authorization::authorize()), core::error::ok);
+        ASSERT_EQ(vol.format_ext4(partition::destructive_authorization::authorize()),
+                  core::error::ok);
         ASSERT_EQ(vol.mount(false), core::error::ok);
         const uint32_t bsz = vol.get_superblock().block_size();
 
@@ -1128,10 +1129,10 @@ TEST(ExtInteropTest, AtlasFormattedExt4PassesE2fsckAndDebugfs)
                            fs::open_flags::read | fs::open_flags::write | fs::open_flags::create);
         ASSERT_TRUE(h1.has_value());
         const std::string text = "Atlas Native ext4 RW Interop Verified!";
-        ASSERT_TRUE(vol.write(h1.value(),
-                              std::span<const uint8_t>(
-                                  reinterpret_cast<const uint8_t*>(text.data()), text.size()))
-                        .has_value());
+        ASSERT_TRUE(
+            vol.write(h1.value(), std::span<const uint8_t>(
+                                      reinterpret_cast<const uint8_t*>(text.data()), text.size()))
+                .has_value());
         ASSERT_EQ(vol.close(h1.value()), core::error::ok);
 
         // Multi-extent file (>4 non-contiguous extents forcing depth-1 extent tree + CRC32c tail!)
@@ -1161,9 +1162,12 @@ TEST(ExtInteropTest, AtlasFormattedExt4PassesE2fsckAndDebugfs)
 
         // Symlinks (fast + slow) and hardlink
         ASSERT_EQ(vol.symlink("/docs/readme.txt", "/link_readme"), core::error::ok);
-        ASSERT_EQ(vol.symlink("/docs/nested/very_long_ext4_symlink_target_exceeding_60_bytes_for_extent_symlink_test.txt",
-                              "/slow_sym"),
-                  core::error::ok);
+        ASSERT_EQ(
+            vol.symlink(
+                "/docs/nested/"
+                "very_long_ext4_symlink_target_exceeding_60_bytes_for_extent_symlink_test.txt",
+                "/slow_sym"),
+            core::error::ok);
         ASSERT_EQ(vol.link("/docs/readme.txt", "/hard_readme"), core::error::ok);
 
         ASSERT_EQ(vol.unmount(), core::error::ok);
@@ -1206,12 +1210,12 @@ TEST(ExtInteropTest, Mke2fsExt4ReadModifyTruncateUnlinkAndVerifyWithE2fsck)
         ofs.write(linux_payload.data(), static_cast<std::streamsize>(linux_payload.size()));
     }
     ASSERT_EQ(run_cmd("/usr/sbin/debugfs -w -R 'mkdir /linux_dir' " + img.path).exit_code, 0);
-    ASSERT_EQ(run_cmd("/usr/sbin/debugfs -w -R 'write " + src.path +
-                      " /linux_dir/to_trunc.bin' " + img.path)
+    ASSERT_EQ(run_cmd("/usr/sbin/debugfs -w -R 'write " + src.path + " /linux_dir/to_trunc.bin' " +
+                      img.path)
                   .exit_code,
               0);
-    ASSERT_EQ(run_cmd("/usr/sbin/debugfs -w -R 'write " + src.path +
-                      " /linux_dir/to_unlink.bin' " + img.path)
+    ASSERT_EQ(run_cmd("/usr/sbin/debugfs -w -R 'write " + src.path + " /linux_dir/to_unlink.bin' " +
+                      img.path)
                   .exit_code,
               0);
 
@@ -1239,15 +1243,17 @@ TEST(ExtInteropTest, Mke2fsExt4ReadModifyTruncateUnlinkAndVerifyWithE2fsck)
         ASSERT_TRUE(hm.has_value());
         for (uint32_t e = 0U; e < 8U; ++e)
         {
-            ASSERT_TRUE(vol.seek(hm.value(), static_cast<int64_t>(e * 2U) * 4096, fs::seek_origin::set)
-                            .has_value());
+            ASSERT_TRUE(
+                vol.seek(hm.value(), static_cast<int64_t>(e * 2U) * 4096, fs::seek_origin::set)
+                    .has_value());
             std::array<uint8_t, 64U> blk{};
             blk.fill(static_cast<uint8_t>(0x40U + e));
             ASSERT_TRUE(vol.write(hm.value(), blk).has_value());
         }
         ASSERT_EQ(vol.close(hm.value()), core::error::ok);
 
-        ASSERT_EQ(vol.link("/linux_dir/to_trunc.bin", "/atlas_ext4/hard_trunc.bin"), core::error::ok);
+        ASSERT_EQ(vol.link("/linux_dir/to_trunc.bin", "/atlas_ext4/hard_trunc.bin"),
+                  core::error::ok);
         ASSERT_EQ(vol.symlink("/atlas_ext4/depth1.bin", "/atlas_ext4/sym_depth1"), core::error::ok);
 
         ASSERT_EQ(vol.unmount(), core::error::ok);
@@ -1279,14 +1285,14 @@ TEST(ExtInteropTest, Jbd2JournalReplayCommitsSkipsRevokedAndPassesE2fsck)
         ext::ext_volume vol(fdev, arena);
         ASSERT_EQ(vol.mount(false), core::error::ok);
 
-        auto write_file = [&](const char* path, std::string_view content) {
-            auto h = vol.open(path,
-                              fs::open_flags::read | fs::open_flags::write | fs::open_flags::create);
+        auto write_file = [&](const char* path, std::string_view content)
+        {
+            auto h = vol.open(path, fs::open_flags::read | fs::open_flags::write |
+                                        fs::open_flags::create);
             ASSERT_TRUE(h.has_value());
-            ASSERT_TRUE(vol.write(h.value(),
-                                  std::span<const uint8_t>(
-                                      reinterpret_cast<const uint8_t*>(content.data()),
-                                      content.size()))
+            ASSERT_TRUE(vol.write(h.value(), std::span<const uint8_t>(
+                                                 reinterpret_cast<const uint8_t*>(content.data()),
+                                                 content.size()))
                             .has_value());
             ASSERT_EQ(vol.close(h.value()), core::error::ok);
         };
@@ -1328,13 +1334,13 @@ TEST(ExtInteropTest, Jbd2JournalReplayCommitsSkipsRevokedAndPassesE2fsck)
         constexpr uint32_t spb = bsz / 512U;
         constexpr uint32_t tx_seq = 1U;
 
-        auto read_fs_blk = [&](uint64_t blk, std::vector<uint8_t>& out) {
+        auto read_fs_blk = [&](uint64_t blk, std::vector<uint8_t>& out)
+        {
             out.assign(bsz, 0U);
             ASSERT_EQ(fdev.read_sectors(blk * spb, spb, out), core::error::ok);
         };
-        auto write_fs_blk = [&](uint64_t blk, const std::vector<uint8_t>& data) {
-            ASSERT_EQ(fdev.write_sectors(blk * spb, spb, data), core::error::ok);
-        };
+        auto write_fs_blk = [&](uint64_t blk, const std::vector<uint8_t>& data)
+        { ASSERT_EQ(fdev.write_sectors(blk * spb, spb, data), core::error::ok); };
 
         std::vector<uint8_t> jsb;
         read_fs_blk(jblks[0], jsb);
@@ -1351,7 +1357,8 @@ TEST(ExtInteropTest, Jbd2JournalReplayCommitsSkipsRevokedAndPassesE2fsck)
         const uint32_t j_seed =
             ext::crc32c_raw(~uint32_t{0U}, std::span<const uint8_t>(jsb.data() + 0x30U, 16U));
 
-        auto calc_data_csum = [&](const std::vector<uint8_t>& dblk) -> uint32_t {
+        auto calc_data_csum = [&](const std::vector<uint8_t>& dblk) -> uint32_t
+        {
             uint8_t be_seq[4]{};
             (void)core::store_be32(be_seq, 0U, tx_seq);
             uint32_t c = ext::crc32c_raw(j_seed, be_seq);
@@ -1381,7 +1388,8 @@ TEST(ExtInteropTest, Jbd2JournalReplayCommitsSkipsRevokedAndPassesE2fsck)
         (void)core::store_be32(desc, 0U, ext::k_jbd2_magic);
         (void)core::store_be32(desc, 4U, ext::jbd2::blocktype_descriptor);
         (void)core::store_be32(desc, 8U, tx_seq);
-        auto write_tag3 = [&](std::size_t off, uint64_t fs_blk, uint32_t flags, uint32_t csum) {
+        auto write_tag3 = [&](std::size_t off, uint64_t fs_blk, uint32_t flags, uint32_t csum)
+        {
             (void)core::store_be32(desc, off + 0U, static_cast<uint32_t>(fs_blk & 0xFFFFFFFFU));
             (void)core::store_be32(desc, off + 4U, flags);
             (void)core::store_be32(desc, off + 8U, static_cast<uint32_t>(fs_blk >> 32U));
@@ -1389,8 +1397,7 @@ TEST(ExtInteropTest, Jbd2JournalReplayCommitsSkipsRevokedAndPassesE2fsck)
         };
         write_tag3(12U, blk_journaled, ext::jbd2::flag_same_uuid, calc_data_csum(d_journaled));
         write_tag3(28U, blk_revoked, ext::jbd2::flag_same_uuid, calc_data_csum(d_revoked));
-        write_tag3(44U,
-                   blk_escaped,
+        write_tag3(44U, blk_escaped,
                    ext::jbd2::flag_same_uuid | ext::jbd2::flag_escape | ext::jbd2::flag_last_tag,
                    calc_data_csum(d_escaped));
         const uint32_t desc_tail_csum = ext::crc32c_raw(j_seed, desc);
@@ -1441,7 +1448,8 @@ TEST(ExtInteropTest, Jbd2JournalReplayCommitsSkipsRevokedAndPassesE2fsck)
         EXPECT_EQ(vol.journal_status().start, 0U);
         EXPECT_EQ(vol.get_superblock().feature_incompat & ext::incompat_flags::recover, 0U);
 
-        auto read_file_str = [&](const char* path) -> std::string {
+        auto read_file_str = [&](const char* path) -> std::string
+        {
             auto h = vol.open(path, fs::open_flags::read);
             EXPECT_TRUE(h.has_value());
             if (!h.has_value())
@@ -1452,7 +1460,8 @@ TEST(ExtInteropTest, Jbd2JournalReplayCommitsSkipsRevokedAndPassesE2fsck)
             const auto r = vol.read(h.value(), buf);
             EXPECT_TRUE(r.has_value());
             (void)vol.close(h.value());
-            return std::string(reinterpret_cast<const char*>(buf.data()), r.has_value() ? r.value() : 0U);
+            return std::string(reinterpret_cast<const char*>(buf.data()),
+                               r.has_value() ? r.value() : 0U);
         };
 
         EXPECT_EQ(read_file_str("/journaled.txt"), "REPLAYED_BY_ATLAS_JBD2!!!");
@@ -1531,7 +1540,8 @@ public:
     enum class cut_mode : uint8_t
     {
         none = 0U,
-        /// Allow JBD2_COMMIT_BLOCK (and its sync) to hit disk, then cut power before home checkpoint.
+        /// Allow JBD2_COMMIT_BLOCK (and its sync) to hit disk, then cut power before home
+        /// checkpoint.
         after_jbd2_commit = 1U,
         /// Allow JBD2_DESCRIPTOR_BLOCK + 1 journaled block, then cut power before commit.
         after_jbd2_descriptor_and_one_block = 2U,
@@ -1565,21 +1575,31 @@ public:
         m_blocks_after_descriptor = 0U;
     }
 
-    [[nodiscard]] bool power_was_cut() const noexcept { return m_power_cut; }
-    [[nodiscard]] uint32_t commit_blocks_written() const noexcept { return m_commit_blocks_written; }
+    [[nodiscard]] bool power_was_cut() const noexcept
+    {
+        return m_power_cut;
+    }
+    [[nodiscard]] uint32_t commit_blocks_written() const noexcept
+    {
+        return m_commit_blocks_written;
+    }
 
-    [[nodiscard]] block::block_device_info info() const noexcept override { return m_inner.info(); }
-    [[nodiscard]] bool is_present() const noexcept override { return m_inner.is_present(); }
+    [[nodiscard]] block::block_device_info info() const noexcept override
+    {
+        return m_inner.info();
+    }
+    [[nodiscard]] bool is_present() const noexcept override
+    {
+        return m_inner.is_present();
+    }
 
-    [[nodiscard]] core::error read_sectors(uint64_t lba,
-                                           uint32_t count,
+    [[nodiscard]] core::error read_sectors(uint64_t lba, uint32_t count,
                                            std::span<uint8_t> out) noexcept override
     {
         return m_inner.read_sectors(lba, count, out);
     }
 
-    [[nodiscard]] core::error write_sectors(uint64_t lba,
-                                            uint32_t count,
+    [[nodiscard]] core::error write_sectors(uint64_t lba, uint32_t count,
                                             std::span<const uint8_t> data) noexcept override
     {
         if (m_power_cut)
@@ -1713,8 +1733,8 @@ TEST(ExtJbd2WriteTest, FormatExt4WithJournalMultiFileCrudPassesE2fsck)
         ASSERT_TRUE(h1.has_value());
         const std::string cfg = "journaled=true\nmode=metadata_ordered\n";
         ASSERT_TRUE(vol.write(h1.value(),
-                              std::span<const uint8_t>(
-                                  reinterpret_cast<const uint8_t*>(cfg.data()), cfg.size()))
+                              std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(cfg.data()),
+                                                       cfg.size()))
                         .has_value());
         ASSERT_EQ(vol.sync_file(h1.value()), core::error::ok);
         ASSERT_EQ(vol.close(h1.value()), core::error::ok);
@@ -1733,8 +1753,8 @@ TEST(ExtJbd2WriteTest, FormatExt4WithJournalMultiFileCrudPassesE2fsck)
         auto h3 = vol.open("/app/ephemeral.tmp",
                            fs::open_flags::read | fs::open_flags::write | fs::open_flags::create);
         ASSERT_TRUE(h3.has_value());
-        ASSERT_TRUE(vol.write(h3.value(), std::span<const uint8_t>(payload.data(), bsz))
-                        .has_value());
+        ASSERT_TRUE(
+            vol.write(h3.value(), std::span<const uint8_t>(payload.data(), bsz)).has_value());
         ASSERT_EQ(vol.close(h3.value()), core::error::ok);
         ASSERT_EQ(vol.unlink("/app/ephemeral.tmp"), core::error::ok);
 
@@ -1754,9 +1774,9 @@ TEST(ExtJbd2WriteTest, FormatExt4WithJournalMultiFileCrudPassesE2fsck)
 
         // Verify with real e2fsck -f -n (0 errors required!)
         const auto fsck = run_cmd("/usr/sbin/e2fsck -f -n " + img.path);
-        EXPECT_EQ(fsck.exit_code, 0) << "e2fsck failed for " << img_mb
-                                     << " MiB journaled ext4 image:\n"
-                                     << fsck.output;
+        EXPECT_EQ(fsck.exit_code, 0)
+            << "e2fsck failed for " << img_mb << " MiB journaled ext4 image:\n"
+            << fsck.output;
     }
 }
 
@@ -1788,10 +1808,10 @@ TEST(ExtJbd2WriteTest, CrashAfterJbd2CommitBeforeCheckpointRecoversAndPassesE2fs
                           fs::open_flags::read | fs::open_flags::write | fs::open_flags::create);
         ASSERT_TRUE(h.has_value());
         const std::string base = "BASELINE_CONTENT_OK";
-        ASSERT_TRUE(vol.write(h.value(),
-                              std::span<const uint8_t>(
-                                  reinterpret_cast<const uint8_t*>(base.data()), base.size()))
-                        .has_value());
+        ASSERT_TRUE(
+            vol.write(h.value(), std::span<const uint8_t>(
+                                     reinterpret_cast<const uint8_t*>(base.data()), base.size()))
+                .has_value());
         ASSERT_EQ(vol.close(h.value()), core::error::ok);
 
         // Pre-create target file, then arm power cut AFTER JBD2 commit on write()!
@@ -1830,7 +1850,8 @@ TEST(ExtJbd2WriteTest, CrashAfterJbd2CommitBeforeCheckpointRecoversAndPassesE2fs
         ASSERT_EQ(vol.unmount(), core::error::ok);
     }
 
-    // 3. Remount RW in Atlas -> replay_journal() replays committed transaction & restores exact state!
+    // 3. Remount RW in Atlas -> replay_journal() replays committed transaction & restores exact
+    // state!
     {
         ext::ext_arena arena{};
         ext::ext_volume vol(pcdev, arena);
@@ -1874,9 +1895,8 @@ TEST(ExtJbd2WriteTest, CrashMidTransactionBeforeCommitDiscardsTxAndPassesE2fsck)
         GTEST_SKIP() << "e2fsprogs not available";
     }
 
-    for (const auto mode :
-         {PowerCutBlockDevice::cut_mode::after_jbd2_descriptor_and_one_block,
-          PowerCutBlockDevice::cut_mode::torn_jbd2_descriptor})
+    for (const auto mode : {PowerCutBlockDevice::cut_mode::after_jbd2_descriptor_and_one_block,
+                            PowerCutBlockDevice::cut_mode::torn_jbd2_descriptor})
     {
         TempFile img("atlas_ext4_jbd2_case_b");
         ASSERT_FALSE(img.path.empty());
@@ -1894,9 +1914,8 @@ TEST(ExtJbd2WriteTest, CrashMidTransactionBeforeCommitDiscardsTxAndPassesE2fsck)
                       core::error::ok);
             ASSERT_EQ(vol.mount(false), core::error::ok);
 
-            auto h = vol.open("/keep_me.txt",
-                              fs::open_flags::read | fs::open_flags::write |
-                                  fs::open_flags::create);
+            auto h = vol.open("/keep_me.txt", fs::open_flags::read | fs::open_flags::write |
+                                                  fs::open_flags::create);
             ASSERT_TRUE(h.has_value());
             const std::string base = "MUST_SURVIVE_UNCOMMITTED_CRASH";
             ASSERT_TRUE(vol.write(h.value(),

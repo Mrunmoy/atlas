@@ -34,8 +34,8 @@ public:
     }
 
     template <typename... Args>
-    [[nodiscard]] error emplace_back(Args&&... args) noexcept(
-        std::is_nothrow_constructible_v<T, Args...>)
+    [[nodiscard]] error
+    emplace_back(Args&&... args) noexcept(std::is_nothrow_constructible_v<T, Args...>)
     {
         if (m_size >= Capacity)
         {

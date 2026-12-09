@@ -48,8 +48,7 @@ public:
                                                  std::span<uint8_t> out) noexcept override;
     [[nodiscard]] core::result<std::size_t> write(fs::backend_handle h,
                                                   std::span<const uint8_t> data) noexcept override;
-    [[nodiscard]] core::result<uint64_t> seek(fs::backend_handle h,
-                                              int64_t offset,
+    [[nodiscard]] core::result<uint64_t> seek(fs::backend_handle h, int64_t offset,
                                               fs::seek_origin origin) noexcept override;
     [[nodiscard]] core::result<uint64_t> tell(fs::backend_handle h) noexcept override;
     [[nodiscard]] core::error truncate(fs::backend_handle h, uint64_t new_size) noexcept override;
@@ -164,41 +163,29 @@ private:
     [[nodiscard]] core::error fat_write(uint32_t cluster, uint32_t value) noexcept;
     [[nodiscard]] core::error alloc_cluster(uint32_t& out_cluster) noexcept;
     [[nodiscard]] core::error free_chain(uint32_t cluster) noexcept;
-    [[nodiscard]] core::error find_in_dir(uint32_t cluster,
-                                          const uint8_t* fat_name,
-                                          uint32_t& out_sector,
-                                          uint32_t& out_offset,
+    [[nodiscard]] core::error find_in_dir(uint32_t cluster, const uint8_t* fat_name,
+                                          uint32_t& out_sector, uint32_t& out_offset,
                                           uint8_t* out_entry) noexcept;
-    [[nodiscard]] core::error find_in_dir_name(uint32_t cluster,
-                                               std::string_view name,
+    [[nodiscard]] core::error find_in_dir_name(uint32_t cluster, std::string_view name,
                                                dir_match& out) noexcept;
-    [[nodiscard]] core::error find_free_slots(uint32_t cluster,
-                                              uint32_t count,
+    [[nodiscard]] core::error find_free_slots(uint32_t cluster, uint32_t count,
                                               std::span<dir_slot_loc> out_slots) noexcept;
-    [[nodiscard]] core::error generate_short_alias(uint32_t cluster,
-                                                   std::string_view name,
+    [[nodiscard]] core::error generate_short_alias(uint32_t cluster, std::string_view name,
                                                    uint8_t out_short[11]) noexcept;
-    [[nodiscard]] core::error create_dir_entry(uint32_t cluster,
-                                               std::string_view name,
-                                               uint8_t attr,
-                                               uint32_t first_cluster,
-                                               uint32_t file_size,
-                                               uint32_t& out_sector,
+    [[nodiscard]] core::error create_dir_entry(uint32_t cluster, std::string_view name,
+                                               uint8_t attr, uint32_t first_cluster,
+                                               uint32_t file_size, uint32_t& out_sector,
                                                uint32_t& out_offset,
                                                uint8_t* out_short_entry = nullptr) noexcept;
     [[nodiscard]] core::error delete_dir_match(const dir_match& match) noexcept;
-    [[nodiscard]] core::error find_free_entry(uint32_t cluster,
-                                              uint32_t& out_sector,
+    [[nodiscard]] core::error find_free_entry(uint32_t cluster, uint32_t& out_sector,
                                               uint32_t& out_offset) noexcept;
-    [[nodiscard]] core::error write_dir_entry(uint32_t sector,
-                                              uint32_t offset,
+    [[nodiscard]] core::error write_dir_entry(uint32_t sector, uint32_t offset,
                                               const uint8_t* entry) noexcept;
-    [[nodiscard]] core::error resolve_path(std::string_view path,
-                                           uint32_t& parent_cluster,
+    [[nodiscard]] core::error resolve_path(std::string_view path, uint32_t& parent_cluster,
                                            std::string_view& leaf_name) noexcept;
     [[nodiscard]] core::error update_dir_entry_size(const file_handle& fh) noexcept;
-    [[nodiscard]] core::error follow_chain(uint32_t start_cluster,
-                                           uint32_t target_offset,
+    [[nodiscard]] core::error follow_chain(uint32_t start_cluster, uint32_t target_offset,
                                            uint32_t& out_cluster,
                                            uint32_t& out_cluster_offset) noexcept;
     [[nodiscard]] core::error is_dir_empty(uint32_t cluster, bool& empty) noexcept;

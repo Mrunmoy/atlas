@@ -10,9 +10,7 @@
 namespace atlas::hfsplus
 {
 
-void block_io::bind(block_device* dev,
-                    std::uint32_t block_size,
-                    std::uint64_t volume_byte_offset,
+void block_io::bind(block_device* dev, std::uint32_t block_size, std::uint64_t volume_byte_offset,
                     hfsplus_arena* arena)
 {
     m_dev = dev;
@@ -72,8 +70,7 @@ std::int32_t block_io::read_bytes(std::uint64_t byte_offset, std::uint8_t* buf, 
     return k_fs_ok;
 }
 
-std::int32_t block_io::write_bytes(std::uint64_t byte_offset,
-                                   const std::uint8_t* buf,
+std::int32_t block_io::write_bytes(std::uint64_t byte_offset, const std::uint8_t* buf,
                                    std::uint32_t len)
 {
     if (m_dev == nullptr || buf == nullptr)

@@ -37,7 +37,10 @@ using steady_clock = std::chrono::steady_clock;
 class multi_stall_block_device final : public block::block_device
 {
 public:
-    explicit multi_stall_block_device(block::block_device& inner) noexcept : m_inner(inner) {}
+    explicit multi_stall_block_device(block::block_device& inner) noexcept
+        : m_inner(inner)
+    {
+    }
 
     void arm_write_stall(uint32_t stall_ms) noexcept
     {
@@ -45,9 +48,15 @@ public:
         m_armed.store(true, std::memory_order_release);
     }
 
-    uint32_t stalls_executed() const noexcept { return m_stalls_done.load(std::memory_order_acquire); }
+    uint32_t stalls_executed() const noexcept
+    {
+        return m_stalls_done.load(std::memory_order_acquire);
+    }
 
-    block::block_device_info info() const noexcept override { return m_inner.info(); }
+    block::block_device_info info() const noexcept override
+    {
+        return m_inner.info();
+    }
 
     core::error read_sectors(uint64_t lba, uint32_t count, std::span<uint8_t> out) noexcept override
     {
@@ -67,7 +76,10 @@ public:
         return m_inner.write_sectors(lba, count, data);
     }
 
-    core::error sync() noexcept override { return m_inner.sync(); }
+    core::error sync() noexcept override
+    {
+        return m_inner.sync();
+    }
 
 private:
     block::block_device& m_inner;
@@ -106,7 +118,8 @@ TEST(DaqStreamingAcceptance, Continuous150KBpsWithRepeated2Point5SecondStallsZer
     constexpr uint32_t k_rate_frames_per_s = 160U; // 160 KiB/s > 150 KB/s requirement
     constexpr uint32_t k_total_frames = 960U;      // 6.0 seconds of continuous DAQ = 960 KiB
     constexpr uint32_t k_stall_ms = 2500U;         // Two repeated 2.5-second stalls!
-    // Buffer capacity: 512 x 1024 B = 512 KiB (> 160 KiB/s * 2.5s = 400 KiB required to absorb stall)
+    // Buffer capacity: 512 x 1024 B = 512 KiB (> 160 KiB/s * 2.5s = 400 KiB required to absorb
+    // stall)
     constexpr std::size_t k_buffer_leases = 512U;
 
     std::vector<uint8_t> raw_mem(16384U * 512U, 0U); // 8 MiB volume
@@ -145,26 +158,29 @@ TEST(DaqStreamingAcceptance, Continuous150KBpsWithRepeated2Point5SecondStallsZer
     const auto t0 = steady_clock::now();
 
     // Consumer / storage worker thread drains queued leases continuously to HFS+.
-    std::thread consumer([&]() {
-        while (!producer_done.load(std::memory_order_acquire) || writer->stats().queued_leases > 0U)
+    std::thread consumer(
+        [&]()
         {
-            const std::size_t q = writer->stats().queued_leases;
-            std::size_t prev = peak_queued.load(std::memory_order_relaxed);
-            while (q > prev && !peak_queued.compare_exchange_weak(prev, q))
+            while (!producer_done.load(std::memory_order_acquire) ||
+                   writer->stats().queued_leases > 0U)
             {
+                const std::size_t q = writer->stats().queued_leases;
+                std::size_t prev = peak_queued.load(std::memory_order_relaxed);
+                while (q > prev && !peak_queued.compare_exchange_weak(prev, q))
+                {
+                }
+                auto r = writer->drain_one();
+                if (!r.has_value())
+                {
+                    consumer_errors.fetch_add(1U, std::memory_order_relaxed);
+                    break;
+                }
+                if (!r.value())
+                {
+                    std::this_thread::sleep_for(std::chrono::microseconds(250));
+                }
             }
-            auto r = writer->drain_one();
-            if (!r.has_value())
-            {
-                consumer_errors.fetch_add(1U, std::memory_order_relaxed);
-                break;
-            }
-            if (!r.value())
-            {
-                std::this_thread::sleep_for(std::chrono::microseconds(250));
-            }
-        }
-    });
+        });
 
     // Producer runs at paced 160 KiB/s (6.25 ms per 1 KiB frame) and injects TWO 2.5s stalls!
     uint32_t seq = 0U;
@@ -195,10 +211,10 @@ TEST(DaqStreamingAcceptance, Continuous150KBpsWithRepeated2Point5SecondStallsZer
 
     ASSERT_EQ(consumer_errors.load(), 0U);
     ASSERT_EQ(writer->flush_and_sync(), core::error::ok);
-    const double elapsed_s =
-        std::chrono::duration<double>(steady_clock::now() - t0).count();
+    const double elapsed_s = std::chrono::duration<double>(steady_clock::now() - t0).count();
 
-    // Force fresh read from HFS+ storage (invalidate page cache) and verify EVERY frame byte-for-byte!
+    // Force fresh read from HFS+ storage (invalidate page cache) and verify EVERY frame
+    // byte-for-byte!
     (void)pcache->invalidate_mount(1U, false);
     ASSERT_EQ(vfs.seek(fh.value(), 0, fs::seek_origin::set).value(), 0U);
     std::array<uint8_t, k_frame_bytes> verify_buf{};
@@ -213,18 +229,17 @@ TEST(DaqStreamingAcceptance, Continuous150KBpsWithRepeated2Point5SecondStallsZer
     }
 
     const auto st = writer->stats();
-    const double throughput_kbs =
-        (static_cast<double>(st.bytes_written) / 1024.0) / elapsed_s;
-    std::printf(
-        "\n[DAQ STREAMING 160 KiB/s + 2x 2.5s STALL REPORT]\n"
-        "  Frames produced / verified : %u / %u (dropped=%u, backpressure=%llu)\n"
-        "  Total persisted bytes      : %llu B (%.1f KiB/s sustained)\n"
-        "  2.5s stalls absorbed       : %u (peak queue=%zu / %zu leases)\n"
-        "  Caller-owned stream buffer : %zu KiB\n\n",
-        seq, k_total_frames, dropped, static_cast<unsigned long long>(st.backpressure_rejects),
-        static_cast<unsigned long long>(st.bytes_written), throughput_kbs,
-        stall_disk.stalls_executed(), peak_queued.load(), k_buffer_leases,
-        (k_buffer_leases * k_frame_bytes) / 1024U);
+    const double throughput_kbs = (static_cast<double>(st.bytes_written) / 1024.0) / elapsed_s;
+    std::printf("\n[DAQ STREAMING 160 KiB/s + 2x 2.5s STALL REPORT]\n"
+                "  Frames produced / verified : %u / %u (dropped=%u, backpressure=%llu)\n"
+                "  Total persisted bytes      : %llu B (%.1f KiB/s sustained)\n"
+                "  2.5s stalls absorbed       : %u (peak queue=%zu / %zu leases)\n"
+                "  Caller-owned stream buffer : %zu KiB\n\n",
+                seq, k_total_frames, dropped,
+                static_cast<unsigned long long>(st.backpressure_rejects),
+                static_cast<unsigned long long>(st.bytes_written), throughput_kbs,
+                stall_disk.stalls_executed(), peak_queued.load(), k_buffer_leases,
+                (k_buffer_leases * k_frame_bytes) / 1024U);
 
     EXPECT_EQ(dropped, 0U);
     EXPECT_EQ(st.backpressure_rejects, 0U);
@@ -265,16 +280,18 @@ TEST(DaqStreamingAcceptance, UndersizedBufferProducesPredictableBackpressureAndR
     std::atomic<bool> done{false};
     stall_disk.arm_write_stall(250U);
 
-    std::thread consumer([&]() {
-        while (!done.load(std::memory_order_acquire) || writer.stats().queued_leases > 0U)
+    std::thread consumer(
+        [&]()
         {
-            auto r = writer.drain_one();
-            if (!r.has_value() || !r.value())
+            while (!done.load(std::memory_order_acquire) || writer.stats().queued_leases > 0U)
             {
-                std::this_thread::sleep_for(std::chrono::microseconds(250));
+                auto r = writer.drain_one();
+                if (!r.has_value() || !r.value())
+                {
+                    std::this_thread::sleep_for(std::chrono::microseconds(250));
+                }
             }
-        }
-    });
+        });
 
     uint32_t accepted_seq = 0U;
     uint32_t rejected = 0U;
@@ -324,14 +341,21 @@ template <std::size_t NumSectors>
 class sim_dma_async_block_device final : public block::async_block_device
 {
 public:
-    explicit sim_dma_async_block_device(uint32_t max_chunk_sectors, uint64_t dma_latency_us) noexcept
+    explicit sim_dma_async_block_device(uint32_t max_chunk_sectors,
+                                        uint64_t dma_latency_us) noexcept
         : m_max_chunk(max_chunk_sectors)
         , m_default_latency_us(dma_latency_us)
     {
     }
 
-    void set_now_us(uint64_t now_us) noexcept { m_now_us = now_us; }
-    void arm_next_stall_us(uint64_t stall_us) noexcept { m_next_stall_us = stall_us; }
+    void set_now_us(uint64_t now_us) noexcept
+    {
+        m_now_us = now_us;
+    }
+    void arm_next_stall_us(uint64_t stall_us) noexcept
+    {
+        m_next_stall_us = stall_us;
+    }
 
     block::block_device_info info() const noexcept override
     {
@@ -431,7 +455,10 @@ public:
         return core::error::busy;
     }
 
-    std::span<const uint8_t> raw_storage() const noexcept { return m_storage; }
+    std::span<const uint8_t> raw_storage() const noexcept
+    {
+        return m_storage;
+    }
 
 private:
     enum class op_kind : uint8_t
@@ -541,20 +568,20 @@ TEST(ResumableBareMetalAsync, SingleThreadedSuperloopNeverBlocksDuring2Point5Sec
     EXPECT_TRUE(a_done);
     EXPECT_GE(superloop_ticks, 2500U);     // >2,500 control ticks ran unimpeded during 2.5s stall!
     EXPECT_GE(dev_a_pending_polls, 2500U); // Resumable state machine yielded cleanly every tick!
-    EXPECT_EQ(dev_b_completed, 50U);       // All 50 independent Device B transfers completed mid-stall!
+    EXPECT_EQ(dev_b_completed, 50U); // All 50 independent Device B transfers completed mid-stall!
 
     // Verify exact byte-for-byte persistence of all 16 sectors written across 4 resumed DMA chunks.
-    EXPECT_EQ(std::memcmp(dev_a.raw_storage().data() + 8U * 512U, payload_a.data(),
-                          payload_a.size()),
-              0);
+    EXPECT_EQ(
+        std::memcmp(dev_a.raw_storage().data() + 8U * 512U, payload_a.data(), payload_a.size()), 0);
 
     // Also verify deterministic mid-transfer cancellation between DMA chunks!
     dev_a.set_now_us(0U);
     block::async_block_transfer cancel_xfer;
     ASSERT_EQ(cancel_xfer.start_write(dev_a, 0U, 16U, payload_a, false), core::error::ok);
-    EXPECT_EQ(cancel_xfer.poll().status, core::async_status::pending); // submits chunk 0 (4 sectors)
-    EXPECT_EQ(cancel_xfer.request_cancel(), core::error::busy);        // DMA burst active
-    dev_a.set_now_us(500U);                                            // chunk 0 finishes
+    EXPECT_EQ(cancel_xfer.poll().status,
+              core::async_status::pending);                     // submits chunk 0 (4 sectors)
+    EXPECT_EQ(cancel_xfer.request_cancel(), core::error::busy); // DMA burst active
+    dev_a.set_now_us(500U);                                     // chunk 0 finishes
     const core::async_result rc = cancel_xfer.poll();
     EXPECT_EQ(rc.status, core::async_status::cancelled);
     EXPECT_EQ(rc.err, core::error::cancelled);

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Mrunmoy <mrunmoy@gmail.com>
 /// @file nvme_types.hpp
-/// @brief NVM Express Base Specification 2.0 registers, queues, opcodes, status, and Identify types.
+/// @brief NVM Express Base Specification 2.0 registers, queues, opcodes, status, and Identify
+/// types.
 
 #pragma once
 
@@ -361,8 +362,7 @@ struct completion_status
 
     [[nodiscard]] constexpr uint16_t encode() const noexcept
     {
-        return static_cast<uint16_t>((phase ? 1U : 0U) |
-                                     (static_cast<uint32_t>(sc) << 1U) |
+        return static_cast<uint16_t>((phase ? 1U : 0U) | (static_cast<uint32_t>(sc) << 1U) |
                                      ((static_cast<uint32_t>(sct) & 0x07U) << 9U) |
                                      ((static_cast<uint32_t>(crd) & 0x03U) << 12U) |
                                      (more ? (1U << 14U) : 0U) | (dnr ? (1U << 15U) : 0U));
@@ -511,9 +511,7 @@ struct identify_namespace_data
 namespace detail
 {
 
-inline void copy_trimmed_ascii(std::span<const uint8_t> src,
-                               std::size_t offset,
-                               std::size_t len,
+inline void copy_trimmed_ascii(std::span<const uint8_t> src, std::size_t offset, std::size_t len,
                                char* dst) noexcept
 {
     std::size_t end = len;
@@ -531,9 +529,8 @@ inline void copy_trimmed_ascii(std::span<const uint8_t> src,
 } // namespace detail
 
 /// Parse a 4096-byte Identify Controller (CNS 0x01) payload.
-[[nodiscard]] inline core::error parse_identify_controller(
-    std::span<const uint8_t> raw,
-    identify_controller_data& out) noexcept
+[[nodiscard]] inline core::error parse_identify_controller(std::span<const uint8_t> raw,
+                                                           identify_controller_data& out) noexcept
 {
     if (raw.size() < identify_data_size)
     {
@@ -559,10 +556,9 @@ inline void copy_trimmed_ascii(std::span<const uint8_t> src,
 }
 
 /// Parse a 4096-byte Identify Namespace (CNS 0x00) payload.
-[[nodiscard]] inline core::error parse_identify_namespace(
-    uint32_t nsid,
-    std::span<const uint8_t> raw,
-    identify_namespace_data& out) noexcept
+[[nodiscard]] inline core::error parse_identify_namespace(uint32_t nsid,
+                                                          std::span<const uint8_t> raw,
+                                                          identify_namespace_data& out) noexcept
 {
     if (raw.size() < identify_data_size || nsid == 0U)
     {
@@ -579,8 +575,8 @@ inline void copy_trimmed_ascii(std::span<const uint8_t> src,
     out.flbas = raw[26U];
 
     // NVMe 2.0 FLBAS: low 4 bits [3:0] + upper 2 bits [6:5] form 6-bit LBAF index (0..63).
-    const uint8_t lbaf_idx = static_cast<uint8_t>((out.flbas & 0x0FU) |
-                                                  ((out.flbas & 0x60U) >> 1U));
+    const uint8_t lbaf_idx =
+        static_cast<uint8_t>((out.flbas & 0x0FU) | ((out.flbas & 0x60U) >> 1U));
     if (lbaf_idx < 64U)
     {
         const std::size_t lbaf_off = 128U + static_cast<std::size_t>(lbaf_idx) * 4U;
@@ -597,10 +593,9 @@ inline void copy_trimmed_ascii(std::span<const uint8_t> src,
 }
 
 /// Parse a 4096-byte Active Namespace ID List (CNS 0x02) payload.
-[[nodiscard]] inline core::error parse_active_namespace_list(
-    std::span<const uint8_t> raw,
-    std::span<uint32_t> out_nsids,
-    std::size_t& out_count) noexcept
+[[nodiscard]] inline core::error parse_active_namespace_list(std::span<const uint8_t> raw,
+                                                             std::span<uint32_t> out_nsids,
+                                                             std::size_t& out_count) noexcept
 {
     if (raw.size() < identify_data_size)
     {

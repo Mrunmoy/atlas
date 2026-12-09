@@ -26,8 +26,9 @@ public:
     virtual void unlock() noexcept = 0;
 
     /// Optional cooperative yield/sleep hint used when waiting for quiescence without a condvar.
-    /// On preemptive RTOSes, implementations should yield/sleep (e.g. `vTaskDelay(1)`) so lower-priority
-    /// tasks holding in-flight operations can complete without priority-inversion livelock.
+    /// On preemptive RTOSes, implementations should yield/sleep (e.g. `vTaskDelay(1)`) so
+    /// lower-priority tasks holding in-flight operations can complete without priority-inversion
+    /// livelock.
     virtual void yield() noexcept {}
 };
 

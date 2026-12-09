@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Mrunmoy <mrunmoy@gmail.com>
 /// @file block_cache.hpp
-/// @brief Bounded, caller-owned block cache with write-through/write-back policies and durability barriers.
+/// @brief Bounded, caller-owned block cache with write-through/write-back policies and durability
+/// barriers.
 
 #pragma once
 
@@ -63,8 +64,7 @@ class block_cache final : public block::block_device
 public:
     static_assert(SlotCount > 0U, "block_cache SlotCount must be > 0");
 
-    explicit block_cache(block::block_device& backend,
-                         cache_config cfg = {},
+    explicit block_cache(block::block_device& backend, cache_config cfg = {},
                          observability::storage_metrics* metrics = nullptr,
                          const core::monotonic_clock* clk = nullptr,
                          core::mutex_interface* mtx = nullptr) noexcept
@@ -91,8 +91,7 @@ public:
         return m_backend.is_present();
     }
 
-    [[nodiscard]] core::error read_sectors(uint64_t lba,
-                                           uint32_t count,
+    [[nodiscard]] core::error read_sectors(uint64_t lba, uint32_t count,
                                            std::span<uint8_t> out) noexcept override
     {
         const core::scoped_lock guard(m_mtx);
@@ -131,7 +130,8 @@ public:
             const std::size_t victim = select_slot_for_fill();
             if (victim >= SlotCount)
             {
-                // All slots dirty under reject_backpressure: read directly without evicting dirty data
+                // All slots dirty under reject_backpressure: read directly without evicting dirty
+                // data
                 const core::error rerr =
                     m_backend.read_sectors(cur_lba, 1U, std::span<uint8_t>(dst, SectorSize));
                 if (rerr != core::error::ok)
@@ -161,8 +161,7 @@ public:
         return core::error::ok;
     }
 
-    [[nodiscard]] core::error write_sectors(uint64_t lba,
-                                            uint32_t count,
+    [[nodiscard]] core::error write_sectors(uint64_t lba, uint32_t count,
                                             std::span<const uint8_t> data) noexcept override
     {
         const core::scoped_lock guard(m_mtx);
@@ -189,8 +188,8 @@ public:
 
             if (m_cfg.policy == write_policy::write_through)
             {
-                const core::error werr = m_backend.write_sectors(
-                    cur_lba, 1U, std::span<const uint8_t>(src, SectorSize));
+                const core::error werr =
+                    m_backend.write_sectors(cur_lba, 1U, std::span<const uint8_t>(src, SectorSize));
                 if (werr != core::error::ok)
                 {
                     m_indeterminate = true;
@@ -297,7 +296,8 @@ public:
         return core::error::ok;
     }
 
-    /// Invalidate all clean entries; fails with error::busy if dirty entries exist unless force_discard is true.
+    /// Invalidate all clean entries; fails with error::busy if dirty entries exist unless
+    /// force_discard is true.
     [[nodiscard]] core::error invalidate_all(bool force_discard_dirty = false) noexcept
     {
         const core::scoped_lock guard(m_mtx);
@@ -364,7 +364,8 @@ private:
 
     [[nodiscard]] std::size_t select_slot_for_fill() const noexcept
     {
-        // Prefer invalid slot, then LRU clean slot, then LRU dirty slot (unless reject_backpressure)
+        // Prefer invalid slot, then LRU clean slot, then LRU dirty slot (unless
+        // reject_backpressure)
         for (std::size_t i = 0; i < SlotCount; ++i)
         {
             if (!m_slots[i].valid)
@@ -403,8 +404,7 @@ private:
 
     [[nodiscard]] core::error flush_slot(std::size_t idx) noexcept
     {
-        const core::error werr =
-            m_backend.write_sectors(m_slots[idx].lba, 1U, m_slots[idx].data);
+        const core::error werr = m_backend.write_sectors(m_slots[idx].lba, 1U, m_slots[idx].data);
         if (werr != core::error::ok)
         {
             return werr;

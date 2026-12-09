@@ -53,11 +53,8 @@ public:
     nvme_queue_pair() noexcept = default;
 
     /// Initialize queue pair metadata and zero caller-owned SQ/CQ DMA memory.
-    [[nodiscard]] core::error init(uint16_t qid,
-                                   uint16_t depth,
-                                   dma_buffer sq_buf,
-                                   dma_buffer cq_buf,
-                                   std::span<command_slot> slots,
+    [[nodiscard]] core::error init(uint16_t qid, uint16_t depth, dma_buffer sq_buf,
+                                   dma_buffer cq_buf, std::span<command_slot> slots,
                                    uint32_t page_size = 4096U) noexcept
     {
         if (depth < 2U || depth > 4096U || page_size < 4096U)
@@ -190,13 +187,9 @@ public:
 
     /// Enqueue a command into the SQ ring, allocating an ABA-safe CID.
     /// Outputs the allocated CID and virtual pointer to the written 64-byte SQE for dcache clean.
-    [[nodiscard]] core::error enqueue(sq_entry sqe,
-                                      uint64_t now_us,
-                                      uint32_t timeout_us,
-                                      void* user_context,
-                                      void* read_dma_virt,
-                                      std::size_t read_dma_size,
-                                      uint16_t& out_cid,
+    [[nodiscard]] core::error enqueue(sq_entry sqe, uint64_t now_us, uint32_t timeout_us,
+                                      void* user_context, void* read_dma_virt,
+                                      std::size_t read_dma_size, uint16_t& out_cid,
                                       const void*& out_sqe_virt) noexcept
     {
         if (!m_initialized)
@@ -227,8 +220,8 @@ public:
 
         command_slot& slot = m_slots[slot_idx];
         slot.generation = static_cast<uint8_t>((slot.generation + 1U) & 0x0FU);
-        const uint16_t cid = static_cast<uint16_t>(
-            (static_cast<uint32_t>(slot.generation) << 12U) | static_cast<uint32_t>(slot_idx));
+        const uint16_t cid = static_cast<uint16_t>((static_cast<uint32_t>(slot.generation) << 12U) |
+                                                   static_cast<uint32_t>(slot_idx));
 
         slot.in_use = true;
         slot.cid = cid;

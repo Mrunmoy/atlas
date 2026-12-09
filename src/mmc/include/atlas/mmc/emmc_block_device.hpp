@@ -57,23 +57,20 @@ public:
         return m_protocol.is_present();
     }
 
-    [[nodiscard]] core::error read_sectors(uint64_t lba,
-                                           uint32_t count,
+    [[nodiscard]] core::error read_sectors(uint64_t lba, uint32_t count,
                                            std::span<uint8_t> out) noexcept override
     {
         return m_protocol.read_blocks(lba, count, out);
     }
 
-    [[nodiscard]] core::error write_sectors(uint64_t lba,
-                                            uint32_t count,
+    [[nodiscard]] core::error write_sectors(uint64_t lba, uint32_t count,
                                             std::span<const uint8_t> data) noexcept override
     {
         return m_protocol.write_blocks(lba, count, data, m_default_reliable_write);
     }
 
     /// Force-Unit-Access write using JEDEC eMMC Reliable Write (CMD23 bit 31 + CMD25).
-    [[nodiscard]] core::error write_sectors_fua(uint64_t lba,
-                                                uint32_t count,
+    [[nodiscard]] core::error write_sectors_fua(uint64_t lba, uint32_t count,
                                                 std::span<const uint8_t> data) noexcept
     {
         return m_protocol.write_blocks(lba, count, data, true);
@@ -89,8 +86,14 @@ public:
         return m_protocol.erase(lba, count, erase_mode::trim);
     }
 
-    [[nodiscard]] emmc_protocol& protocol() noexcept { return m_protocol; }
-    [[nodiscard]] const emmc_protocol& protocol() const noexcept { return m_protocol; }
+    [[nodiscard]] emmc_protocol& protocol() noexcept
+    {
+        return m_protocol;
+    }
+    [[nodiscard]] const emmc_protocol& protocol() const noexcept
+    {
+        return m_protocol;
+    }
 
 private:
     emmc_protocol& m_protocol;

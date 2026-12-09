@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Mrunmoy <mrunmoy@gmail.com>
 /// @file posix_linux.hpp
-/// @brief Optional Linux/POSIX execution adapter (mutex, monotonic/wall clocks, optional worker thread).
+/// @brief Optional Linux/POSIX execution adapter (mutex, monotonic/wall clocks, optional worker
+/// thread).
 
 #pragma once
 
@@ -10,13 +11,12 @@
 #include "atlas/core/sync.hpp"
 #include "atlas/core/time.hpp"
 
-#include <time.h>
-
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
 #include <thread>
+#include <time.h>
 
 namespace atlas::adapters
 {
@@ -128,19 +128,21 @@ public:
         {
             return;
         }
-        m_thread = std::thread([this]() {
-            while (m_running.load(std::memory_order_acquire))
+        m_thread = std::thread(
+            [this]()
             {
-                if (!m_sched.step_one())
+                while (m_running.load(std::memory_order_acquire))
                 {
-                    std::this_thread::sleep_for(std::chrono::microseconds(m_idle_sleep_us));
+                    if (!m_sched.step_one())
+                    {
+                        std::this_thread::sleep_for(std::chrono::microseconds(m_idle_sleep_us));
+                    }
                 }
-            }
-            // Drain remaining queued work cleanly on shutdown
-            while (m_sched.step_one())
-            {
-            }
-        });
+                // Drain remaining queued work cleanly on shutdown
+                while (m_sched.step_one())
+                {
+                }
+            });
     }
 
     void stop()

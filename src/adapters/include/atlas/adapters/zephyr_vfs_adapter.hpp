@@ -56,12 +56,8 @@ public:
     }
 
     /// Open a file using Zephyr-style flags (`read`, `write`, `create`, `append`).
-    [[nodiscard]] int z_open(vfs::file_handle& out_handle,
-                             const char* path,
-                             bool read,
-                             bool write,
-                             bool create,
-                             bool append) const noexcept
+    [[nodiscard]] int z_open(vfs::file_handle& out_handle, const char* path, bool read, bool write,
+                             bool create, bool append) const noexcept
     {
         if (!m_bridge.valid() || path == nullptr)
         {
@@ -98,25 +94,24 @@ public:
         return to_zephyr_errno(m_bridge.close_fn(m_bridge.ctx, h));
     }
 
-    [[nodiscard]] std::ptrdiff_t z_read(vfs::file_handle h,
-                                        void* dst,
+    [[nodiscard]] std::ptrdiff_t z_read(vfs::file_handle h, void* dst,
                                         std::size_t size) const noexcept
     {
-        auto r = m_bridge.read_fn(m_bridge.ctx, h,
-                                  std::span<uint8_t>(static_cast<uint8_t*>(dst), size));
+        auto r =
+            m_bridge.read_fn(m_bridge.ctx, h, std::span<uint8_t>(static_cast<uint8_t*>(dst), size));
         return r.has_value() ? static_cast<std::ptrdiff_t>(r.value()) : to_zephyr_errno(r.err());
     }
 
-    [[nodiscard]] std::ptrdiff_t z_write(vfs::file_handle h,
-                                         const void* src,
+    [[nodiscard]] std::ptrdiff_t z_write(vfs::file_handle h, const void* src,
                                          std::size_t size) const noexcept
     {
-        auto w = m_bridge.write_fn(m_bridge.ctx, h,
-                                   std::span<const uint8_t>(static_cast<const uint8_t*>(src), size));
+        auto w = m_bridge.write_fn(
+            m_bridge.ctx, h, std::span<const uint8_t>(static_cast<const uint8_t*>(src), size));
         return w.has_value() ? static_cast<std::ptrdiff_t>(w.value()) : to_zephyr_errno(w.err());
     }
 
-    [[nodiscard]] int z_lseek(vfs::file_handle h, int64_t off, fs::seek_origin whence) const noexcept
+    [[nodiscard]] int z_lseek(vfs::file_handle h, int64_t off,
+                              fs::seek_origin whence) const noexcept
     {
         auto s = m_bridge.seek_fn(m_bridge.ctx, h, off, whence);
         return s.has_value() ? 0 : to_zephyr_errno(s.err());
@@ -164,12 +159,13 @@ public:
     [[nodiscard]] static fs_file_system_t make_zephyr_fs_driver() noexcept
     {
         fs_file_system_t drv{};
-        drv.open = [](struct fs_file_t* filp, const char* fs_path, fs_mode_t flags) -> int {
+        drv.open = [](struct fs_file_t* filp, const char* fs_path, fs_mode_t flags) -> int
+        {
             auto* self = static_cast<zephyr_vfs_driver*>(filp->mp->fs_data);
             vfs::file_handle h{};
-            const int rc = self->z_open(h, fs_path, (flags & FS_O_READ) != 0,
-                                        (flags & FS_O_WRITE) != 0, (flags & FS_O_CREATE) != 0,
-                                        (flags & FS_O_APPEND) != 0);
+            const int rc =
+                self->z_open(h, fs_path, (flags & FS_O_READ) != 0, (flags & FS_O_WRITE) != 0,
+                             (flags & FS_O_CREATE) != 0, (flags & FS_O_APPEND) != 0);
             if (rc == 0)
             {
                 const uintptr_t packed =
@@ -178,37 +174,40 @@ public:
             }
             return rc;
         };
-        drv.close = [](struct fs_file_t* filp) -> int {
+        drv.close = [](struct fs_file_t* filp) -> int
+        {
             auto* self = static_cast<zephyr_vfs_driver*>(filp->mp->fs_data);
             const uintptr_t packed = reinterpret_cast<uintptr_t>(filp->filep);
             const vfs::file_handle h{.slot = static_cast<uint16_t>(packed & 0xFFFFU),
-                                     .generation = static_cast<uint16_t>((packed >> 16U) & 0xFFFFU)};
+                                     .generation =
+                                         static_cast<uint16_t>((packed >> 16U) & 0xFFFFU)};
             filp->filep = nullptr;
             return self->z_close(h);
         };
-        drv.read = [](struct fs_file_t* filp, void* dest, size_t nbytes) -> ssize_t {
+        drv.read = [](struct fs_file_t* filp, void* dest, size_t nbytes) -> ssize_t
+        {
             auto* self = static_cast<zephyr_vfs_driver*>(filp->mp->fs_data);
             const uintptr_t packed = reinterpret_cast<uintptr_t>(filp->filep);
             const vfs::file_handle h{.slot = static_cast<uint16_t>(packed & 0xFFFFU),
-                                     .generation = static_cast<uint16_t>((packed >> 16U) & 0xFFFFU)};
+                                     .generation =
+                                         static_cast<uint16_t>((packed >> 16U) & 0xFFFFU)};
             return static_cast<ssize_t>(self->z_read(h, dest, nbytes));
         };
-        drv.write = [](struct fs_file_t* filp, const void* src, size_t nbytes) -> ssize_t {
+        drv.write = [](struct fs_file_t* filp, const void* src, size_t nbytes) -> ssize_t
+        {
             auto* self = static_cast<zephyr_vfs_driver*>(filp->mp->fs_data);
             const uintptr_t packed = reinterpret_cast<uintptr_t>(filp->filep);
             const vfs::file_handle h{.slot = static_cast<uint16_t>(packed & 0xFFFFU),
-                                     .generation = static_cast<uint16_t>((packed >> 16U) & 0xFFFFU)};
+                                     .generation =
+                                         static_cast<uint16_t>((packed >> 16U) & 0xFFFFU)};
             return static_cast<ssize_t>(self->z_write(h, src, nbytes));
         };
-        drv.mkdir = [](struct fs_mount_t* mp, const char* name) -> int {
-            return static_cast<zephyr_vfs_driver*>(mp->fs_data)->z_mkdir(name);
-        };
-        drv.unlink = [](struct fs_mount_t* mp, const char* name) -> int {
-            return static_cast<zephyr_vfs_driver*>(mp->fs_data)->z_unlink(name);
-        };
-        drv.rename = [](struct fs_mount_t* mp, const char* from, const char* to) -> int {
-            return static_cast<zephyr_vfs_driver*>(mp->fs_data)->z_rename(from, to);
-        };
+        drv.mkdir = [](struct fs_mount_t* mp, const char* name) -> int
+        { return static_cast<zephyr_vfs_driver*>(mp->fs_data)->z_mkdir(name); };
+        drv.unlink = [](struct fs_mount_t* mp, const char* name) -> int
+        { return static_cast<zephyr_vfs_driver*>(mp->fs_data)->z_unlink(name); };
+        drv.rename = [](struct fs_mount_t* mp, const char* from, const char* to) -> int
+        { return static_cast<zephyr_vfs_driver*>(mp->fs_data)->z_rename(from, to); };
         return drv;
     }
 #endif

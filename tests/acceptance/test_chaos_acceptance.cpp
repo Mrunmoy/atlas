@@ -62,8 +62,7 @@ public:
         return m_inner.is_present();
     }
 
-    [[nodiscard]] core::error read_sectors(uint64_t lba,
-                                           uint32_t count,
+    [[nodiscard]] core::error read_sectors(uint64_t lba, uint32_t count,
                                            std::span<uint8_t> out) noexcept override
     {
         if (m_enabled.load(std::memory_order_acquire))
@@ -79,8 +78,7 @@ public:
         return m_inner.read_sectors(lba, count, out);
     }
 
-    [[nodiscard]] core::error write_sectors(uint64_t lba,
-                                            uint32_t count,
+    [[nodiscard]] core::error write_sectors(uint64_t lba, uint32_t count,
                                             std::span<const uint8_t> data) noexcept override
     {
         if (m_enabled.load(std::memory_order_acquire))
@@ -152,7 +150,8 @@ TEST(AcceptanceChaos, MultiClientUncoordinatedWithFaultInjectionAndIntegrityChec
     std::atomic<int> ops_completed{0};
     std::atomic<int> injected_errors_seen{0};
 
-    auto client_task = [&](int client_id, const char* prefix, bool use_vfat_lfn) {
+    auto client_task = [&](int client_id, const char* prefix, bool use_vfat_lfn)
+    {
         for (int iter = 0; iter < 40; ++iter)
         {
             const std::string name_a =
@@ -163,15 +162,15 @@ TEST(AcceptanceChaos, MultiClientUncoordinatedWithFaultInjectionAndIntegrityChec
             const std::string name_b =
                 use_vfat_lfn ? (std::string(prefix) + "/long_renamed_" + std::to_string(client_id) +
                                 "_file_" + std::to_string(iter % 8) + ".dat")
-                             : (std::string(prefix) + "/renamed_" + std::to_string(client_id) + "_" +
-                                std::to_string(iter % 8) + ".bin");
+                             : (std::string(prefix) + "/renamed_" + std::to_string(client_id) +
+                                "_" + std::to_string(iter % 8) + ".bin");
 
             // Build self-verifying CRC32-protected payload
             std::array<uint8_t, 68> payload{};
             for (std::size_t i = 0; i < 64U; ++i)
             {
-                payload[i] = static_cast<uint8_t>((client_id * 31 + iter * 7 + static_cast<int>(i)) &
-                                                  0xFF);
+                payload[i] =
+                    static_cast<uint8_t>((client_id * 31 + iter * 7 + static_cast<int>(i)) & 0xFF);
             }
             const uint32_t crc = core::crc32_ieee(std::span<const uint8_t>(payload.data(), 64U));
             std::memcpy(payload.data() + 64U, &crc, sizeof(crc));
@@ -268,7 +267,8 @@ TEST(AcceptanceChaos, MultiClientUncoordinatedWithFaultInjectionAndIntegrityChec
 
 TEST(AcceptanceChaos, PowerCutCacheExhaustionAndSurpriseRemovalRecovery)
 {
-    // 1. Volatile write-cache power cut: committed file survives, uncommitted volatile data lost cleanly
+    // 1. Volatile write-cache power cut: committed file survives, uncommitted volatile data lost
+    // cleanly
     sim::static_ram_block_device<128U> disk;
     sim::fault_block_device<64U> fault(disk);
     fault.config().volatile_write_cache = true;
@@ -318,11 +318,11 @@ TEST(AcceptanceChaos, PowerCutCacheExhaustionAndSurpriseRemovalRecovery)
     }
 
     // 2. Cache exhaustion with reject_backpressure and full recovery after sync
-    cache::block_cache<4U> tiny_cache(
-        disk, cache::cache_config{
-                  .policy = cache::write_policy::write_back,
-                  .on_full = cache::full_cache_policy::reject_backpressure,
-              });
+    cache::block_cache<4U> tiny_cache(disk,
+                                      cache::cache_config{
+                                          .policy = cache::write_policy::write_back,
+                                          .on_full = cache::full_cache_policy::reject_backpressure,
+                                      });
     std::array<uint8_t, 512> sec{};
     sec.fill(0x5AU);
     for (uint64_t lba = 0U; lba < 4U; ++lba)

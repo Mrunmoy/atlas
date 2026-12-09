@@ -18,7 +18,9 @@ protected:
     void SetUp() override
     {
         atlas::hfsplus::test_support::init_test_disk(2048);
-        ASSERT_EQ(m_vol.bind(&atlas::hfsplus::test_support::g_test_disk, &atlas::hfsplus::test_support::g_test_arena), atlas::hfsplus::k_fs_ok);
+        ASSERT_EQ(m_vol.bind(&atlas::hfsplus::test_support::g_test_disk,
+                             &atlas::hfsplus::test_support::g_test_arena),
+                  atlas::hfsplus::k_fs_ok);
         ASSERT_EQ(m_vol.format(), atlas::hfsplus::k_fs_ok);
         ASSERT_EQ(m_vol.mount(), atlas::hfsplus::k_fs_ok);
     }

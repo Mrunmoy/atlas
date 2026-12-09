@@ -102,6 +102,6 @@ TEST(sd_card_protocol, write_block_issues_cmd24_before_transmit)
     ASSERT_GE(host.commands.size(), 2u);
     EXPECT_EQ(host.commands[0].index, 24u);
     EXPECT_EQ(host.commands[0].arg, 3u * 512u); // SDSC byte addressing
-    EXPECT_EQ(host.commands.back().index, 13u);  // wait_card_ready
+    EXPECT_EQ(host.commands.back().index, 13u); // wait_card_ready
     // begin_write is armed before CMD24 (host records begin_write_bytes).
 }

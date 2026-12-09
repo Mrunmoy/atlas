@@ -166,10 +166,9 @@ constexpr uint64_t kPcieMmio32Base = 0x10000000ULL;
 
 uintptr_t ecam_addr(uint8_t bus, uint8_t dev, uint8_t fn, uint16_t reg) noexcept
 {
-    const uint64_t offset = (static_cast<uint64_t>(bus) << 20U) |
-                            (static_cast<uint64_t>(dev) << 15U) |
-                            (static_cast<uint64_t>(fn) << 12U) |
-                            static_cast<uint64_t>(reg & 0x0FFCU);
+    const uint64_t offset =
+        (static_cast<uint64_t>(bus) << 20U) | (static_cast<uint64_t>(dev) << 15U) |
+        (static_cast<uint64_t>(fn) << 12U) | static_cast<uint64_t>(reg & 0x0FFCU);
     return static_cast<uintptr_t>(kPcieEcamBase + offset);
 }
 
@@ -497,21 +496,18 @@ extern "C" void kmain() noexcept
 
     // 3. Create I/O Queue Pair (QID 1)
     atlas::nvme::nvme_queue_pair io_queue{};
-    err = ctrl.create_io_queue_pair(
-        io_queue,
-        1U,
-        kQueueDepth,
-        make_dma(g_io_sq_mem, sizeof(g_io_sq_mem)),
-        make_dma(g_io_cq_mem, sizeof(g_io_cq_mem)),
-        std::span<atlas::nvme::command_slot>(g_io_slots, kQueueDepth));
+    err = ctrl.create_io_queue_pair(io_queue, 1U, kQueueDepth,
+                                    make_dma(g_io_sq_mem, sizeof(g_io_sq_mem)),
+                                    make_dma(g_io_cq_mem, sizeof(g_io_cq_mem)),
+                                    std::span<atlas::nvme::command_slot>(g_io_slots, kQueueDepth));
     if (err != atlas::core::error::ok)
     {
         fail_and_halt("create_io_queue_pair(1) failed");
     }
 
     // 4. Construct atlas::nvme::nvme_block_device
-    atlas::nvme::nvme_block_device bdev(
-        ctrl, io_queue, ns_data, make_dma(g_bounce_mem, sizeof(g_bounce_mem)));
+    atlas::nvme::nvme_block_device bdev(ctrl, io_queue, ns_data,
+                                        make_dma(g_bounce_mem, sizeof(g_bounce_mem)));
     const auto binfo = bdev.info();
     if (binfo.sector_count != 4096ULL || binfo.sector_size != 512U)
     {
@@ -557,8 +553,7 @@ extern "C" void kmain() noexcept
     }
     write_ascii(g_write_buf, "ATLAS-PRP1-PRP2-2PG!");
 
-    err = bdev.write_sectors(40ULL,
-                             static_cast<uint32_t>(kTwoPageSectors),
+    err = bdev.write_sectors(40ULL, static_cast<uint32_t>(kTwoPageSectors),
                              std::span<const uint8_t>(g_write_buf, kTwoPageBytes));
     if (err != atlas::core::error::ok)
     {
@@ -571,8 +566,7 @@ extern "C" void kmain() noexcept
     }
 
     memset(g_read_buf, 0, kTwoPageBytes);
-    err = bdev.read_sectors(40ULL,
-                            static_cast<uint32_t>(kTwoPageSectors),
+    err = bdev.read_sectors(40ULL, static_cast<uint32_t>(kTwoPageSectors),
                             std::span<uint8_t>(g_read_buf, kTwoPageBytes));
     if (err != atlas::core::error::ok)
     {
@@ -582,7 +576,8 @@ extern "C" void kmain() noexcept
     {
         fail_and_halt("2-page PRP1+PRP2 readback verification mismatch");
     }
-    uart_puts("[QEMU-NVME] Test B1 (LBA 40, 16 sectors / 8192B 2-page PRP1+PRP2 write/sync/read) OK\n");
+    uart_puts(
+        "[QEMU-NVME] Test B1 (LBA 40, 16 sectors / 8192B 2-page PRP1+PRP2 write/sync/read) OK\n");
 
     // 7. Test B2: Multi-page PRP list transfer (24 sectors = 12,288 bytes = 3 pages) at LBA 16
     for (std::size_t i = 0U; i < kMultiPageBytes; ++i)
@@ -592,8 +587,7 @@ extern "C" void kmain() noexcept
     write_ascii(g_write_buf, "ATLAS-PRP-MULTI-PAGE");
     write_ascii(g_write_buf + (kMultiPageBytes - 20U), "ATLAS-PRP-END-MARKER");
 
-    err = bdev.write_sectors(16ULL,
-                             static_cast<uint32_t>(kMultiPageSectors),
+    err = bdev.write_sectors(16ULL, static_cast<uint32_t>(kMultiPageSectors),
                              std::span<const uint8_t>(g_write_buf, kMultiPageBytes));
     if (err != atlas::core::error::ok)
     {
@@ -606,8 +600,7 @@ extern "C" void kmain() noexcept
     }
 
     memset(g_read_buf, 0, kMultiPageBytes);
-    err = bdev.read_sectors(16ULL,
-                            static_cast<uint32_t>(kMultiPageSectors),
+    err = bdev.read_sectors(16ULL, static_cast<uint32_t>(kMultiPageSectors),
                             std::span<uint8_t>(g_read_buf, kMultiPageBytes));
     if (err != atlas::core::error::ok)
     {
@@ -617,7 +610,8 @@ extern "C" void kmain() noexcept
     {
         fail_and_halt("Multi-page PRP readback verification mismatch");
     }
-    uart_puts("[QEMU-NVME] Test B2 (LBA 16, 24 sectors / 12288B 3-page PRP list write/sync/read) OK\n");
+    uart_puts(
+        "[QEMU-NVME] Test B2 (LBA 16, 24 sectors / 12288B 3-page PRP list write/sync/read) OK\n");
 
     // 7. Test C: High-LBA transfer near end of 2 MiB namespace (LBA 4090, 6 sectors = 3072B)
     constexpr std::size_t kHighBytes = 6U * 512U;

@@ -135,8 +135,7 @@ TEST(VfsPageCache, PoliciesBackpressureAliasCoherenceTruncateAndFailureRecovery)
     vfs_page_cache<2U, 512U> cache(cache_policy::write_back, cache_backpressure::reject_when_full,
                                    &cache_mtx, &cache_cv);
     vfs_instance<2U, 8U, 4U> vfs(&table_mtx);
-    ASSERT_EQ(vfs.mount("/vol", hfs,
-                        mount_options{.volume_mutex = &vol_mtx, .page_cache = &cache}),
+    ASSERT_EQ(vfs.mount("/vol", hfs, mount_options{.volume_mutex = &vol_mtx, .page_cache = &cache}),
               core::error::ok);
 
     // 1. Backpressure: 2-page cache accepts 2 dirty pages, rejects 3rd with cache_full.
@@ -212,8 +211,7 @@ TEST(VfsStreamWriter, BoundedZeroCopyLeasesBackpressureCancellationAndDurability
     vfs_page_cache<8U, 512U> cache(cache_policy::sequential_streaming,
                                    cache_backpressure::flush_when_full, &cache_mtx);
     vfs_instance<2U, 8U, 4U> vfs(&table_mtx);
-    ASSERT_EQ(vfs.mount("/daq", hfs,
-                        mount_options{.volume_mutex = &vol_mtx, .page_cache = &cache}),
+    ASSERT_EQ(vfs.mount("/daq", hfs, mount_options{.volume_mutex = &vol_mtx, .page_cache = &cache}),
               core::error::ok);
 
     auto fh = vfs.open("/daq/capture.bin",

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Mrunmoy <mrunmoy@gmail.com>
 /// @file request_scheduler.hpp
-/// @brief Optional bounded async storage request scheduler with priority, anti-starvation aging, deadlines, and safe cancellation.
+/// @brief Optional bounded async storage request scheduler with priority, anti-starvation aging,
+/// deadlines, and safe cancellation.
 
 #pragma once
 
@@ -69,11 +70,12 @@ struct completion_result
     std::size_t bytes_transferred{0U};
 };
 
-/// Completion callback signature (invoked from the pump/worker context, never under scheduler lock).
+/// Completion callback signature (invoked from the pump/worker context, never under scheduler
+/// lock).
 using completion_callback = void (*)(void* user_ctx, request_id id, completion_result res) noexcept;
 
-/// Optional bounded asynchronous request scheduler executing VFS operations via cooperative `step_one()`
-/// or an OS-adapter worker thread.
+/// Optional bounded asynchronous request scheduler executing VFS operations via cooperative
+/// `step_one()` or an OS-adapter worker thread.
 ///
 /// Honest concurrency & buffer-ownership contract:
 /// - Executing a blocking filesystem backend via `step_one()` on a worker thread offloads callers
@@ -85,8 +87,7 @@ template <typename VfsType, std::size_t MaxRequests = 16U, std::size_t BounceByt
 class request_scheduler
 {
 public:
-    request_scheduler(VfsType& vfs,
-                      core::mutex_interface* queue_mtx = nullptr,
+    request_scheduler(VfsType& vfs, core::mutex_interface* queue_mtx = nullptr,
                       const core::monotonic_clock* clk = nullptr,
                       observability::storage_metrics* metrics = nullptr,
                       uint64_t aging_threshold_us = 50000U) noexcept
@@ -98,37 +99,32 @@ public:
     {
     }
 
-    [[nodiscard]] core::result<request_id> submit_read(vfs::file_handle fh,
-                                                       std::span<uint8_t> out_buf,
-                                                       priority prio = priority::normal,
-                                                       uint64_t deadline_us = 0U,
-                                                       completion_callback cb = nullptr,
-                                                       void* user_ctx = nullptr) noexcept
+    [[nodiscard]] core::result<request_id>
+    submit_read(vfs::file_handle fh, std::span<uint8_t> out_buf, priority prio = priority::normal,
+                uint64_t deadline_us = 0U, completion_callback cb = nullptr,
+                void* user_ctx = nullptr) noexcept
     {
         return submit_common(op_kind::read, fh, out_buf, {}, prio, deadline_us, cb, user_ctx);
     }
 
-    [[nodiscard]] core::result<request_id> submit_write(vfs::file_handle fh,
-                                                        std::span<const uint8_t> data,
-                                                        priority prio = priority::normal,
-                                                        uint64_t deadline_us = 0U,
-                                                        completion_callback cb = nullptr,
-                                                        void* user_ctx = nullptr) noexcept
+    [[nodiscard]] core::result<request_id>
+    submit_write(vfs::file_handle fh, std::span<const uint8_t> data,
+                 priority prio = priority::normal, uint64_t deadline_us = 0U,
+                 completion_callback cb = nullptr, void* user_ctx = nullptr) noexcept
     {
         return submit_common(op_kind::write, fh, {}, data, prio, deadline_us, cb, user_ctx);
     }
 
-    [[nodiscard]] core::result<request_id> submit_sync(vfs::file_handle fh,
-                                                       priority prio = priority::high,
-                                                       uint64_t deadline_us = 0U,
-                                                       completion_callback cb = nullptr,
-                                                       void* user_ctx = nullptr) noexcept
+    [[nodiscard]] core::result<request_id>
+    submit_sync(vfs::file_handle fh, priority prio = priority::high, uint64_t deadline_us = 0U,
+                completion_callback cb = nullptr, void* user_ctx = nullptr) noexcept
     {
         return submit_common(op_kind::sync, fh, {}, {}, prio, deadline_us, cb, user_ctx);
     }
 
     /// Cancel a queued request immediately, or flag an in-flight request as cancel-requested.
-    /// Returns `ok` if cancelled before dispatch, `busy` if already in-flight (still running on worker).
+    /// Returns `ok` if cancelled before dispatch, `busy` if already in-flight (still running on
+    /// worker).
     [[nodiscard]] core::error cancel(request_id id) noexcept
     {
         completion_callback cb = nullptr;
@@ -175,8 +171,7 @@ public:
     }
 
     /// Poll request state; if terminal and `consume == true`, releases the slot back to the pool.
-    [[nodiscard]] core::result<completion_result> poll(request_id id,
-                                                       bool consume = true) noexcept
+    [[nodiscard]] core::result<completion_result> poll(request_id id, bool consume = true) noexcept
     {
         const core::scoped_lock guard(m_mtx);
         if (!valid_id_locked(id))
@@ -185,9 +180,9 @@ public:
         }
         req_slot& s = m_slots[id.slot];
         const completion_result res = s.result;
-        const bool terminal = (s.state == request_state::completed ||
-                               s.state == request_state::cancelled ||
-                               s.state == request_state::timed_out);
+        const bool terminal =
+            (s.state == request_state::completed || s.state == request_state::cancelled ||
+             s.state == request_state::timed_out);
         if (terminal && consume)
         {
             s.state = request_state::free;
@@ -218,7 +213,8 @@ public:
             int best_score = -1;
             uint64_t best_seq = UINT64_MAX;
 
-            auto compute_score = [&](const req_slot& slot) noexcept -> int {
+            auto compute_score = [&](const req_slot& slot) noexcept -> int
+            {
                 int sc = static_cast<int>(slot.prio);
                 if (m_clk != nullptr && m_aging_threshold_us > 0U && now > slot.submit_us &&
                     (now - slot.submit_us) >= m_aging_threshold_us)
@@ -228,9 +224,8 @@ public:
                 return sc;
             };
 
-            auto same_handle = [](vfs::file_handle a, vfs::file_handle b) noexcept -> bool {
-                return a.slot == b.slot && a.generation == b.generation;
-            };
+            auto same_handle = [](vfs::file_handle a, vfs::file_handle b) noexcept -> bool
+            { return a.slot == b.slot && a.generation == b.generation; };
 
             for (std::size_t i = 0; i < MaxRequests; ++i)
             {
@@ -317,9 +312,8 @@ public:
                 s.state = request_state::in_flight;
                 s.result.state = request_state::in_flight;
                 read_dst = s.read_dst;
-                write_src = s.uses_bounce
-                                ? std::span<const uint8_t>(s.bounce.data(), s.byte_len)
-                                : s.write_src;
+                write_src = s.uses_bounce ? std::span<const uint8_t>(s.bounce.data(), s.byte_len)
+                                          : s.write_src;
             }
         }
 
@@ -336,12 +330,11 @@ public:
         }
 
         // Execute VFS operation outside scheduler lock
-        completion_result done{.state = request_state::completed,
-                               .err = core::error::ok,
-                               .bytes_transferred = 0U};
+        completion_result done{
+            .state = request_state::completed, .err = core::error::ok, .bytes_transferred = 0U};
         {
-            const observability::scoped_latency stimer(
-                m_clk, m_metrics, observability::layer_id::scheduler);
+            const observability::scoped_latency stimer(m_clk, m_metrics,
+                                                       observability::layer_id::scheduler);
             if (kind == op_kind::read)
             {
                 auto r = m_vfs.read(fh, read_dst);
@@ -438,14 +431,10 @@ private:
         }
     }
 
-    [[nodiscard]] core::result<request_id> submit_common(op_kind kind,
-                                                         vfs::file_handle fh,
-                                                         std::span<uint8_t> read_dst,
-                                                         std::span<const uint8_t> write_src,
-                                                         priority prio,
-                                                         uint64_t deadline_us,
-                                                         completion_callback cb,
-                                                         void* user_ctx) noexcept
+    [[nodiscard]] core::result<request_id>
+    submit_common(op_kind kind, vfs::file_handle fh, std::span<uint8_t> read_dst,
+                  std::span<const uint8_t> write_src, priority prio, uint64_t deadline_us,
+                  completion_callback cb, void* user_ctx) noexcept
     {
         const core::scoped_lock guard(m_mtx);
         uint16_t slot_idx = UINT16_MAX;
@@ -479,9 +468,8 @@ private:
         s.cancel_requested = false;
         s.cb = cb;
         s.user_ctx = user_ctx;
-        s.result = completion_result{.state = request_state::queued,
-                                     .err = core::error::ok,
-                                     .bytes_transferred = 0U};
+        s.result = completion_result{
+            .state = request_state::queued, .err = core::error::ok, .bytes_transferred = 0U};
 
         if (kind == op_kind::write)
         {

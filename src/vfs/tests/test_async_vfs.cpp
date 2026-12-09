@@ -24,10 +24,8 @@ namespace
 class sim_async_dma_device final : public block::async_block_device
 {
 public:
-    sim_async_dma_device(std::span<uint8_t> backing,
-                         uint32_t sector_size = 512U,
-                         uint32_t max_chunk_sectors = 4U,
-                         uint64_t dma_latency_us = 200U) noexcept
+    sim_async_dma_device(std::span<uint8_t> backing, uint32_t sector_size = 512U,
+                         uint32_t max_chunk_sectors = 4U, uint64_t dma_latency_us = 200U) noexcept
         : m_backing(backing)
         , m_sector_size(sector_size)
         , m_max_chunk(max_chunk_sectors)
@@ -35,11 +33,26 @@ public:
     {
     }
 
-    void set_now_us(uint64_t now_us) noexcept { m_now_us = now_us; }
-    void arm_next_stall_us(uint64_t stall_us) noexcept { m_next_stall_us = stall_us; }
-    void set_present(bool present) noexcept { m_present = present; }
-    void set_read_only(bool ro) noexcept { m_read_only = ro; }
-    void set_cancel_immediate(bool immediate) noexcept { m_cancel_immediate = immediate; }
+    void set_now_us(uint64_t now_us) noexcept
+    {
+        m_now_us = now_us;
+    }
+    void arm_next_stall_us(uint64_t stall_us) noexcept
+    {
+        m_next_stall_us = stall_us;
+    }
+    void set_present(bool present) noexcept
+    {
+        m_present = present;
+    }
+    void set_read_only(bool ro) noexcept
+    {
+        m_read_only = ro;
+    }
+    void set_cancel_immediate(bool immediate) noexcept
+    {
+        m_cancel_immediate = immediate;
+    }
 
     /// Fail the Nth upcoming poll completion (1 = very next DMA completion).
     void inject_poll_error_on_op(uint32_t op_number, core::error err) noexcept
@@ -49,19 +62,33 @@ public:
     }
 
     /// Return `queue_full` once on the next `submit_*()` call to exercise retry/yield.
-    void inject_transient_queue_full_once() noexcept { m_transient_queue_full = true; }
+    void inject_transient_queue_full_once() noexcept
+    {
+        m_transient_queue_full = true;
+    }
 
-    [[nodiscard]] uint32_t sync_count() const noexcept { return m_sync_count; }
-    [[nodiscard]] uint32_t submit_write_count() const noexcept { return m_submit_write_count; }
-    [[nodiscard]] uint32_t submit_read_count() const noexcept { return m_submit_read_count; }
-    [[nodiscard]] uint32_t stalls_triggered() const noexcept { return m_stalls_triggered; }
+    [[nodiscard]] uint32_t sync_count() const noexcept
+    {
+        return m_sync_count;
+    }
+    [[nodiscard]] uint32_t submit_write_count() const noexcept
+    {
+        return m_submit_write_count;
+    }
+    [[nodiscard]] uint32_t submit_read_count() const noexcept
+    {
+        return m_submit_read_count;
+    }
+    [[nodiscard]] uint32_t stalls_triggered() const noexcept
+    {
+        return m_stalls_triggered;
+    }
 
     block::block_device_info info() const noexcept override
     {
         block::block_device_info bi{};
-        bi.sector_count = (m_sector_size > 0U)
-                              ? (static_cast<uint64_t>(m_backing.size()) / m_sector_size)
-                              : 0U;
+        bi.sector_count =
+            (m_sector_size > 0U) ? (static_cast<uint64_t>(m_backing.size()) / m_sector_size) : 0U;
         bi.sector_size = m_sector_size;
         bi.physical_sector_size = m_sector_size;
         bi.dma_alignment_bytes = 4U;
@@ -70,11 +97,12 @@ public:
         return bi;
     }
 
-    bool is_present() const noexcept override { return m_present; }
+    bool is_present() const noexcept override
+    {
+        return m_present;
+    }
 
-    core::error submit_read(uint64_t lba,
-                            uint32_t count,
-                            std::span<uint8_t> out,
+    core::error submit_read(uint64_t lba, uint32_t count, std::span<uint8_t> out,
                             block::async_io_token& out_token) noexcept override
     {
         if (!m_present)
@@ -102,9 +130,7 @@ public:
         return core::error::ok;
     }
 
-    core::error submit_write(uint64_t lba,
-                             uint32_t count,
-                             std::span<const uint8_t> data,
+    core::error submit_write(uint64_t lba, uint32_t count, std::span<const uint8_t> data,
                              block::async_io_token& out_token) noexcept override
     {
         if (!m_present)
@@ -368,7 +394,7 @@ TEST(AsyncBareMetalDaq, SingleThreaded160KiBpsAcrossTwo2Point5SecondDmaStallsZer
     constexpr std::size_t k_max_frames = 512U;   // 512 KiB caller-owned ring (>3.2s at 160 KiB/s)
     constexpr uint32_t k_rate_frames_per_sec = 160U; // 160 * 1024 B/s = 160 KiB/s exact
     constexpr uint32_t k_produce_ticks = 7000U;      // 7.0 seconds at 1 kHz (1 ms/tick)
-    constexpr uint64_t k_expected_frames = 1120U;    // 7.0s * 160 frames/s = 1,120 frames = 1,120 KiB
+    constexpr uint64_t k_expected_frames = 1120U; // 7.0s * 160 frames/s = 1,120 frames = 1,120 KiB
 
     // 4 MiB simulated flash/SD/NVMe media with fragmented non-contiguous extent layout.
     std::vector<uint8_t> disk_mem(8192U * 512U, 0x00U);
@@ -437,8 +463,7 @@ TEST(AsyncBareMetalDaq, SingleThreaded160KiBpsAcrossTwo2Point5SecondDmaStallsZer
                 std::memcpy(lease.data.data() + 8U, &sim_us, sizeof(sim_us));
                 for (std::size_t j = 16U; j < k_frame_bytes - 4U; ++j)
                 {
-                    lease.data[j] =
-                        static_cast<uint8_t>(((seq * 31U) + (j * 17U) + 0x5AU) & 0xFFU);
+                    lease.data[j] = static_cast<uint8_t>(((seq * 31U) + (j * 17U) + 0x5AU) & 0xFFU);
                 }
                 const uint32_t frame_crc =
                     core::crc32_ieee(lease.data.subspan(0U, k_frame_bytes - 4U));

@@ -19,16 +19,17 @@ constexpr uint32_t k_fat16_sectors = 8192U; // 4 MiB (> 4,085 FAT16 clusters)
 
 const std::vector<uint8_t>& baseline_fat16_image()
 {
-    static std::vector<uint8_t> img = []() {
+    static std::vector<uint8_t> img = []()
+    {
         std::vector<uint8_t> buf(static_cast<size_t>(k_fat16_sectors) * 512U, 0U);
         atlas::sim::span_ram_block_device dev(buf);
         atlas::fat::fat_volume vol(dev);
         (void)vol.format(atlas::partition::destructive_authorization::authorize());
         if (vol.mount() == atlas::core::error::ok)
         {
-            auto h = vol.open("/seed_long_filename.txt",
-                              atlas::fs::open_flags::write | atlas::fs::open_flags::create |
-                                  atlas::fs::open_flags::truncate);
+            auto h = vol.open("/seed_long_filename.txt", atlas::fs::open_flags::write |
+                                                             atlas::fs::open_flags::create |
+                                                             atlas::fs::open_flags::truncate);
             if (h.has_value())
             {
                 const std::array<uint8_t, 16> msg = {'a', 't', 'l', 'a', 's', '-', 'f', 'u',
@@ -48,9 +49,7 @@ const std::vector<uint8_t>& baseline_fat16_image()
 class fuzz_fat_device final : public atlas::block::block_device
 {
 public:
-    fuzz_fat_device(const uint8_t* base,
-                    const uint8_t* overlay,
-                    size_t overlay_len,
+    fuzz_fat_device(const uint8_t* base, const uint8_t* overlay, size_t overlay_len,
                     uint32_t overlay_start_lba) noexcept
         : m_base(base)
         , m_overlay(overlay)
@@ -67,8 +66,7 @@ public:
         };
     }
 
-    atlas::core::error read_sectors(uint64_t lba,
-                                    uint32_t count,
+    atlas::core::error read_sectors(uint64_t lba, uint32_t count,
                                     std::span<uint8_t> dst) noexcept override
     {
         if (lba + count > k_fat16_sectors || dst.size() < static_cast<size_t>(count) * 512U)
@@ -106,7 +104,10 @@ public:
         return atlas::core::error::read_only;
     }
 
-    atlas::core::error sync() noexcept override { return atlas::core::error::ok; }
+    atlas::core::error sync() noexcept override
+    {
+        return atlas::core::error::ok;
+    }
 
 private:
     const uint8_t* m_base;
@@ -130,8 +131,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size)
 
     const auto& base = baseline_fat16_image();
     // Mode 0: raw unseeded 4 MiB image (fuzzes BPB/mount validation)
-    // Mode 1: seeded FAT16 image with mutated FAT/root-dir sectors (fuzzes post-mount LFN/readdir/read)
-    // Mode 2: seeded FAT16 image with mutated BPB + FAT (fuzzes BPB boundary cases)
+    // Mode 1: seeded FAT16 image with mutated FAT/root-dir sectors (fuzzes post-mount
+    // LFN/readdir/read) Mode 2: seeded FAT16 image with mutated BPB + FAT (fuzzes BPB boundary
+    // cases)
     const uint8_t* base_ptr = ((mode % 3U) == 0U) ? nullptr : base.data();
     const uint32_t start_lba = ((mode % 3U) == 1U) ? 1U : 0U;
 

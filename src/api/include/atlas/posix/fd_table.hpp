@@ -19,7 +19,8 @@
 namespace atlas::posix
 {
 
-/// Portable POSIX open flags subset (decoupled from host <fcntl.h> values for bare-metal portability).
+/// Portable POSIX open flags subset (decoupled from host <fcntl.h> values for bare-metal
+/// portability).
 inline constexpr int k_o_rdonly = 0x0000;
 inline constexpr int k_o_wronly = 0x0001;
 inline constexpr int k_o_rdwr = 0x0002;
@@ -67,7 +68,8 @@ inline constexpr int k_seek_end = 2;
     }
 }
 
-/// Caller-owned bounded POSIX descriptor table (FDs start at 3 to avoid colliding with stdin/stdout/stderr).
+/// Caller-owned bounded POSIX descriptor table (FDs start at 3 to avoid colliding with
+/// stdin/stdout/stderr).
 template <typename VfsType, std::size_t MaxFds = 16U>
 class fd_table
 {
@@ -251,18 +253,17 @@ public:
 
     [[nodiscard]] int unlink(const char* path, int& out_errno) noexcept
     {
-        const core::error err =
-            (path != nullptr) ? m_vfs.unlink(std::string_view(path)) : core::error::invalid_argument;
+        const core::error err = (path != nullptr) ? m_vfs.unlink(std::string_view(path))
+                                                  : core::error::invalid_argument;
         out_errno = to_errno(err);
         return (err == core::error::ok) ? 0 : -1;
     }
 
     [[nodiscard]] int rename(const char* old_p, const char* new_p, int& out_errno) noexcept
     {
-        const core::error err =
-            (old_p != nullptr && new_p != nullptr)
-                ? m_vfs.rename(std::string_view(old_p), std::string_view(new_p))
-                : core::error::invalid_argument;
+        const core::error err = (old_p != nullptr && new_p != nullptr)
+                                    ? m_vfs.rename(std::string_view(old_p), std::string_view(new_p))
+                                    : core::error::invalid_argument;
         out_errno = to_errno(err);
         return (err == core::error::ok) ? 0 : -1;
     }

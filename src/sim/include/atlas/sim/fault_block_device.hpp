@@ -26,7 +26,8 @@ struct fault_config
     uint64_t write_latency_us{0U};
     uint64_t sync_latency_us{0U};
 
-    /// If > 0, fail writes once total_writes reaches this threshold (simulates sudden media failure).
+    /// If > 0, fail writes once total_writes reaches this threshold (simulates sudden media
+    /// failure).
     uint64_t fail_write_after_ops{0U};
     /// If > 0, fail reads once total_reads reaches this threshold.
     uint64_t fail_read_after_ops{0U};
@@ -86,8 +87,7 @@ public:
         return !m_cfg.removed && m_backend.is_present();
     }
 
-    [[nodiscard]] core::error read_sectors(uint64_t lba,
-                                           uint32_t count,
+    [[nodiscard]] core::error read_sectors(uint64_t lba, uint32_t count,
                                            std::span<uint8_t> out) noexcept override
     {
         if (m_clock != nullptr && m_cfg.read_latency_us > 0U)
@@ -140,18 +140,16 @@ public:
         if (m_cfg.corrupt_read_lba != UINT64_MAX && m_cfg.corrupt_read_lba >= lba &&
             m_cfg.corrupt_read_lba < lba + count && m_cfg.corrupt_byte_offset < sec_sz)
         {
-            const std::size_t off =
-                static_cast<std::size_t>(m_cfg.corrupt_read_lba - lba) *
-                    static_cast<std::size_t>(sec_sz) +
-                m_cfg.corrupt_byte_offset;
+            const std::size_t off = static_cast<std::size_t>(m_cfg.corrupt_read_lba - lba) *
+                                        static_cast<std::size_t>(sec_sz) +
+                                    m_cfg.corrupt_byte_offset;
             out[off] ^= m_cfg.corrupt_xor_mask;
         }
 
         return core::error::ok;
     }
 
-    [[nodiscard]] core::error write_sectors(uint64_t lba,
-                                            uint32_t count,
+    [[nodiscard]] core::error write_sectors(uint64_t lba, uint32_t count,
                                             std::span<const uint8_t> data) noexcept override
     {
         if (m_clock != nullptr && m_cfg.write_latency_us > 0U)
@@ -186,8 +184,9 @@ public:
             const core::error rerr = m_backend.read_sectors(lba, 1U, existing);
             if (rerr == core::error::ok)
             {
-                const uint32_t copy_len =
-                    (m_cfg.partial_write_bytes < SectorSize) ? m_cfg.partial_write_bytes : SectorSize;
+                const uint32_t copy_len = (m_cfg.partial_write_bytes < SectorSize)
+                                              ? m_cfg.partial_write_bytes
+                                              : SectorSize;
                 std::memcpy(existing.data(), data.data(), copy_len);
                 const core::error werr = m_backend.write_sectors(lba, 1U, existing);
                 (void)werr;
@@ -211,8 +210,7 @@ public:
                 }
                 m_staged[m_staged_count].lba = lba + i;
                 std::memcpy(m_staged[m_staged_count].data.data(),
-                            data.data() + (static_cast<std::size_t>(i) * SectorSize),
-                            SectorSize);
+                            data.data() + (static_cast<std::size_t>(i) * SectorSize), SectorSize);
                 ++m_staged_count;
             }
             return core::error::ok;
@@ -274,8 +272,14 @@ public:
         return m_staged_count;
     }
 
-    [[nodiscard]] uint64_t read_ops() const noexcept { return m_read_ops; }
-    [[nodiscard]] uint64_t write_ops() const noexcept { return m_write_ops; }
+    [[nodiscard]] uint64_t read_ops() const noexcept
+    {
+        return m_read_ops;
+    }
+    [[nodiscard]] uint64_t write_ops() const noexcept
+    {
+        return m_write_ops;
+    }
 
 private:
     struct staged_sector
@@ -288,8 +292,7 @@ private:
     {
         for (std::size_t i = 0; i < n; ++i)
         {
-            const core::error err =
-                m_backend.write_sectors(m_staged[i].lba, 1U, m_staged[i].data);
+            const core::error err = m_backend.write_sectors(m_staged[i].lba, 1U, m_staged[i].data);
             if (err != core::error::ok)
             {
                 return err;

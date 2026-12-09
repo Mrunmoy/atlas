@@ -48,8 +48,7 @@ namespace
         case 0x005CU: // '\'
         case 0x007CU: // '|'
             return true;
-        default:
-            return false;
+        default: return false;
     }
 }
 
@@ -107,8 +106,7 @@ namespace
 
         // Reject overlong encodings and invalid code points
         if ((extra == 1U && cp < 0x80U) || (extra == 2U && cp < 0x800U) ||
-            (extra == 3U && cp < 0x10000U) || cp > 0x10FFFFU ||
-            (cp >= 0xD800U && cp <= 0xDFFFU))
+            (extra == 3U && cp < 0x10000U) || cp > 0x10FFFFU || (cp >= 0xD800U && cp <= 0xDFFFU))
         {
             return core::error::invalid_argument;
         }
@@ -238,7 +236,8 @@ namespace
 [[nodiscard]] std::size_t build_standard_upcase_table(std::span<uint8_t> out) noexcept
 {
     std::size_t pos = 0U;
-    auto emit_u16 = [&](uint16_t v) noexcept {
+    auto emit_u16 = [&](uint16_t v) noexcept
+    {
         if (pos + 2U <= out.size())
         {
             out[pos] = static_cast<uint8_t>(v & 0xFFU);
@@ -246,7 +245,8 @@ namespace
             pos += 2U;
         }
     };
-    auto emit_skip = [&](uint16_t count) noexcept {
+    auto emit_skip = [&](uint16_t count) noexcept
+    {
         emit_u16(0xFFFFU);
         emit_u16(count);
     };
@@ -330,11 +330,8 @@ namespace
     return (q > UINT32_MAX) ? UINT32_MAX : static_cast<uint32_t>(q);
 }
 
-void serialize_file_entry(uint8_t out[k_dir_entry_size],
-                          uint8_t secondary_count,
-                          uint16_t attributes,
-                          uint32_t create_ts,
-                          uint32_t modify_ts,
+void serialize_file_entry(uint8_t out[k_dir_entry_size], uint8_t secondary_count,
+                          uint16_t attributes, uint32_t create_ts, uint32_t modify_ts,
                           uint32_t access_ts) noexcept
 {
     std::memset(out, 0, k_dir_entry_size);
@@ -347,13 +344,9 @@ void serialize_file_entry(uint8_t out[k_dir_entry_size],
     (void)core::store_le32(std::span<uint8_t>(out, k_dir_entry_size), 16U, access_ts);
 }
 
-void serialize_stream_ext_entry(uint8_t out[k_dir_entry_size],
-                                uint8_t general_secondary_flags,
-                                uint8_t name_length,
-                                uint16_t name_hash,
-                                uint64_t valid_data_length,
-                                uint32_t first_cluster,
-                                uint64_t data_length) noexcept
+void serialize_stream_ext_entry(uint8_t out[k_dir_entry_size], uint8_t general_secondary_flags,
+                                uint8_t name_length, uint16_t name_hash, uint64_t valid_data_length,
+                                uint32_t first_cluster, uint64_t data_length) noexcept
 {
     std::memset(out, 0, k_dir_entry_size);
     out[0] = k_entry_stream_ext;
@@ -371,7 +364,8 @@ void serialize_file_name_entry(uint8_t out[k_dir_entry_size],
     std::memset(out, 0, k_dir_entry_size);
     out[0] = k_entry_file_name;
     out[1] = 0x00U;
-    const std::size_t n = (chunk.size() < k_chars_per_name_entry) ? chunk.size() : k_chars_per_name_entry;
+    const std::size_t n =
+        (chunk.size() < k_chars_per_name_entry) ? chunk.size() : k_chars_per_name_entry;
     for (std::size_t i = 0U; i < n; ++i)
     {
         (void)core::store_le16(std::span<uint8_t>(out, k_dir_entry_size), 2U + i * 2U, chunk[i]);
@@ -456,8 +450,7 @@ uint16_t exfat_volume::upcase_char(uint16_t cp) const noexcept
 
 bool exfat_volume::is_valid_cluster(uint32_t cluster) const noexcept
 {
-    return cluster >= k_first_data_cluster &&
-           cluster <= m_boot.cluster_count + 1U &&
+    return cluster >= k_first_data_cluster && cluster <= m_boot.cluster_count + 1U &&
            cluster <= k_max_cluster_number;
 }
 
@@ -625,15 +618,14 @@ core::error exfat_volume::load_boot_region(uint64_t base_sector, boot_sector& ou
     {
         return core::error::corrupt_metadata;
     }
-    const uint64_t heap_sectors =
-        static_cast<uint64_t>(bs.cluster_count) << bs.sectors_per_cluster_shift;
+    const uint64_t heap_sectors = static_cast<uint64_t>(bs.cluster_count)
+                                  << bs.sectors_per_cluster_shift;
     if (bs.volume_length > dev_info.sector_count ||
         static_cast<uint64_t>(bs.cluster_heap_offset) + heap_sectors > bs.volume_length)
     {
         return core::error::corrupt_metadata;
     }
-    if (bs.root_dir_cluster < k_first_data_cluster ||
-        bs.root_dir_cluster > bs.cluster_count + 1U)
+    if (bs.root_dir_cluster < k_first_data_cluster || bs.root_dir_cluster > bs.cluster_count + 1U)
     {
         return core::error::corrupt_metadata;
     }
@@ -754,7 +746,8 @@ core::error exfat_volume::fat_read(uint32_t cluster, uint32_t& out_next) noexcep
     const uint64_t byte_off = static_cast<uint64_t>(cluster) * 4ULL;
     const uint64_t sec_lba = static_cast<uint64_t>(active_fat_offset()) +
                              (byte_off / static_cast<uint64_t>(m_bytes_per_sector));
-    const uint32_t off_in_sec = static_cast<uint32_t>(byte_off % static_cast<uint64_t>(m_bytes_per_sector));
+    const uint32_t off_in_sec =
+        static_cast<uint32_t>(byte_off % static_cast<uint64_t>(m_bytes_per_sector));
     const core::error err = fat_load_sector(sec_lba);
     if (err != core::error::ok)
     {
@@ -773,7 +766,8 @@ core::error exfat_volume::fat_write(uint32_t cluster, uint32_t value) noexcept
     const uint64_t byte_off = static_cast<uint64_t>(cluster) * 4ULL;
     const uint64_t sec_lba = static_cast<uint64_t>(active_fat_offset()) +
                              (byte_off / static_cast<uint64_t>(m_bytes_per_sector));
-    const uint32_t off_in_sec = static_cast<uint32_t>(byte_off % static_cast<uint64_t>(m_bytes_per_sector));
+    const uint32_t off_in_sec =
+        static_cast<uint32_t>(byte_off % static_cast<uint64_t>(m_bytes_per_sector));
     const core::error err = fat_load_sector(sec_lba);
     if (err != core::error::ok)
     {
@@ -785,8 +779,7 @@ core::error exfat_volume::fat_write(uint32_t cluster, uint32_t value) noexcept
     return core::error::ok;
 }
 
-core::error exfat_volume::chain_next_cluster(const chain_desc& chain,
-                                             uint32_t current_cluster,
+core::error exfat_volume::chain_next_cluster(const chain_desc& chain, uint32_t current_cluster,
                                              uint32_t& out_next) noexcept
 {
     if (!is_valid_cluster(current_cluster))
@@ -813,8 +806,7 @@ core::error exfat_volume::chain_next_cluster(const chain_desc& chain,
     return fat_read(current_cluster, out_next);
 }
 
-core::error exfat_volume::chain_cluster_at(const chain_desc& chain,
-                                           uint32_t cluster_index,
+core::error exfat_volume::chain_cluster_at(const chain_desc& chain, uint32_t cluster_index,
                                            uint32_t& out_cluster) noexcept
 {
     if (!is_valid_cluster(chain.first_cluster))
@@ -953,8 +945,8 @@ core::error exfat_volume::bitmap_sector_for_byte(uint64_t byte_offset, uint64_t&
     uint32_t clus = m_bitmap.first_cluster;
     if (clus_idx > 0U)
     {
-        // Allocation Bitmap may span multiple clusters; check FAT chain first, fall back to contiguous
-        // if FAT entry is 0 (some formatters mark bitmap contiguous without FAT links).
+        // Allocation Bitmap may span multiple clusters; check FAT chain first, fall back to
+        // contiguous if FAT entry is 0 (some formatters mark bitmap contiguous without FAT links).
         for (uint32_t i = 0U; i < clus_idx; ++i)
         {
             uint32_t next = 0U;
@@ -1029,7 +1021,8 @@ core::error exfat_volume::bitmap_set(uint32_t cluster, bool allocated) noexcept
     const bool was_alloc = (m_arena.bitmap_buf[off_in_sec] & bit_mask) != 0U;
     if (allocated && !was_alloc)
     {
-        m_arena.bitmap_buf[off_in_sec] = static_cast<uint8_t>(m_arena.bitmap_buf[off_in_sec] | bit_mask);
+        m_arena.bitmap_buf[off_in_sec] =
+            static_cast<uint8_t>(m_arena.bitmap_buf[off_in_sec] | bit_mask);
         m_bitmap_buf_dirty = true;
         if (m_free_clusters > 0U)
         {
@@ -1084,8 +1077,7 @@ core::error exfat_volume::count_free_clusters() noexcept
         byte_off += chunk;
     }
 
-    m_free_clusters =
-        (allocated <= m_boot.cluster_count) ? (m_boot.cluster_count - allocated) : 0U;
+    m_free_clusters = (allocated <= m_boot.cluster_count) ? (m_boot.cluster_count - allocated) : 0U;
     return core::error::ok;
 }
 
@@ -1203,8 +1195,7 @@ core::error exfat_volume::materialize_fat_chain(uint32_t first_cluster, uint32_t
     return core::error::ok;
 }
 
-core::error exfat_volume::free_clusters(uint32_t first_cluster,
-                                        uint32_t count_if_no_fat_chain,
+core::error exfat_volume::free_clusters(uint32_t first_cluster, uint32_t count_if_no_fat_chain,
                                         bool no_fat_chain) noexcept
 {
     if (first_cluster == 0U)
@@ -1305,7 +1296,8 @@ core::error exfat_volume::load_upcase_table() noexcept
             const std::size_t n =
                 (rem < m_bytes_per_sector) ? static_cast<std::size_t>(rem) : m_bytes_per_sector;
 
-            checksum = upcase_checksum_step(checksum, std::span<const uint8_t>(m_arena.aux_buf.data(), n));
+            checksum =
+                upcase_checksum_step(checksum, std::span<const uint8_t>(m_arena.aux_buf.data(), n));
 
             for (std::size_t off = 0U; off + 1U < n; off += 2U)
             {
@@ -1397,10 +1389,8 @@ uint16_t exfat_volume::hash_utf16_name(std::span<const uint16_t> name) const noe
 
 // ── Directory slot I/O & entry-set operations ─────────────────────────────────
 
-core::error exfat_volume::dir_slot_location(const chain_desc& dir,
-                                            uint64_t slot_idx,
-                                            uint64_t& out_lba,
-                                            uint32_t& out_offset) noexcept
+core::error exfat_volume::dir_slot_location(const chain_desc& dir, uint64_t slot_idx,
+                                            uint64_t& out_lba, uint32_t& out_offset) noexcept
 {
     const uint64_t byte_off = slot_idx * static_cast<uint64_t>(k_dir_entry_size);
     if (!dir.is_root && byte_off >= dir.data_length)
@@ -1423,8 +1413,7 @@ core::error exfat_volume::dir_slot_location(const chain_desc& dir,
     return core::error::ok;
 }
 
-core::error exfat_volume::dir_read_slot(const chain_desc& dir,
-                                        uint64_t slot_idx,
+core::error exfat_volume::dir_read_slot(const chain_desc& dir, uint64_t slot_idx,
                                         uint8_t out[k_dir_entry_size]) noexcept
 {
     uint64_t lba = 0U;
@@ -1443,8 +1432,7 @@ core::error exfat_volume::dir_read_slot(const chain_desc& dir,
     return core::error::ok;
 }
 
-core::error exfat_volume::dir_write_slot(const chain_desc& dir,
-                                         uint64_t slot_idx,
+core::error exfat_volume::dir_write_slot(const chain_desc& dir, uint64_t slot_idx,
                                          const uint8_t in[k_dir_entry_size]) noexcept
 {
     uint64_t lba = 0U;
@@ -1463,12 +1451,10 @@ core::error exfat_volume::dir_write_slot(const chain_desc& dir,
     return write_sector_raw(lba, m_arena.sector_buf.data());
 }
 
-core::error exfat_volume::dir_read_entry_set(
-    const chain_desc& dir,
-    uint64_t slot_idx,
-    file_entry_info& out_info,
-    std::array<uint16_t, k_max_name_chars>& out_name,
-    uint64_t& out_slots_consumed) noexcept
+core::error exfat_volume::dir_read_entry_set(const chain_desc& dir, uint64_t slot_idx,
+                                             file_entry_info& out_info,
+                                             std::array<uint16_t, k_max_name_chars>& out_name,
+                                             uint64_t& out_slots_consumed) noexcept
 {
     uint8_t set_buf[k_max_entry_set_count * k_dir_entry_size]{};
     core::error err = dir_read_slot(dir, slot_idx, set_buf);
@@ -1498,8 +1484,8 @@ core::error exfat_volume::dir_read_entry_set(
 
     // Verify exact 16-bit entry-set checksum (Section 7.4.1)
     const uint16_t stored_csum = core::read_le16_unchecked(set_buf + 2U);
-    const uint16_t computed_csum = entry_set_checksum(
-        std::span<const uint8_t>(set_buf, total_entries * k_dir_entry_size));
+    const uint16_t computed_csum =
+        entry_set_checksum(std::span<const uint8_t>(set_buf, total_entries * k_dir_entry_size));
     if (stored_csum != computed_csum)
     {
         return core::error::corrupt_metadata;
@@ -1561,8 +1547,7 @@ core::error exfat_volume::dir_read_entry_set(
     return core::error::ok;
 }
 
-core::error exfat_volume::dir_find(const chain_desc& dir,
-                                   std::span<const uint16_t> target_name,
+core::error exfat_volume::dir_find(const chain_desc& dir, std::span<const uint16_t> target_name,
                                    dir_match& out) noexcept
 {
     const uint16_t target_hash = hash_utf16_name(target_name);
@@ -1742,8 +1727,7 @@ core::error exfat_volume::dir_grow(resolved_dir& rdir) noexcept
     return core::error::ok;
 }
 
-core::error exfat_volume::dir_find_free_slots(resolved_dir& rdir,
-                                              uint32_t needed,
+core::error exfat_volume::dir_find_free_slots(resolved_dir& rdir, uint32_t needed,
                                               uint64_t& out_start_slot) noexcept
 {
     uint64_t run_start = 0U;
@@ -1792,8 +1776,7 @@ core::error exfat_volume::dir_find_free_slots(resolved_dir& rdir,
 
 core::error exfat_volume::dir_create_entry_set(resolved_dir& rdir,
                                                std::span<const uint16_t> utf16_name,
-                                               const file_entry_info& info,
-                                               uint64_t& out_slot_idx,
+                                               const file_entry_info& info, uint64_t& out_slot_idx,
                                                uint8_t& out_secondary_count) noexcept
 {
     const uint32_t name_entries = static_cast<uint32_t>(
@@ -1809,7 +1792,8 @@ core::error exfat_volume::dir_create_entry_set(resolved_dir& rdir,
     }
 
     uint8_t set_buf[k_max_entry_set_count * k_dir_entry_size]{};
-    const uint32_t ts = (info.create_timestamp != 0U) ? info.create_timestamp : k_default_dos_timestamp;
+    const uint32_t ts =
+        (info.create_timestamp != 0U) ? info.create_timestamp : k_default_dos_timestamp;
     const uint32_t mts = (info.modify_timestamp != 0U) ? info.modify_timestamp : ts;
     const uint32_t ats = (info.access_timestamp != 0U) ? info.access_timestamp : mts;
 
@@ -1828,8 +1812,8 @@ core::error exfat_volume::dir_create_entry_set(resolved_dir& rdir,
                                   utf16_name.subspan(offset, chunk_len));
     }
 
-    const uint16_t csum = entry_set_checksum(
-        std::span<const uint8_t>(set_buf, total_entries * k_dir_entry_size));
+    const uint16_t csum =
+        entry_set_checksum(std::span<const uint8_t>(set_buf, total_entries * k_dir_entry_size));
     (void)core::store_le16(std::span<uint8_t>(set_buf, k_dir_entry_size), 2U, csum);
 
     for (uint32_t i = 0U; i < total_entries; ++i)
@@ -1846,14 +1830,11 @@ core::error exfat_volume::dir_create_entry_set(resolved_dir& rdir,
     return core::error::ok;
 }
 
-core::error exfat_volume::dir_update_entry_set_meta(
-    const chain_desc& parent_dir,
-    uint64_t slot_idx,
-    uint8_t secondary_count,
-    uint32_t first_cluster,
-    uint64_t data_length,
-    uint64_t valid_data_length,
-    uint8_t general_secondary_flags) noexcept
+core::error exfat_volume::dir_update_entry_set_meta(const chain_desc& parent_dir, uint64_t slot_idx,
+                                                    uint8_t secondary_count, uint32_t first_cluster,
+                                                    uint64_t data_length,
+                                                    uint64_t valid_data_length,
+                                                    uint8_t general_secondary_flags) noexcept
 {
     if (secondary_count < 2U || secondary_count > k_max_secondary_count)
     {
@@ -1864,7 +1845,8 @@ core::error exfat_volume::dir_update_entry_set_meta(
 
     for (uint32_t i = 0U; i < total_entries; ++i)
     {
-        const core::error err = dir_read_slot(parent_dir, slot_idx + i, set_buf + (i * k_dir_entry_size));
+        const core::error err =
+            dir_read_slot(parent_dir, slot_idx + i, set_buf + (i * k_dir_entry_size));
         if (err != core::error::ok)
         {
             return err;
@@ -1881,8 +1863,8 @@ core::error exfat_volume::dir_update_entry_set_meta(
     (void)core::store_le32(std::span<uint8_t>(stream, k_dir_entry_size), 20U, first_cluster);
     (void)core::store_le64(std::span<uint8_t>(stream, k_dir_entry_size), 24U, data_length);
 
-    const uint16_t csum = entry_set_checksum(
-        std::span<const uint8_t>(set_buf, total_entries * k_dir_entry_size));
+    const uint16_t csum =
+        entry_set_checksum(std::span<const uint8_t>(set_buf, total_entries * k_dir_entry_size));
     (void)core::store_le16(std::span<uint8_t>(set_buf, k_dir_entry_size), 2U, csum);
 
     // Only entries 0 (SetChecksum) and 1 (Stream Extension) changed
@@ -1894,8 +1876,7 @@ core::error exfat_volume::dir_update_entry_set_meta(
     return dir_write_slot(parent_dir, slot_idx + 1U, stream);
 }
 
-core::error exfat_volume::dir_delete_entry_set(const chain_desc& parent_dir,
-                                               uint64_t slot_idx,
+core::error exfat_volume::dir_delete_entry_set(const chain_desc& parent_dir, uint64_t slot_idx,
                                                uint8_t secondary_count) noexcept
 {
     const uint32_t total_entries = 1U + static_cast<uint32_t>(secondary_count);
@@ -1949,8 +1930,7 @@ core::error exfat_volume::dir_is_empty(const chain_desc& dir, bool& out_empty) n
 
 // ── Path resolution ───────────────────────────────────────────────────────────
 
-core::error exfat_volume::resolve_parent_dir(std::string_view path,
-                                             resolved_dir& out_parent,
+core::error exfat_volume::resolve_parent_dir(std::string_view path, resolved_dir& out_parent,
                                              std::string_view& out_leaf) noexcept
 {
     if (path.empty() || path[0] != '/')
@@ -2030,8 +2010,7 @@ core::error exfat_volume::resolve_parent_dir(std::string_view path,
     return core::error::invalid_argument;
 }
 
-core::error exfat_volume::resolve_directory(std::string_view path,
-                                            resolved_dir& out_dir) noexcept
+core::error exfat_volume::resolve_directory(std::string_view path, resolved_dir& out_dir) noexcept
 {
     if (path.empty() || path[0] != '/')
     {
@@ -2315,15 +2294,15 @@ core::error exfat_volume::format(partition::destructive_authorization auth,
     const uint8_t bps_shift = log2_exact(bps);
     const uint64_t total_sectors = dev_info.sector_count;
 
-    uint32_t spc = (opts.sectors_per_cluster == 0U)
-                       ? choose_sectors_per_cluster(total_sectors, bps)
-                       : opts.sectors_per_cluster;
+    uint32_t spc = (opts.sectors_per_cluster == 0U) ? choose_sectors_per_cluster(total_sectors, bps)
+                                                    : opts.sectors_per_cluster;
     if (!is_power_of_two(spc))
     {
         return core::error::invalid_argument;
     }
     const uint8_t spc_shift = log2_exact(spc);
-    if (static_cast<uint32_t>(bps_shift) + static_cast<uint32_t>(spc_shift) > k_max_cluster_shift_sum)
+    if (static_cast<uint32_t>(bps_shift) + static_cast<uint32_t>(spc_shift) >
+        k_max_cluster_shift_sum)
     {
         return core::error::invalid_argument;
     }
@@ -2342,8 +2321,7 @@ core::error exfat_volume::format(partition::destructive_authorization auth,
         est_clusters = k_max_cluster_count;
     }
 
-    uint32_t fat_length =
-        ceil_div_u64_to_u32((est_clusters + 2ULL) * 4ULL, bps);
+    uint32_t fat_length = ceil_div_u64_to_u32((est_clusters + 2ULL) * 4ULL, bps);
     uint32_t cluster_heap_offset = fat_offset + fat_length;
     // Align cluster heap to sectors_per_cluster when space permits (improves flash alignment)
     if (spc > 1U && (cluster_heap_offset % spc) != 0U)
@@ -2421,8 +2399,10 @@ core::error exfat_volume::format(partition::destructive_authorization auth,
     // Zero remaining FAT sectors only up to what's needed (or full FAT for small volumes;
     // for >4 GiB volumes, FAT can be large so we zero every FAT sector cleanly).
     // Note: Only zero sectors beyond highest_init_fat_sec if fat_length is modest, or always zero
-    // all FAT sectors? Wait: on a 16 GiB sparse volume with 128 KiB clusters, cluster_count = 131,072
-    // -> FAT is 512 KiB = 1024 sectors (instant!). So zeroing all FAT sectors is both fast and clean!
+    // all FAT sectors? Wait: on a 16 GiB sparse volume with 128 KiB clusters, cluster_count =
+    // 131,072
+    // -> FAT is 512 KiB = 1024 sectors (instant!). So zeroing all FAT sectors is both fast and
+    // clean!
     for (uint32_t s = 0U; s < fat_length; ++s)
     {
         if (s <= highest_init_fat_sec)
@@ -2452,8 +2432,8 @@ core::error exfat_volume::format(partition::destructive_authorization auth,
                 }
                 if (val != 0U)
                 {
-                    (void)core::store_le32(std::span<uint8_t>(m_arena.fat_buf.data(), bps),
-                                           k * 4U, val);
+                    (void)core::store_le32(std::span<uint8_t>(m_arena.fat_buf.data(), bps), k * 4U,
+                                           val);
                 }
             }
             const core::error err = write_sector_raw(fat_offset + s, m_arena.fat_buf.data());
@@ -2514,15 +2494,16 @@ core::error exfat_volume::format(partition::destructive_authorization auth,
     std::memset(m_arena.aux_buf.data(), 0, bps);
     const std::size_t upcase_bytes =
         build_standard_upcase_table(std::span<uint8_t>(m_arena.aux_buf.data(), bps));
-    const uint32_t upcase_csum = upcase_checksum_step(
-        0U, std::span<const uint8_t>(m_arena.aux_buf.data(), upcase_bytes));
+    const uint32_t upcase_csum =
+        upcase_checksum_step(0U, std::span<const uint8_t>(m_arena.aux_buf.data(), upcase_bytes));
     err = write_sector_raw(cluster_to_sector(upcase_first_cluster), m_arena.aux_buf.data());
     if (err != core::error::ok)
     {
         return err;
     }
 
-    // 4. Write Root Directory cluster (0x83 Volume Label, 0x81 Allocation Bitmap, 0x82 Up-Case Table)
+    // 4. Write Root Directory cluster (0x83 Volume Label, 0x81 Allocation Bitmap, 0x82 Up-Case
+    // Table)
     err = zero_cluster(root_first_cluster);
     if (err != core::error::ok)
     {
@@ -2555,7 +2536,8 @@ core::error exfat_volume::format(partition::destructive_authorization auth,
         uint8_t* ent = m_arena.sector_buf.data() + entry_off;
         ent[0] = k_entry_alloc_bitmap;
         ent[1] = 0x00U;
-        (void)core::store_le32(std::span<uint8_t>(ent, k_dir_entry_size), 20U, bitmap_first_cluster);
+        (void)core::store_le32(std::span<uint8_t>(ent, k_dir_entry_size), 20U,
+                               bitmap_first_cluster);
         (void)core::store_le64(std::span<uint8_t>(ent, k_dir_entry_size), 24U, bitmap_bytes);
         entry_off += k_dir_entry_size;
     }
@@ -2565,7 +2547,8 @@ core::error exfat_volume::format(partition::destructive_authorization auth,
         uint8_t* ent = m_arena.sector_buf.data() + entry_off;
         ent[0] = k_entry_upcase_table;
         (void)core::store_le32(std::span<uint8_t>(ent, k_dir_entry_size), 4U, upcase_csum);
-        (void)core::store_le32(std::span<uint8_t>(ent, k_dir_entry_size), 20U, upcase_first_cluster);
+        (void)core::store_le32(std::span<uint8_t>(ent, k_dir_entry_size), 20U,
+                               upcase_first_cluster);
         (void)core::store_le64(std::span<uint8_t>(ent, k_dir_entry_size), 24U,
                                static_cast<uint64_t>(upcase_bytes));
     }
@@ -2577,7 +2560,8 @@ core::error exfat_volume::format(partition::destructive_authorization auth,
     }
 
     // 5. Build and write Main Boot Region (0..11) and Backup Boot Region (12..23)
-    auto write_boot_region = [&](uint64_t base) noexcept -> core::error {
+    auto write_boot_region = [&](uint64_t base) noexcept -> core::error
+    {
         uint32_t csum = 0U;
 
         // Sector 0: Main/Backup Boot Sector
@@ -2770,8 +2754,8 @@ core::error exfat_volume::flush_file_metadata(file_slot& fh) noexcept
     {
         return core::error::ok;
     }
-    const uint8_t sflags = static_cast<uint8_t>(
-        k_sflag_allocation_possible | (fh.no_fat_chain ? k_sflag_no_fat_chain : 0U));
+    const uint8_t sflags = static_cast<uint8_t>(k_sflag_allocation_possible |
+                                                (fh.no_fat_chain ? k_sflag_no_fat_chain : 0U));
     const core::error err =
         dir_update_entry_set_meta(fh.parent_dir, fh.entry_slot_idx, fh.secondary_count,
                                   fh.first_cluster, fh.data_length, fh.valid_data_length, sflags);
@@ -2783,8 +2767,7 @@ core::error exfat_volume::flush_file_metadata(file_slot& fh) noexcept
     return core::error::ok;
 }
 
-core::error exfat_volume::ensure_file_clusters(file_slot& fh,
-                                               uint32_t target_clusters,
+core::error exfat_volume::ensure_file_clusters(file_slot& fh, uint32_t target_clusters,
                                                bool allow_no_fat_chain) noexcept
 {
     if (target_clusters <= fh.allocated_clusters)
@@ -2945,8 +2928,7 @@ core::error exfat_volume::ensure_file_clusters(file_slot& fh,
     return core::error::ok;
 }
 
-core::error exfat_volume::zero_fill_file_range(file_slot& fh,
-                                               uint64_t start_off,
+core::error exfat_volume::zero_fill_file_range(file_slot& fh, uint64_t start_off,
                                                uint64_t end_off) noexcept
 {
     if (start_off >= end_off)
@@ -3206,8 +3188,7 @@ core::error exfat_volume::close(fs::backend_handle h) noexcept
     return err;
 }
 
-core::result<std::size_t> exfat_volume::read(fs::backend_handle h,
-                                             std::span<uint8_t> out) noexcept
+core::result<std::size_t> exfat_volume::read(fs::backend_handle h, std::span<uint8_t> out) noexcept
 {
     if (!m_mounted)
     {
@@ -3440,8 +3421,7 @@ core::result<std::size_t> exfat_volume::write(fs::backend_handle h,
     return total_written;
 }
 
-core::result<uint64_t> exfat_volume::seek(fs::backend_handle h,
-                                          int64_t offset,
+core::result<uint64_t> exfat_volume::seek(fs::backend_handle h, int64_t offset,
                                           fs::seek_origin origin) noexcept
 {
     if (!m_mounted)
@@ -3457,17 +3437,10 @@ core::result<uint64_t> exfat_volume::seek(fs::backend_handle h,
     uint64_t base = 0U;
     switch (origin)
     {
-        case fs::seek_origin::set:
-            base = 0U;
-            break;
-        case fs::seek_origin::cur:
-            base = fh.position;
-            break;
-        case fs::seek_origin::end:
-            base = fh.data_length;
-            break;
-        default:
-            return core::error::invalid_argument;
+        case fs::seek_origin::set: base = 0U; break;
+        case fs::seek_origin::cur: base = fh.position; break;
+        case fs::seek_origin::end: base = fh.data_length; break;
+        default: return core::error::invalid_argument;
     }
 
     uint64_t target = 0U;
@@ -3775,8 +3748,8 @@ core::error exfat_volume::mkdir(std::string_view path) noexcept
 
     uint64_t slot_idx = 0U;
     uint8_t sec_cnt = 0U;
-    err = dir_create_entry_set(parent, std::span<const uint16_t>(leaf_u16.data(), leaf_len),
-                               info, slot_idx, sec_cnt);
+    err = dir_create_entry_set(parent, std::span<const uint16_t>(leaf_u16.data(), leaf_len), info,
+                               slot_idx, sec_cnt);
     if (err != core::error::ok)
     {
         (void)bitmap_set(new_clus, false);
@@ -4022,11 +3995,11 @@ core::error exfat_volume::rename(std::string_view old_path, std::string_view new
     }
 
     const bool same_parent = (old_parent.dir.first_cluster == new_parent.dir.first_cluster);
-    if (same_parent &&
-        names_equal_ci(std::span<const uint16_t>(old_u16.data(), old_len),
-                       std::span<const uint16_t>(new_u16.data(), new_len)))
+    if (same_parent && names_equal_ci(std::span<const uint16_t>(old_u16.data(), old_len),
+                                      std::span<const uint16_t>(new_u16.data(), new_len)))
     {
-        // Same directory & case-insensitively equal: exact match is no-op; case-only rename updates spelling in place
+        // Same directory & case-insensitively equal: exact match is no-op; case-only rename updates
+        // spelling in place
         bool exact = (old_len == new_len);
         for (std::size_t i = 0U; exact && i < old_len; ++i)
         {
@@ -4044,7 +4017,8 @@ core::error exfat_volume::rename(std::string_view old_path, std::string_view new
     {
         // Reject if destination already exists
         dir_match dst_exist{};
-        err = dir_find(new_parent.dir, std::span<const uint16_t>(new_u16.data(), new_len), dst_exist);
+        err =
+            dir_find(new_parent.dir, std::span<const uint16_t>(new_u16.data(), new_len), dst_exist);
         if (err == core::error::ok)
         {
             return core::error::already_exists;

@@ -86,10 +86,7 @@ core::error littlefs_volume::map_lfs_error(int err) noexcept
     }
 }
 
-int littlefs_volume::bd_read(const lfs_config* c,
-                             lfs_block_t block,
-                             lfs_off_t off,
-                             void* buffer,
+int littlefs_volume::bd_read(const lfs_config* c, lfs_block_t block, lfs_off_t off, void* buffer,
                              lfs_size_t size) noexcept
 {
     auto* self = static_cast<littlefs_volume*>(c->context);
@@ -141,11 +138,8 @@ int littlefs_volume::bd_read(const lfs_config* c,
     return LFS_ERR_IO;
 }
 
-int littlefs_volume::bd_prog(const lfs_config* c,
-                             lfs_block_t block,
-                             lfs_off_t off,
-                             const void* buffer,
-                             lfs_size_t size) noexcept
+int littlefs_volume::bd_prog(const lfs_config* c, lfs_block_t block, lfs_off_t off,
+                             const void* buffer, lfs_size_t size) noexcept
 {
     auto* self = static_cast<littlefs_volume*>(c->context);
     if (self->m_flash_dev != nullptr)
@@ -187,7 +181,8 @@ int littlefs_volume::bd_erase(const lfs_config* c, lfs_block_t block) noexcept
     if (self->m_block_dev != nullptr)
     {
         const uint32_t sec_sz = self->m_block_dev->info().sector_size;
-        if (sec_sz == 0U || sec_sz > self->m_sector_scratch.size() || (c->block_size % sec_sz) != 0U)
+        if (sec_sz == 0U || sec_sz > self->m_sector_scratch.size() ||
+            (c->block_size % sec_sz) != 0U)
         {
             return LFS_ERR_INVAL;
         }
@@ -242,18 +237,18 @@ core::error littlefs_volume::configure_lfs() noexcept
         m_lfs_cfg.prog_size = geo.prog_size;
         m_lfs_cfg.block_size = geo.erase_block_size;
         m_lfs_cfg.block_count = static_cast<lfs_size_t>(geo.erase_block_count);
-        const uint32_t cache_sz =
-            (m_user_cfg.cache_size <= k_max_cache_size && m_user_cfg.cache_size <= geo.erase_block_size)
-                ? m_user_cfg.cache_size
-                : geo.prog_size;
+        const uint32_t cache_sz = (m_user_cfg.cache_size <= k_max_cache_size &&
+                                   m_user_cfg.cache_size <= geo.erase_block_size)
+                                      ? m_user_cfg.cache_size
+                                      : geo.prog_size;
         m_lfs_cfg.cache_size = cache_sz;
         m_lfs_cfg.block_cycles = m_user_cfg.block_cycles;
     }
     else if (m_block_dev != nullptr)
     {
         const block::block_device_info bi = m_block_dev->info();
-        const uint32_t blk_sz = (m_user_cfg.block_size >= bi.sector_size) ? m_user_cfg.block_size
-                                                                          : bi.sector_size;
+        const uint32_t blk_sz =
+            (m_user_cfg.block_size >= bi.sector_size) ? m_user_cfg.block_size : bi.sector_size;
         if (bi.sector_size == 0U || (blk_sz % bi.sector_size) != 0U)
         {
             return core::error::invalid_argument;
@@ -267,7 +262,8 @@ core::error littlefs_volume::configure_lfs() noexcept
         m_lfs_cfg.prog_size = bi.sector_size;
         m_lfs_cfg.block_size = blk_sz;
         m_lfs_cfg.block_count = static_cast<lfs_size_t>(blk_cnt);
-        m_lfs_cfg.cache_size = (bi.sector_size <= k_max_cache_size) ? bi.sector_size : k_max_cache_size;
+        m_lfs_cfg.cache_size =
+            (bi.sector_size <= k_max_cache_size) ? bi.sector_size : k_max_cache_size;
         m_lfs_cfg.block_cycles = -1;
     }
     else
@@ -275,9 +271,9 @@ core::error littlefs_volume::configure_lfs() noexcept
         return core::error::invalid_argument;
     }
 
-    m_lfs_cfg.lookahead_size =
-        (m_user_cfg.lookahead_size <= k_max_lookahead_size) ? m_user_cfg.lookahead_size
-                                                            : k_max_lookahead_size;
+    m_lfs_cfg.lookahead_size = (m_user_cfg.lookahead_size <= k_max_lookahead_size)
+                                   ? m_user_cfg.lookahead_size
+                                   : k_max_lookahead_size;
     m_lfs_cfg.read_buffer = m_read_buf.data();
     m_lfs_cfg.prog_buffer = m_prog_buf.data();
     m_lfs_cfg.lookahead_buffer = m_lookahead_buf.data();
@@ -547,8 +543,7 @@ core::result<std::size_t> littlefs_volume::write(fs::backend_handle h,
     return static_cast<std::size_t>(rc);
 }
 
-core::result<uint64_t> littlefs_volume::seek(fs::backend_handle h,
-                                             int64_t offset,
+core::result<uint64_t> littlefs_volume::seek(fs::backend_handle h, int64_t offset,
                                              fs::seek_origin origin) noexcept
 {
     if (!m_mounted)

@@ -130,7 +130,8 @@ core::error write_protective_mbr(block::block_device& dev, destructive_authoriza
         return core::error::invalid_argument;
     }
 
-    // UEFI-GPT §5.2.3: Protective MBR with single 0xEE partition covering LBA 1..min(last, 0xFFFFFFFF)
+    // UEFI-GPT §5.2.3: Protective MBR with single 0xEE partition covering LBA 1..min(last,
+    // 0xFFFFFFFF)
     std::array<uint8_t, k_sector_size> mbr{};
     uint8_t* p = mbr.data() + k_mbr_table_offset;
     p[0] = 0x00U;

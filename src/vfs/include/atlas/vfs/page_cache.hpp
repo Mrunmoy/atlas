@@ -106,7 +106,8 @@ struct dirty_page_snapshot
     uint32_t valid_bytes{0U};
 };
 
-/// Abstract caller-owned VFS file-data page cache interface (zero heap, non-virtual protected dtor).
+/// Abstract caller-owned VFS file-data page cache interface (zero heap, non-virtual protected
+/// dtor).
 ///
 /// Lock contract:
 /// - Internal `cache_mtx` is a leaf lock relative to `vfs_table_mtx` and `volume_mutex`, and is
@@ -123,49 +124,44 @@ public:
     [[nodiscard]] virtual page_cache_stats stats() const noexcept = 0;
 
     /// Track/query cached logical file size for `(mount_gen, file_id)`.
-    virtual void register_file_size(uint32_t mount_gen, uint64_t file_id, uint64_t size) noexcept = 0;
-    [[nodiscard]] virtual bool get_file_size(uint32_t mount_gen,
-                                             uint64_t file_id,
+    virtual void register_file_size(uint32_t mount_gen, uint64_t file_id,
+                                    uint64_t size) noexcept = 0;
+    [[nodiscard]] virtual bool get_file_size(uint32_t mount_gen, uint64_t file_id,
                                              uint64_t& out_size) const noexcept = 0;
-    virtual void update_file_size_at_least(uint32_t mount_gen,
-                                           uint64_t file_id,
+    virtual void update_file_size_at_least(uint32_t mount_gen, uint64_t file_id,
                                            uint64_t min_size) noexcept = 0;
 
     /// Probe for a read of `[page_offset, page_offset + out.size())` within `key`.
     /// - If hit: copies bytes into `out` and sets `res.hit = true` (no backend I/O needed!).
-    /// - If miss: reserves a `filling` slot and sets `res.need_fill = true` + `res.slot_index` + `res.slot_gen`.
+    /// - If miss: reserves a `filling` slot and sets `res.need_fill = true` + `res.slot_index` +
+    /// `res.slot_gen`.
     /// - If another thread is currently filling `key`: waits via `condvar_interface` then retries
     ///   (returns `core::error::busy` in single-threaded bare-metal mode where `mtx == nullptr`).
     /// - Returns `core::error::cache_full` if no clean victim exists to reserve for a fill.
-    [[nodiscard]] virtual core::result<cache_read_probe> begin_read_page(
-        page_key key,
-        std::size_t page_offset,
-        std::span<uint8_t> out) noexcept = 0;
+    [[nodiscard]] virtual core::result<cache_read_probe>
+    begin_read_page(page_key key, std::size_t page_offset, std::span<uint8_t> out) noexcept = 0;
 
     /// Complete a page fill previously reserved by `begin_read_page()`.
     /// Verifies `slot_gen` to prevent ABA corruption; respects `pending_invalidate`.
-    virtual void complete_fill_page(std::size_t slot_index,
-                                    uint64_t slot_gen,
+    virtual void complete_fill_page(std::size_t slot_index, uint64_t slot_gen,
                                     std::span<const uint8_t> filled_data,
                                     core::error fill_err) noexcept = 0;
 
     /// Buffer a write into `[page_offset, page_offset + data.size())` of `key` under `cache_mtx`.
-    /// - If `is_full_page_overwrite` is true or the page is already cached, accepts the write without
+    /// - If `is_full_page_overwrite` is true or the page is already cached, accepts the write
+    /// without
     ///   requiring a prior backend read!
     /// - If the page is NOT cached and this is a partial write (`!is_full_page_overwrite`), returns
     ///   `core::error::not_found` so the caller can perform a read-modify-write fill first.
     /// - Returns `core::error::cache_full` when all slots are dirty/pinned.
-    [[nodiscard]] virtual core::error write_page(page_key key,
-                                                 std::size_t page_offset,
-                                                 std::span<const uint8_t> data,
-                                                 bool mark_dirty,
+    [[nodiscard]] virtual core::error write_page(page_key key, std::size_t page_offset,
+                                                 std::span<const uint8_t> data, bool mark_dirty,
                                                  bool is_full_page_overwrite,
                                                  uint32_t min_valid_bytes) noexcept = 0;
 
     /// Update an already-cached page in place (used by write-through / read-only coherence).
     /// Does not allocate a new slot on miss; respects `error_indeterminate` and in-flight I/O.
-    virtual void update_if_present(page_key key,
-                                   std::size_t page_offset,
+    virtual void update_if_present(page_key key, std::size_t page_offset,
                                    std::span<const uint8_t> data,
                                    uint32_t min_valid_bytes) noexcept = 0;
 
@@ -173,29 +169,26 @@ public:
     /// Marks the slot `flushing` under `cache_mtx` and releases `cache_mtx` for lock-free I/O.
     /// If no `dirty` page matches but a matching page is currently `flushing`, waits via `condvar`
     /// so concurrent `sync()` callers never return early before durability is established!
-    [[nodiscard]] virtual dirty_page_snapshot begin_flush_next_dirty(
-        uint32_t mount_gen,
-        bool filter_file_id,
-        uint64_t file_id,
-        std::span<uint8_t> snap_out) noexcept = 0;
+    [[nodiscard]] virtual dirty_page_snapshot
+    begin_flush_next_dirty(uint32_t mount_gen, bool filter_file_id, uint64_t file_id,
+                           std::span<uint8_t> snap_out) noexcept = 0;
 
     /// Finish a writeback started by `begin_flush_next_dirty()`.
     /// Verifies `slot_gen` (ABA-safe). If `io_err == ok`: marks `clean` ONLY if
     /// `slot.version == snap_version`; if a concurrent writer mutated the page during writeback
-    /// (`slot.version != snap_version`), transitions `flushing -> dirty` so newer edits are flushed!
-    virtual void complete_flush_page(std::size_t slot_index,
-                                     uint64_t slot_gen,
-                                     uint64_t snap_version,
-                                     core::error io_err) noexcept = 0;
+    /// (`slot.version != snap_version`), transitions `flushing -> dirty` so newer edits are
+    /// flushed!
+    virtual void complete_flush_page(std::size_t slot_index, uint64_t slot_gen,
+                                     uint64_t snap_version, core::error io_err) noexcept = 0;
 
     /// Truncate cached pages for `(mount_gen, file_id)` to `new_size`: discards pages at/beyond
     /// `new_size` and zeroes the tail of any partial boundary page.
-    virtual void truncate_file(uint32_t mount_gen, uint64_t file_id, uint64_t new_size) noexcept = 0;
+    virtual void truncate_file(uint32_t mount_gen, uint64_t file_id,
+                               uint64_t new_size) noexcept = 0;
 
     /// Invalidate all pages for `(mount_gen, file_id)`. If `mark_indeterminate_if_dirty` is true,
     /// counts discarded dirty pages as indeterminate errors.
-    virtual std::size_t invalidate_file(uint32_t mount_gen,
-                                        uint64_t file_id,
+    virtual std::size_t invalidate_file(uint32_t mount_gen, uint64_t file_id,
                                         bool mark_indeterminate_if_dirty = false) noexcept = 0;
 
     /// Invalidate all pages belonging to `mount_gen` (clean unmount, forced unmount, or removal).
@@ -207,8 +200,7 @@ public:
     virtual void clear_errors(uint32_t mount_gen) noexcept = 0;
 
     /// Returns true if any page for `(mount_gen, file_id)` (or mount) is in `error_indeterminate`.
-    [[nodiscard]] virtual bool has_errors(uint32_t mount_gen,
-                                          bool filter_file_id = false,
+    [[nodiscard]] virtual bool has_errors(uint32_t mount_gen, bool filter_file_id = false,
                                           uint64_t file_id = 0U) const noexcept = 0;
 
     /// Returns true if any page for `mount_gen` is currently `dirty` or `flushing`.
@@ -246,8 +238,14 @@ public:
     vfs_page_cache(const vfs_page_cache&) = delete;
     vfs_page_cache& operator=(const vfs_page_cache&) = delete;
 
-    [[nodiscard]] std::size_t page_size() const noexcept override { return PageBytes; }
-    [[nodiscard]] std::size_t max_pages() const noexcept override { return MaxPages; }
+    [[nodiscard]] std::size_t page_size() const noexcept override
+    {
+        return PageBytes;
+    }
+    [[nodiscard]] std::size_t max_pages() const noexcept override
+    {
+        return MaxPages;
+    }
 
     [[nodiscard]] cache_policy policy() const noexcept override
     {
@@ -336,8 +334,7 @@ public:
         }
     }
 
-    [[nodiscard]] bool get_file_size(uint32_t mount_gen,
-                                     uint64_t file_id,
+    [[nodiscard]] bool get_file_size(uint32_t mount_gen, uint64_t file_id,
                                      uint64_t& out_size) const noexcept override
     {
         const core::scoped_lock g(m_mtx);
@@ -352,8 +349,7 @@ public:
         return false;
     }
 
-    void update_file_size_at_least(uint32_t mount_gen,
-                                   uint64_t file_id,
+    void update_file_size_at_least(uint32_t mount_gen, uint64_t file_id,
                                    uint64_t min_size) noexcept override
     {
         const core::scoped_lock g(m_mtx);
@@ -381,10 +377,8 @@ public:
         }
     }
 
-    [[nodiscard]] core::result<cache_read_probe> begin_read_page(
-        page_key key,
-        std::size_t page_offset,
-        std::span<uint8_t> out) noexcept override
+    [[nodiscard]] core::result<cache_read_probe>
+    begin_read_page(page_key key, std::size_t page_offset, std::span<uint8_t> out) noexcept override
     {
         if (page_offset >= PageBytes)
         {
@@ -414,7 +408,8 @@ public:
                 std::size_t copied = 0U;
                 if (page_offset < slot.valid_bytes)
                 {
-                    const std::size_t avail = static_cast<std::size_t>(slot.valid_bytes) - page_offset;
+                    const std::size_t avail =
+                        static_cast<std::size_t>(slot.valid_bytes) - page_offset;
                     copied = (out.size() < avail) ? out.size() : avail;
                     if (copied > 0U)
                     {
@@ -463,8 +458,7 @@ public:
         }
     }
 
-    void complete_fill_page(std::size_t slot_index,
-                            uint64_t slot_gen,
+    void complete_fill_page(std::size_t slot_index, uint64_t slot_gen,
                             std::span<const uint8_t> filled_data,
                             core::error fill_err) noexcept override
     {
@@ -507,10 +501,8 @@ public:
         }
     }
 
-    [[nodiscard]] core::error write_page(page_key key,
-                                         std::size_t page_offset,
-                                         std::span<const uint8_t> data,
-                                         bool mark_dirty,
+    [[nodiscard]] core::error write_page(page_key key, std::size_t page_offset,
+                                         std::span<const uint8_t> data, bool mark_dirty,
                                          bool is_full_page_overwrite,
                                          uint32_t min_valid_bytes) noexcept override
     {
@@ -604,9 +596,7 @@ public:
         }
     }
 
-    void update_if_present(page_key key,
-                           std::size_t page_offset,
-                           std::span<const uint8_t> data,
+    void update_if_present(page_key key, std::size_t page_offset, std::span<const uint8_t> data,
                            uint32_t min_valid_bytes) noexcept override
     {
         if (page_offset > PageBytes || data.size() > PageBytes - page_offset)
@@ -626,7 +616,8 @@ public:
         }
         if (slot.state == page_state::filling || slot.state == page_state::flushing)
         {
-            // Never recycle an in-flight slot directly (prevents ABA); defer invalidation to completion.
+            // Never recycle an in-flight slot directly (prevents ABA); defer invalidation to
+            // completion.
             slot.pending_invalidate = true;
             return;
         }
@@ -644,11 +635,9 @@ public:
         slot.lru_tick = ++m_tick;
     }
 
-    [[nodiscard]] dirty_page_snapshot begin_flush_next_dirty(
-        uint32_t mount_gen,
-        bool filter_file_id,
-        uint64_t file_id,
-        std::span<uint8_t> snap_out) noexcept override
+    [[nodiscard]] dirty_page_snapshot
+    begin_flush_next_dirty(uint32_t mount_gen, bool filter_file_id, uint64_t file_id,
+                           std::span<uint8_t> snap_out) noexcept override
     {
         dirty_page_snapshot snap{};
         if (snap_out.size() < PageBytes)
@@ -681,8 +670,7 @@ public:
                 {
                     continue;
                 }
-                if (best == MaxPages ||
-                    p.key.file_id < m_pages[best].key.file_id ||
+                if (best == MaxPages || p.key.file_id < m_pages[best].key.file_id ||
                     (p.key.file_id == m_pages[best].key.file_id &&
                      p.key.page_index < m_pages[best].key.page_index))
                 {
@@ -716,9 +704,7 @@ public:
         }
     }
 
-    void complete_flush_page(std::size_t slot_index,
-                             uint64_t slot_gen,
-                             uint64_t snap_version,
+    void complete_flush_page(std::size_t slot_index, uint64_t slot_gen, uint64_t snap_version,
                              core::error io_err) noexcept override
     {
         const core::scoped_lock g(m_mtx);
@@ -825,8 +811,7 @@ public:
         }
     }
 
-    std::size_t invalidate_file(uint32_t mount_gen,
-                                uint64_t file_id,
+    std::size_t invalidate_file(uint32_t mount_gen, uint64_t file_id,
                                 bool mark_indeterminate_if_dirty) noexcept override
     {
         const core::scoped_lock g(m_mtx);
@@ -943,8 +928,7 @@ public:
         }
     }
 
-    [[nodiscard]] bool has_errors(uint32_t mount_gen,
-                                  bool filter_file_id = false,
+    [[nodiscard]] bool has_errors(uint32_t mount_gen, bool filter_file_id = false,
                                   uint64_t file_id = 0U) const noexcept override
     {
         const core::scoped_lock g(m_mtx);

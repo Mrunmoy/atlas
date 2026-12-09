@@ -45,24 +45,24 @@ int main()
     (void)vfs.mount("/sd", fat, atlas::vfs::mount_options{.volume_mutex = &sd_mtx});
 
     // Uncoordinated client threads — no application-level storage mutexes!
-    auto task = [&](int id, const char* mount_pt, bool fat83) {
+    auto task = [&](int id, const char* mount_pt, bool fat83)
+    {
         for (int i = 0; i < 15; ++i)
         {
-            const std::string path =
-                fat83 ? (std::string(mount_pt) + "/T" + std::to_string(id) + "_" +
-                         std::to_string(i) + ".TXT")
-                      : (std::string(mount_pt) + "/task_" + std::to_string(id) + "_" +
-                         std::to_string(i) + ".log");
+            const std::string path = fat83
+                                         ? (std::string(mount_pt) + "/T" + std::to_string(id) +
+                                            "_" + std::to_string(i) + ".TXT")
+                                         : (std::string(mount_pt) + "/task_" + std::to_string(id) +
+                                            "_" + std::to_string(i) + ".log");
             const std::string data = "task=" + std::to_string(id) + " seq=" + std::to_string(i);
 
             auto hw = vfs.open(path, atlas::fs::open_flags::write | atlas::fs::open_flags::create |
                                          atlas::fs::open_flags::truncate);
             if (hw.has_value())
             {
-                (void)vfs.write(
-                    hw.value(),
-                    std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(data.data()),
-                                             data.size()));
+                (void)vfs.write(hw.value(),
+                                std::span<const uint8_t>(
+                                    reinterpret_cast<const uint8_t*>(data.data()), data.size()));
                 (void)vfs.close(hw.value());
             }
             auto hr = vfs.open(path, atlas::fs::open_flags::read);

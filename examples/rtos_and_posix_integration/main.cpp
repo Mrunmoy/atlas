@@ -72,9 +72,11 @@ int main()
 {
     using atlas::core::error;
 
-    std::printf("[rtos_and_posix_integration] Live Host POSIX/Linux + Portable Zephyr VFS Bridge\n");
+    std::printf(
+        "[rtos_and_posix_integration] Live Host POSIX/Linux + Portable Zephyr VFS Bridge\n");
     std::printf("  Note: Host run executes live POSIX adapters + portable zephyr_vfs_driver.\n");
-    std::printf("        FreeRTOS/ThreadX/Zephyr kernel primitives activate under their RTOS SDKs.\n");
+    std::printf(
+        "        FreeRTOS/ThreadX/Zephyr kernel primitives activate under their RTOS SDKs.\n");
 
     // 1. Live POSIX/Linux synchronization, monotonic clock, and VFS mount
     atlas::sim::static_ram_block_device<64U> disk;
@@ -101,10 +103,9 @@ int main()
     // 2. POSIX fd_table write + read
     atlas::posix::fd_table<decltype(vfs), 8U> fds(vfs);
     int err = 0;
-    const int fd = fds.open("/sys/status.txt",
-                            atlas::posix::k_o_wronly | atlas::posix::k_o_creat |
-                                atlas::posix::k_o_trunc,
-                            err);
+    const int fd =
+        fds.open("/sys/status.txt",
+                 atlas::posix::k_o_wronly | atlas::posix::k_o_creat | atlas::posix::k_o_trunc, err);
     if (fd < 0)
     {
         std::fprintf(stderr, "posix open failed (errno=%d)\n", err);
@@ -138,8 +139,8 @@ int main()
     }
 
     // 4. POSIX background scheduler worker thread
-    auto fh = vfs.open("/sys/events.log",
-                       atlas::fs::open_flags::write | atlas::fs::open_flags::create);
+    auto fh =
+        vfs.open("/sys/events.log", atlas::fs::open_flags::write | atlas::fs::open_flags::create);
     if (!fh.has_value())
     {
         std::fprintf(stderr, "open events.log failed\n");
@@ -151,7 +152,8 @@ int main()
 
     std::atomic<bool> done{false};
     auto cb = [](void* ctx, atlas::scheduler::request_id,
-                 atlas::scheduler::completion_result res) noexcept {
+                 atlas::scheduler::completion_result res) noexcept
+    {
         if (res.err == atlas::core::error::ok)
         {
             static_cast<std::atomic<bool>*>(ctx)->store(true, std::memory_order_release);
@@ -177,6 +179,7 @@ int main()
         return 1;
     }
 
-    std::printf("  [PASS] Host POSIX adapters + fd_table + posix_scheduler_worker + zephyr_vfs_driver\n");
+    std::printf(
+        "  [PASS] Host POSIX adapters + fd_table + posix_scheduler_worker + zephyr_vfs_driver\n");
     return 0;
 }

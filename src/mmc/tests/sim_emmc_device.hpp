@@ -33,8 +33,8 @@ struct sim_emmc_profile
     uint32_t prg_busy_polls{2U};
     uint8_t ext_csd_rev{8U}; ///< eMMC 5.1
     uint8_t device_type{device_type_bits::hs_26mhz | device_type_bits::hs_52mhz |
-                        device_type_bits::hs_ddr_52mhz_1v8_3v |
-                        device_type_bits::hs200_200mhz_1v8 | device_type_bits::hs400_200mhz_1v8};
+                        device_type_bits::hs_ddr_52mhz_1v8_3v | device_type_bits::hs200_200mhz_1v8 |
+                        device_type_bits::hs400_200mhz_1v8};
     uint32_t cache_size_kib{1024U};
     uint8_t rel_wr_sec_c{8U};
     uint8_t sec_feature_support{sec_feature_bits::sec_er_en | sec_feature_bits::sec_gb_cl_en};
@@ -332,8 +332,7 @@ public:
                 resp.words[0] = make_r1(0U);
                 return core::error::ok;
 
-            case command_index::switch_cmd:
-                return handle_switch(cmd.argument, resp);
+            case command_index::switch_cmd: return handle_switch(cmd.argument, resp);
 
             case command_index::erase_group_start:
                 if (m_state != card_state::tran)
@@ -358,17 +357,13 @@ public:
                 resp.words[0] = make_r1(0U);
                 return core::error::ok;
 
-            case command_index::erase:
-                return handle_erase(cmd.argument, resp);
+            case command_index::erase: return handle_erase(cmd.argument, resp);
 
-            default:
-                resp.words[0] = make_r1(r1_status::illegal_command);
-                return core::error::ok;
+            default: resp.words[0] = make_r1(r1_status::illegal_command); return core::error::ok;
         }
     }
 
-    [[nodiscard]] core::error send_data_command(const mmc_command& cmd,
-                                                const mmc_data& data,
+    [[nodiscard]] core::error send_data_command(const mmc_command& cmd, const mmc_data& data,
                                                 mmc_response& resp) noexcept override
     {
         cmd_history.push_back(cmd.index);
@@ -501,15 +496,13 @@ public:
                 if (cache_on && !reliable)
                 {
                     std::memcpy(part.volatile_buf.data() + dst_off,
-                                data.write_buffer.data() + src_off,
-                                kSectorSize);
+                                data.write_buffer.data() + src_off, kSectorSize);
                     part.dirty[sec] = 1U;
                 }
                 else
                 {
                     std::memcpy(part.persistent.data() + dst_off,
-                                data.write_buffer.data() + src_off,
-                                kSectorSize);
+                                data.write_buffer.data() + src_off, kSectorSize);
                     part.dirty[sec] = 0U;
                 }
             }
@@ -545,16 +538,28 @@ public:
         m_prg_polls_remaining = 0U;
     }
 
-    void set_present(bool present) noexcept { m_present = present; }
-    void inject_next_cmd_error(core::error err) noexcept { m_inject_cmd_error = err; }
-    void inject_next_r1_error(uint32_t r1_bits) noexcept { m_inject_r1_error = r1_bits; }
+    void set_present(bool present) noexcept
+    {
+        m_present = present;
+    }
+    void inject_next_cmd_error(core::error err) noexcept
+    {
+        m_inject_cmd_error = err;
+    }
+    void inject_next_r1_error(uint32_t r1_bits) noexcept
+    {
+        m_inject_r1_error = r1_bits;
+    }
     void inject_targeted_r1_error(command_index cmd, uint32_t r1_bits) noexcept
     {
         m_has_targeted_r1_error = true;
         m_targeted_r1_cmd = cmd;
         m_targeted_r1_bits = r1_bits;
     }
-    void inject_next_tuning_error(core::error err) noexcept { m_inject_tuning_error = err; }
+    void inject_next_tuning_error(core::error err) noexcept
+    {
+        m_inject_tuning_error = err;
+    }
     void inject_mid_transfer_stuck(card_state stuck_state, core::error err) noexcept
     {
         m_inject_stuck_state = stuck_state;
@@ -570,8 +575,14 @@ public:
         m_ext_csd = ext_csd;
     }
 
-    [[nodiscard]] card_state current_state() const noexcept { return m_state; }
-    [[nodiscard]] partition_access current_partition() const noexcept { return m_active_partition; }
+    [[nodiscard]] card_state current_state() const noexcept
+    {
+        return m_state;
+    }
+    [[nodiscard]] partition_access current_partition() const noexcept
+    {
+        return m_active_partition;
+    }
     [[nodiscard]] const std::array<uint8_t, kExtCsdSize>& raw_ext_csd() const noexcept
     {
         return m_ext_csd;
@@ -644,7 +655,8 @@ private:
                 (m_profile.sector_addressed ? ocr_bits::access_mode_sector
                                             : ocr_bits::access_mode_byte);
 
-        // CID: MID=0x15, CBX=1 (BGA), OEM=0x01, PNM="ATLAS5", PRV=0x10, PSN=0xA1B2C3D4, MDT=0x39 (Mar, 2006)
+        // CID: MID=0x15, CBX=1 (BGA), OEM=0x01, PNM="ATLAS5", PRV=0x10, PSN=0xA1B2C3D4, MDT=0x39
+        // (Mar, 2006)
         m_cid_words = {
             0x15010141U, // MID=0x15, CBX=1, OEM=0x01, 'A'
             0x544C4153U, // "TLAS"
@@ -661,9 +673,11 @@ private:
 
         if (!m_profile.sector_addressed)
         {
-            // Encode exact user_backing_sectors using C_SIZE_MULT=0 (mult=4) so block_nr = (c_size+1)*4.
-            const uint32_t c_size =
-                (m_profile.user_backing_sectors >= 4U) ? (m_profile.user_backing_sectors / 4U - 1U) : 0U;
+            // Encode exact user_backing_sectors using C_SIZE_MULT=0 (mult=4) so block_nr =
+            // (c_size+1)*4.
+            const uint32_t c_size = (m_profile.user_backing_sectors >= 4U)
+                                        ? (m_profile.user_backing_sectors / 4U - 1U)
+                                        : 0U;
             // C_SIZE is bits [73:62]: bits [73:64] in w1[9:0], bits [63:62] in w2[31:30].
             w1 |= (c_size >> 2U) & 0x3FFU;
             w2 |= (c_size & 0x03U) << 30U;
@@ -704,14 +718,16 @@ private:
         m_ext_csd[ext_csd_offset::device_life_time_est_typ_a] = 0x01U;
         m_ext_csd[ext_csd_offset::device_life_time_est_typ_b] = 0x01U;
 
-        const uint32_t sec_cnt = (m_profile.reported_sec_count > 0U)
-                                     ? m_profile.reported_sec_count
-                                     : (m_profile.sector_addressed ? m_profile.user_backing_sectors : 0U);
+        const uint32_t sec_cnt =
+            (m_profile.reported_sec_count > 0U)
+                ? m_profile.reported_sec_count
+                : (m_profile.sector_addressed ? m_profile.user_backing_sectors : 0U);
         (void)core::store_le32(m_ext_csd, ext_csd_offset::sec_count, sec_cnt);
         (void)core::store_le32(m_ext_csd, ext_csd_offset::cache_size, m_profile.cache_size_kib);
 
         // GP1 size mult (3 bytes LE)
-        m_ext_csd[ext_csd_offset::gp_size_mult_1] = static_cast<uint8_t>(m_profile.gp1_mult & 0xFFU);
+        m_ext_csd[ext_csd_offset::gp_size_mult_1] =
+            static_cast<uint8_t>(m_profile.gp1_mult & 0xFFU);
         m_ext_csd[ext_csd_offset::gp_size_mult_1 + 1U] =
             static_cast<uint8_t>((m_profile.gp1_mult >> 8U) & 0xFFU);
         m_ext_csd[ext_csd_offset::gp_size_mult_1 + 2U] =
@@ -759,8 +775,8 @@ private:
         const auto access = static_cast<switch_access>((arg >> 24U) & 0x03U);
         const auto index = static_cast<uint8_t>((arg >> 16U) & 0xFFU);
         const auto value = static_cast<uint8_t>((arg >> 8U) & 0xFFU);
-        bus_events.push_back(
-            {bus_event_kind::cmd6_switch, static_cast<uint32_t>(index), static_cast<uint32_t>(value)});
+        bus_events.push_back({bus_event_kind::cmd6_switch, static_cast<uint32_t>(index),
+                              static_cast<uint32_t>(value)});
 
         if (access != switch_access::write_byte)
         {
@@ -816,8 +832,7 @@ private:
                             {
                                 const std::size_t off = s * kSectorSize;
                                 std::memcpy(part.persistent.data() + off,
-                                            part.volatile_buf.data() + off,
-                                            kSectorSize);
+                                            part.volatile_buf.data() + off, kSectorSize);
                                 part.dirty[s] = 0U;
                             }
                         }
@@ -840,9 +855,7 @@ private:
                 break;
             }
 
-            default:
-                m_sticky_r1_errors |= r1_status::switch_error;
-                break;
+            default: m_sticky_r1_errors |= r1_status::switch_error; break;
         }
 
         enter_prg();

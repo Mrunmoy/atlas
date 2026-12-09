@@ -73,11 +73,10 @@ int main()
     }
 
     const auto snap = metrics.snapshot();
-    std::printf("[strict_bare_metal] read %zu bytes: %.*s", n.value(),
-                static_cast<int>(n.value()), reinterpret_cast<const char*>(buf.data()));
+    std::printf("[strict_bare_metal] read %zu bytes: %.*s", n.value(), static_cast<int>(n.value()),
+                reinterpret_cast<const char*>(buf.data()));
     std::printf("[strict_bare_metal] logical_reads=%llu logical_writes=%llu block0_erases=%u\n",
                 static_cast<unsigned long long>(snap.logical_reads),
-                static_cast<unsigned long long>(snap.logical_writes),
-                flash.erase_count(0U));
+                static_cast<unsigned long long>(snap.logical_writes), flash.erase_count(0U));
     return 0;
 }

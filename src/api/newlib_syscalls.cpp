@@ -3,14 +3,15 @@
 
 #include "atlas/compat/newlib_syscalls.hpp"
 
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
 #include <array>
 #include <atomic>
 #include <cerrno>
 #include <cstring>
-#include <fcntl.h>
 #include <limits>
-#include <sys/stat.h>
-#include <unistd.h>
 
 #if defined(__NEWLIB__)
 #include <reent.h>
@@ -18,19 +19,17 @@
 
 extern "C"
 {
-__attribute__((weak)) std::ptrdiff_t atlas_console_write(int /*fd*/,
-                                                         const void* /*buf*/,
-                                                         std::size_t count) noexcept
-{
-    return static_cast<std::ptrdiff_t>(count);
-}
+    __attribute__((weak)) std::ptrdiff_t atlas_console_write(int /*fd*/, const void* /*buf*/,
+                                                             std::size_t count) noexcept
+    {
+        return static_cast<std::ptrdiff_t>(count);
+    }
 
-__attribute__((weak)) std::ptrdiff_t atlas_console_read(int /*fd*/,
-                                                        void* /*buf*/,
-                                                        std::size_t /*count*/) noexcept
-{
-    return 0;
-}
+    __attribute__((weak)) std::ptrdiff_t atlas_console_read(int /*fd*/, void* /*buf*/,
+                                                            std::size_t /*count*/) noexcept
+    {
+        return 0;
+    }
 }
 
 namespace atlas::compat
@@ -95,7 +94,10 @@ void notify_sys_quiesce_locked() noexcept
 struct scoped_in_flight
 {
     bool active{false};
-    explicit scoped_in_flight(bool acquire_now = false) noexcept : active(acquire_now) {}
+    explicit scoped_in_flight(bool acquire_now = false) noexcept
+        : active(acquire_now)
+    {
+    }
     ~scoped_in_flight() noexcept
     {
         if (active)
@@ -230,10 +232,8 @@ void unregister_syscall_bridge() noexcept
     }
 }
 
-void register_syscall_bridge(const vfs_bridge* bridge,
-                             uint8_t* sbrk_arena_base,
-                             std::size_t sbrk_arena_bytes,
-                             core::mutex_interface* sys_mutex,
+void register_syscall_bridge(const vfs_bridge* bridge, uint8_t* sbrk_arena_base,
+                             std::size_t sbrk_arena_bytes, core::mutex_interface* sys_mutex,
                              core::condvar_interface* sys_cv) noexcept
 {
     if (bridge == nullptr && sbrk_arena_base == nullptr)
@@ -438,8 +438,8 @@ std::ptrdiff_t atlas_sys_read(int fd, void* buf, std::size_t count, int* out_err
         ++g_in_flight;
     }
     const scoped_in_flight inflight_guard(true);
-    auto res = bridge->read_fn(bridge->ctx, vh,
-                               std::span<uint8_t>(static_cast<uint8_t*>(buf), count));
+    auto res =
+        bridge->read_fn(bridge->ctx, vh, std::span<uint8_t>(static_cast<uint8_t*>(buf), count));
     if (!res.has_value())
     {
         set_err(out_errno, map_error_to_errno(res.err()));
@@ -746,120 +746,120 @@ int atlas_sys_rmdir(const char* path, int* out_errno) noexcept
 extern "C"
 {
 
-int _open_r(struct _reent* r, const char* path, int flags, int /*mode*/)
-{
-    return atlas::compat::atlas_sys_open(path, flags, &r->_errno);
-}
-
-int _close_r(struct _reent* r, int fd)
-{
-    return atlas::compat::atlas_sys_close(fd, &r->_errno);
-}
-
-_ssize_t _read_r(struct _reent* r, int fd, void* buf, size_t count)
-{
-    return static_cast<_ssize_t>(atlas::compat::atlas_sys_read(fd, buf, count, &r->_errno));
-}
-
-_ssize_t _write_r(struct _reent* r, int fd, const void* buf, size_t count)
-{
-    return static_cast<_ssize_t>(atlas::compat::atlas_sys_write(fd, buf, count, &r->_errno));
-}
-
-_off_t _lseek_r(struct _reent* r, int fd, _off_t offset, int whence)
-{
-    const int64_t pos = atlas::compat::atlas_sys_lseek(fd, offset, whence, &r->_errno);
-    if (pos < 0)
+    int _open_r(struct _reent* r, const char* path, int flags, int /*mode*/)
     {
-        return static_cast<_off_t>(-1);
+        return atlas::compat::atlas_sys_open(path, flags, &r->_errno);
     }
-    if (pos > static_cast<int64_t>(std::numeric_limits<_off_t>::max()))
-    {
-        r->_errno = EOVERFLOW;
-        return static_cast<_off_t>(-1);
-    }
-    return static_cast<_off_t>(pos);
-}
 
-int _fstat_r(struct _reent* r, int fd, struct stat* st)
-{
-    if (st == nullptr)
+    int _close_r(struct _reent* r, int fd)
     {
-        r->_errno = EINVAL;
-        return -1;
+        return atlas::compat::atlas_sys_close(fd, &r->_errno);
     }
-    std::memset(st, 0, sizeof(*st));
-    if (fd >= 0 && fd < 3)
+
+    _ssize_t _read_r(struct _reent* r, int fd, void* buf, size_t count)
     {
-        st->st_mode = S_IFCHR;
+        return static_cast<_ssize_t>(atlas::compat::atlas_sys_read(fd, buf, count, &r->_errno));
+    }
+
+    _ssize_t _write_r(struct _reent* r, int fd, const void* buf, size_t count)
+    {
+        return static_cast<_ssize_t>(atlas::compat::atlas_sys_write(fd, buf, count, &r->_errno));
+    }
+
+    _off_t _lseek_r(struct _reent* r, int fd, _off_t offset, int whence)
+    {
+        const int64_t pos = atlas::compat::atlas_sys_lseek(fd, offset, whence, &r->_errno);
+        if (pos < 0)
+        {
+            return static_cast<_off_t>(-1);
+        }
+        if (pos > static_cast<int64_t>(std::numeric_limits<_off_t>::max()))
+        {
+            r->_errno = EOVERFLOW;
+            return static_cast<_off_t>(-1);
+        }
+        return static_cast<_off_t>(pos);
+    }
+
+    int _fstat_r(struct _reent* r, int fd, struct stat* st)
+    {
+        if (st == nullptr)
+        {
+            r->_errno = EINVAL;
+            return -1;
+        }
+        std::memset(st, 0, sizeof(*st));
+        if (fd >= 0 && fd < 3)
+        {
+            st->st_mode = S_IFCHR;
+            return 0;
+        }
+        atlas::compat::sys_stat_info info{};
+        if (atlas::compat::atlas_sys_fstat(fd, &info, &r->_errno) != 0)
+        {
+            return -1;
+        }
+        st->st_mode = info.mode;
+        st->st_size = static_cast<off_t>(info.size);
         return 0;
     }
-    atlas::compat::sys_stat_info info{};
-    if (atlas::compat::atlas_sys_fstat(fd, &info, &r->_errno) != 0)
+
+    int _stat_r(struct _reent* r, const char* path, struct stat* st)
     {
-        return -1;
+        if (st == nullptr)
+        {
+            r->_errno = EINVAL;
+            return -1;
+        }
+        std::memset(st, 0, sizeof(*st));
+        atlas::compat::sys_stat_info info{};
+        if (atlas::compat::atlas_sys_stat(path, &info, &r->_errno) != 0)
+        {
+            return -1;
+        }
+        st->st_mode = info.mode;
+        st->st_size = static_cast<off_t>(info.size);
+        return 0;
     }
-    st->st_mode = info.mode;
-    st->st_size = static_cast<off_t>(info.size);
-    return 0;
-}
 
-int _stat_r(struct _reent* r, const char* path, struct stat* st)
-{
-    if (st == nullptr)
+    int _unlink_r(struct _reent* r, const char* path)
     {
-        r->_errno = EINVAL;
-        return -1;
+        return atlas::compat::atlas_sys_unlink(path, &r->_errno);
     }
-    std::memset(st, 0, sizeof(*st));
-    atlas::compat::sys_stat_info info{};
-    if (atlas::compat::atlas_sys_stat(path, &info, &r->_errno) != 0)
+
+    int _rename_r(struct _reent* r, const char* old_path, const char* new_path)
     {
-        return -1;
+        return atlas::compat::atlas_sys_rename(old_path, new_path, &r->_errno);
     }
-    st->st_mode = info.mode;
-    st->st_size = static_cast<off_t>(info.size);
-    return 0;
-}
 
-int _unlink_r(struct _reent* r, const char* path)
-{
-    return atlas::compat::atlas_sys_unlink(path, &r->_errno);
-}
-
-int _rename_r(struct _reent* r, const char* old_path, const char* new_path)
-{
-    return atlas::compat::atlas_sys_rename(old_path, new_path, &r->_errno);
-}
-
-int _isatty_r(struct _reent* /*r*/, int fd)
-{
-    return (fd >= 0 && fd < 3) ? 1 : 0;
-}
-
-void* _sbrk_r(struct _reent* r, ptrdiff_t incr)
-{
-    const atlas::core::scoped_lock guard(atlas::compat::g_sys_mtx);
-    if (atlas::compat::g_sbrk_base == nullptr || incr < 0 ||
-        static_cast<std::size_t>(incr) > atlas::compat::g_sbrk_size - atlas::compat::g_sbrk_pos)
+    int _isatty_r(struct _reent* /*r*/, int fd)
     {
-        r->_errno = ENOMEM;
-        return reinterpret_cast<void*>(-1);
+        return (fd >= 0 && fd < 3) ? 1 : 0;
     }
-    void* prev = atlas::compat::g_sbrk_base + atlas::compat::g_sbrk_pos;
-    atlas::compat::g_sbrk_pos += static_cast<std::size_t>(incr);
-    return prev;
-}
 
-int mkdir(const char* path, mode_t /*mode*/)
-{
-    return atlas::compat::atlas_sys_mkdir(path, &errno);
-}
+    void* _sbrk_r(struct _reent* r, ptrdiff_t incr)
+    {
+        const atlas::core::scoped_lock guard(atlas::compat::g_sys_mtx);
+        if (atlas::compat::g_sbrk_base == nullptr || incr < 0 ||
+            static_cast<std::size_t>(incr) > atlas::compat::g_sbrk_size - atlas::compat::g_sbrk_pos)
+        {
+            r->_errno = ENOMEM;
+            return reinterpret_cast<void*>(-1);
+        }
+        void* prev = atlas::compat::g_sbrk_base + atlas::compat::g_sbrk_pos;
+        atlas::compat::g_sbrk_pos += static_cast<std::size_t>(incr);
+        return prev;
+    }
 
-int rmdir(const char* path)
-{
-    return atlas::compat::atlas_sys_rmdir(path, &errno);
-}
+    int mkdir(const char* path, mode_t /*mode*/)
+    {
+        return atlas::compat::atlas_sys_mkdir(path, &errno);
+    }
+
+    int rmdir(const char* path)
+    {
+        return atlas::compat::atlas_sys_rmdir(path, &errno);
+    }
 
 } // extern "C"
 #endif

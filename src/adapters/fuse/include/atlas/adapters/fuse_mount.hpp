@@ -20,7 +20,8 @@ struct fuse_operations;
 namespace atlas::adapters
 {
 
-/// Returns the FUSE3 operations table backed by `compat::vfs_bridge` (stored in `fuse_get_context()->private_data`).
+/// Returns the FUSE3 operations table backed by `compat::vfs_bridge` (stored in
+/// `fuse_get_context()->private_data`).
 [[nodiscard]] const fuse_operations& atlas_fuse_operations() noexcept;
 
 /// RAII Linux FUSE3 mount session exposing an Atlas VFS instance at a host mountpoint.

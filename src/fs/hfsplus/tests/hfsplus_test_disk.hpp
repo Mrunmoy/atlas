@@ -46,8 +46,7 @@ public:
         return true;
     }
 
-    [[nodiscard]] core::error read_sectors(std::uint64_t lba,
-                                           std::uint32_t count,
+    [[nodiscard]] core::error read_sectors(std::uint64_t lba, std::uint32_t count,
                                            std::span<std::uint8_t> out) noexcept override
     {
         const std::size_t bytes = static_cast<std::size_t>(count) * 512U;
@@ -60,8 +59,7 @@ public:
         return core::error::ok;
     }
 
-    [[nodiscard]] core::error write_sectors(std::uint64_t lba,
-                                            std::uint32_t count,
+    [[nodiscard]] core::error write_sectors(std::uint64_t lba, std::uint32_t count,
                                             std::span<const std::uint8_t> data) noexcept override
     {
         if (write_error_at >= 0)

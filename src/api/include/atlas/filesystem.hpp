@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Mrunmoy <mrunmoy@gmail.com>
 /// @file filesystem.hpp
-/// @brief Zero-allocation C++20 atlas::filesystem API source-compatible with a documented std::filesystem subset.
+/// @brief Zero-allocation C++20 atlas::filesystem API source-compatible with a documented
+/// std::filesystem subset.
 
 #pragma once
 
@@ -26,11 +27,23 @@ public:
     {
     }
 
-    constexpr void clear() noexcept { m_err = core::error::ok; }
-    constexpr void assign(core::error e) noexcept { m_err = e; }
+    constexpr void clear() noexcept
+    {
+        m_err = core::error::ok;
+    }
+    constexpr void assign(core::error e) noexcept
+    {
+        m_err = e;
+    }
 
-    [[nodiscard]] constexpr int value() const noexcept { return static_cast<int>(m_err); }
-    [[nodiscard]] constexpr core::error code() const noexcept { return m_err; }
+    [[nodiscard]] constexpr int value() const noexcept
+    {
+        return static_cast<int>(m_err);
+    }
+    [[nodiscard]] constexpr core::error code() const noexcept
+    {
+        return m_err;
+    }
     [[nodiscard]] constexpr std::string_view message() const noexcept
     {
         return core::to_string(m_err);
@@ -67,17 +80,35 @@ public:
     {
     }
 
-    [[nodiscard]] bool empty() const noexcept { return m_buf.empty(); }
-    [[nodiscard]] bool overflowed() const noexcept { return m_overflow; }
+    [[nodiscard]] bool empty() const noexcept
+    {
+        return m_buf.empty();
+    }
+    [[nodiscard]] bool overflowed() const noexcept
+    {
+        return m_overflow;
+    }
     [[nodiscard]] bool is_absolute() const noexcept
     {
         return !m_buf.empty() && m_buf[0] == '/';
     }
 
-    [[nodiscard]] const char* c_str() const noexcept { return m_buf.c_str(); }
-    [[nodiscard]] std::string_view native() const noexcept { return m_buf.view(); }
-    [[nodiscard]] std::string_view string_view() const noexcept { return m_buf.view(); }
-    [[nodiscard]] operator std::string_view() const noexcept { return m_buf.view(); }
+    [[nodiscard]] const char* c_str() const noexcept
+    {
+        return m_buf.c_str();
+    }
+    [[nodiscard]] std::string_view native() const noexcept
+    {
+        return m_buf.view();
+    }
+    [[nodiscard]] std::string_view string_view() const noexcept
+    {
+        return m_buf.view();
+    }
+    [[nodiscard]] operator std::string_view() const noexcept
+    {
+        return m_buf.view();
+    }
 
     path& operator/=(std::string_view rhs) noexcept
     {
@@ -311,11 +342,9 @@ public:
         (void)close();
     }
 
-    [[nodiscard]] static core::result<file> open(
-        VfsType& vfs,
-        const path& p,
-        fs::open_flags flags,
-        vfs::share_mode sharing = vfs::share_mode::read) noexcept
+    [[nodiscard]] static core::result<file>
+    open(VfsType& vfs, const path& p, fs::open_flags flags,
+         vfs::share_mode sharing = vfs::share_mode::read) noexcept
     {
         auto h = vfs.open(p.string_view(), flags, sharing);
         if (!h.has_value())
@@ -350,8 +379,7 @@ public:
 
     [[nodiscard]] core::result<uint64_t> tell() noexcept
     {
-        return is_open() ? m_vfs->tell(m_h)
-                         : core::result<uint64_t>{core::error::invalid_argument};
+        return is_open() ? m_vfs->tell(m_h) : core::result<uint64_t>{core::error::invalid_argument};
     }
 
     [[nodiscard]] core::error truncate(uint64_t new_size) noexcept

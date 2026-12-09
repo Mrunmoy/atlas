@@ -27,9 +27,18 @@ namespace
 class std_mutex_adapter final : public core::mutex_interface
 {
 public:
-    void lock() noexcept override { m_mtx.lock(); }
-    [[nodiscard]] bool try_lock() noexcept override { return m_mtx.try_lock(); }
-    void unlock() noexcept override { m_mtx.unlock(); }
+    void lock() noexcept override
+    {
+        m_mtx.lock();
+    }
+    [[nodiscard]] bool try_lock() noexcept override
+    {
+        return m_mtx.try_lock();
+    }
+    void unlock() noexcept override
+    {
+        m_mtx.unlock();
+    }
 
 private:
     std::mutex m_mtx;
@@ -100,12 +109,14 @@ TEST(VfsConcurrency, MultipleUncoordinatedThreadsAcrossTwoIndependentVolumes)
     ASSERT_EQ(vfs.mount("/vol_b", vol_b, mount_options{.volume_mutex = &mtx_b}), core::error::ok);
 
     std::atomic<int> failures{0};
-    auto worker = [&](int tid, const char* mount_prefix) {
+    auto worker = [&](int tid, const char* mount_prefix)
+    {
         for (int iter = 0; iter < 20; ++iter)
         {
             const std::string path =
                 std::string(mount_prefix) + "/t" + std::to_string(tid) + "_" + std::to_string(iter);
-            const std::string payload = "tid=" + std::to_string(tid) + " iter=" + std::to_string(iter);
+            const std::string payload =
+                "tid=" + std::to_string(tid) + " iter=" + std::to_string(iter);
 
             auto hw = vfs.open(path, fs::open_flags::write | fs::open_flags::create |
                                          fs::open_flags::truncate);
@@ -115,9 +126,8 @@ TEST(VfsConcurrency, MultipleUncoordinatedThreadsAcrossTwoIndependentVolumes)
                 continue;
             }
             auto wn = vfs.write(
-                hw.value(),
-                std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(payload.data()),
-                                         payload.size()));
+                hw.value(), std::span<const uint8_t>(
+                                reinterpret_cast<const uint8_t*>(payload.data()), payload.size()));
             if (!wn.has_value() || wn.value() != payload.size())
             {
                 failures.fetch_add(1);
@@ -172,13 +182,14 @@ TEST(RequestScheduler, PriorityOrderDeadlinesCancellationAndBounceSafety)
     vfs_instance<2U, 8U, 4U> vfs(nullptr, &metrics, &clk);
     ASSERT_EQ(vfs.mount("/", lfs), core::error::ok);
 
-    auto h = vfs.open("/async.bin", fs::open_flags::read | fs::open_flags::write |
-                                        fs::open_flags::create);
+    auto h = vfs.open("/async.bin",
+                      fs::open_flags::read | fs::open_flags::write | fs::open_flags::create);
     ASSERT_TRUE(h.has_value());
 
     scheduler::request_scheduler<decltype(vfs), 4U, 128U> sched(vfs, nullptr, &clk, &metrics);
 
-    // Submit low-prio write, high-prio write (with stack buffer destroyed before step!), and expired write
+    // Submit low-prio write, high-prio write (with stack buffer destroyed before step!), and
+    // expired write
     scheduler::request_id id_bg{};
     scheduler::request_id id_hi{};
     scheduler::request_id id_exp{};
@@ -234,8 +245,7 @@ TEST(RequestScheduler, PriorityOrderDeadlinesCancellationAndBounceSafety)
     std::array<uint8_t, 8> readback{};
     auto rn = vfs.read(h.value(), readback);
     ASSERT_TRUE(rn.has_value());
-    EXPECT_EQ(std::string_view(reinterpret_cast<const char*>(readback.data()), rn.value()),
-              "BG01");
+    EXPECT_EQ(std::string_view(reinterpret_cast<const char*>(readback.data()), rn.value()), "BG01");
 
     ASSERT_TRUE(vfs.seek(h_hi.value(), 0, fs::seek_origin::set).has_value());
     auto rn_hi = vfs.read(h_hi.value(), readback);

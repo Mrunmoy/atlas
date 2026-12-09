@@ -27,10 +27,8 @@ namespace atlas::nvme
 class nvme_block_device final : public block::block_device
 {
 public:
-    nvme_block_device(nvme_controller& controller,
-                      nvme_queue_pair& io_queue,
-                      const identify_namespace_data& ns_data,
-                      dma_buffer bounce_buf) noexcept
+    nvme_block_device(nvme_controller& controller, nvme_queue_pair& io_queue,
+                      const identify_namespace_data& ns_data, dma_buffer bounce_buf) noexcept
         : m_controller(controller)
         , m_io_queue(io_queue)
         , m_ns(ns_data)
@@ -62,8 +60,7 @@ public:
                m_io_queue.is_initialized() && m_ns.valid();
     }
 
-    [[nodiscard]] core::error read_sectors(uint64_t lba,
-                                           uint32_t count,
+    [[nodiscard]] core::error read_sectors(uint64_t lba, uint32_t count,
                                            std::span<uint8_t> out) noexcept override
     {
         if (!is_present())
@@ -103,8 +100,8 @@ public:
                 static_cast<std::size_t>(chunk) * static_cast<std::size_t>(sec_sz);
             const dma_buffer chunk_dma = m_bounce_buf.subbuffer(0U, chunk_bytes);
 
-            const core::error err = m_controller.read_blocks(
-                m_io_queue, m_ns.nsid, cur_lba, chunk, sec_sz, chunk_dma);
+            const core::error err =
+                m_controller.read_blocks(m_io_queue, m_ns.nsid, cur_lba, chunk, sec_sz, chunk_dma);
             if (err != core::error::ok)
             {
                 return err;
@@ -119,8 +116,7 @@ public:
         return core::error::ok;
     }
 
-    [[nodiscard]] core::error write_sectors(uint64_t lba,
-                                            uint32_t count,
+    [[nodiscard]] core::error write_sectors(uint64_t lba, uint32_t count,
                                             std::span<const uint8_t> data) noexcept override
     {
         if (!is_present())
@@ -162,8 +158,8 @@ public:
 
             std::memcpy(m_bounce_buf.virt, data.data() + in_offset, chunk_bytes);
 
-            const core::error err = m_controller.write_blocks(
-                m_io_queue, m_ns.nsid, cur_lba, chunk, sec_sz, chunk_dma);
+            const core::error err =
+                m_controller.write_blocks(m_io_queue, m_ns.nsid, cur_lba, chunk, sec_sz, chunk_dma);
             if (err != core::error::ok)
             {
                 return err;

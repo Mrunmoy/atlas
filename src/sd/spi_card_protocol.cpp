@@ -66,7 +66,8 @@ constexpr std::uint32_t k_token_retries = 200000;
     return 0xFF;
 }
 
-[[nodiscard]] std::uint32_t block_addr(const spi_card_state& state, const std::uint32_t block) noexcept
+[[nodiscard]] std::uint32_t block_addr(const spi_card_state& state,
+                                       const std::uint32_t block) noexcept
 {
     return state.info.high_capacity ? block : (block * 512u);
 }

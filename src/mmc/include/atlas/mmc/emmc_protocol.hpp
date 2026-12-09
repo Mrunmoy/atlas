@@ -49,14 +49,12 @@ public:
     [[nodiscard]] core::error init() noexcept;
 
     /// Read `count` 512-byte sectors starting at `lba` from the currently active partition.
-    [[nodiscard]] core::error read_blocks(uint64_t lba,
-                                          uint32_t count,
+    [[nodiscard]] core::error read_blocks(uint64_t lba, uint32_t count,
                                           std::span<uint8_t> out) noexcept;
 
     /// Write `count` 512-byte sectors starting at `lba` to the currently active partition.
     /// When `reliable_write` is true, issues CMD23 with bit 31 set + CMD25.
-    [[nodiscard]] core::error write_blocks(uint64_t lba,
-                                           uint32_t count,
+    [[nodiscard]] core::error write_blocks(uint64_t lba, uint32_t count,
                                            std::span<const uint8_t> data,
                                            bool reliable_write = false) noexcept;
 
@@ -70,8 +68,7 @@ public:
     [[nodiscard]] core::error select_partition(partition_access part) noexcept;
 
     /// Erase, trim, or discard sectors [lba, lba + count) via CMD35/CMD36/CMD38.
-    [[nodiscard]] core::error erase(uint64_t lba,
-                                    uint32_t count,
+    [[nodiscard]] core::error erase(uint64_t lba, uint32_t count,
                                     erase_mode mode = erase_mode::trim) noexcept;
 
     /// Negotiate bus width and timing mode via CMD6 SWITCH + status polling.
@@ -79,9 +76,9 @@ public:
                                                        timing_mode target_timing) noexcept;
 
     /// Issue CMD6 SWITCH to modify an EXT_CSD byte and poll CMD13 until TRAN.
-    [[nodiscard]] core::error switch_ext_csd(uint8_t index,
-                                             uint8_t value,
-                                             switch_access access = switch_access::write_byte) noexcept;
+    [[nodiscard]] core::error
+    switch_ext_csd(uint8_t index, uint8_t value,
+                   switch_access access = switch_access::write_byte) noexcept;
 
     /// Issue CMD13 SEND_STATUS and return raw 32-bit R1 card status.
     [[nodiscard]] core::error send_status(uint32_t& out_r1) noexcept;
@@ -105,20 +102,56 @@ public:
 
     // ── Observers ────────────────────────────────────────────────
 
-    [[nodiscard]] bool is_initialized() const noexcept { return m_initialized; }
-    [[nodiscard]] bool is_present() const noexcept { return m_host.is_device_present(); }
-    [[nodiscard]] bool is_sector_addressed() const noexcept { return m_sector_addressed; }
-    [[nodiscard]] bool is_cache_enabled() const noexcept { return m_cache_enabled; }
+    [[nodiscard]] bool is_initialized() const noexcept
+    {
+        return m_initialized;
+    }
+    [[nodiscard]] bool is_present() const noexcept
+    {
+        return m_host.is_device_present();
+    }
+    [[nodiscard]] bool is_sector_addressed() const noexcept
+    {
+        return m_sector_addressed;
+    }
+    [[nodiscard]] bool is_cache_enabled() const noexcept
+    {
+        return m_cache_enabled;
+    }
     [[nodiscard]] bool is_read_only() const noexcept;
 
-    [[nodiscard]] uint32_t ocr() const noexcept { return m_ocr; }
-    [[nodiscard]] const cid_info& cid() const noexcept { return m_cid; }
-    [[nodiscard]] const csd_info& csd() const noexcept { return m_csd; }
-    [[nodiscard]] const ext_csd_info& ext_csd() const noexcept { return m_ext_csd; }
-    [[nodiscard]] bus_width active_bus_width() const noexcept { return m_bus_width; }
-    [[nodiscard]] timing_mode active_timing_mode() const noexcept { return m_timing_mode; }
-    [[nodiscard]] signal_voltage active_voltage() const noexcept { return m_voltage; }
-    [[nodiscard]] partition_access active_partition() const noexcept { return m_active_partition; }
+    [[nodiscard]] uint32_t ocr() const noexcept
+    {
+        return m_ocr;
+    }
+    [[nodiscard]] const cid_info& cid() const noexcept
+    {
+        return m_cid;
+    }
+    [[nodiscard]] const csd_info& csd() const noexcept
+    {
+        return m_csd;
+    }
+    [[nodiscard]] const ext_csd_info& ext_csd() const noexcept
+    {
+        return m_ext_csd;
+    }
+    [[nodiscard]] bus_width active_bus_width() const noexcept
+    {
+        return m_bus_width;
+    }
+    [[nodiscard]] timing_mode active_timing_mode() const noexcept
+    {
+        return m_timing_mode;
+    }
+    [[nodiscard]] signal_voltage active_voltage() const noexcept
+    {
+        return m_voltage;
+    }
+    [[nodiscard]] partition_access active_partition() const noexcept
+    {
+        return m_active_partition;
+    }
     [[nodiscard]] uint64_t active_sector_count() const noexcept;
     [[nodiscard]] uint64_t active_capacity_bytes() const noexcept;
     [[nodiscard]] partition_descriptor partition_info(partition_access part) const noexcept;
@@ -129,8 +162,7 @@ public:
     [[nodiscard]] uint32_t effective_max_blocks() const noexcept;
 
 private:
-    [[nodiscard]] core::error send_cmd_checked(const mmc_command& cmd,
-                                               mmc_response& resp) noexcept;
+    [[nodiscard]] core::error send_cmd_checked(const mmc_command& cmd, mmc_response& resp) noexcept;
     [[nodiscard]] core::error encode_block_address(uint64_t lba, uint32_t& out_addr) const noexcept;
     [[nodiscard]] core::error check_write_allowed() const noexcept;
     [[nodiscard]] core::error check_range(uint64_t lba, uint32_t count) const noexcept;

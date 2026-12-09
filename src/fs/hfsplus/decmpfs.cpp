@@ -3,11 +3,11 @@
 
 #include "atlas/hfsplus/decmpfs.hpp"
 
+#include "atlas/hfsplus/endian.hpp"
+#include "atlas/hfsplus/fs_ccm_scratch.hpp"
 #include "atlas_lzfse_inflate.h"
 #include "atlas_lzvn_inflate.h"
 #include "atlas_zlib_inflate.h"
-#include "atlas/hfsplus/endian.hpp"
-#include "atlas/hfsplus/fs_ccm_scratch.hpp"
 
 #include <cstring>
 
@@ -59,16 +59,15 @@ std::int32_t inflate_lzvn(const std::uint8_t* src, std::uint32_t src_len, std::u
 }
 
 std::int32_t inflate_lzfse(const std::uint8_t* src, std::uint32_t src_len, std::uint8_t* dst,
-                           std::uint32_t dst_max, std::uint32_t want,
-                           std::uint8_t* lzfse_scratch, std::uint32_t lzfse_scratch_size)
+                           std::uint32_t dst_max, std::uint32_t want, std::uint8_t* lzfse_scratch,
+                           std::uint32_t lzfse_scratch_size)
 {
     const size_t need_scratch = atlas_lzfse_scratch_size();
     if (lzfse_scratch == nullptr || need_scratch > lzfse_scratch_size)
     {
         return k_fs_err_invalid;
     }
-    const size_t got =
-        atlas_lzfse_inflate(src, src_len, dst, dst_max, lzfse_scratch, need_scratch);
+    const size_t got = atlas_lzfse_inflate(src, src_len, dst, dst_max, lzfse_scratch, need_scratch);
     if (got == static_cast<size_t>(-1) || got != want)
     {
         return k_fs_err_corrupt;
@@ -247,7 +246,8 @@ std::int32_t parse_decmpfs_header(const std::uint8_t* attr, std::uint32_t attr_l
 
 std::int32_t decompress_decmpfs_inline(const std::uint8_t* attr, std::uint32_t attr_len,
                                        std::uint8_t* out, std::uint32_t out_max,
-                                       std::uint8_t* lzfse_scratch, std::uint32_t lzfse_scratch_size)
+                                       std::uint8_t* lzfse_scratch,
+                                       std::uint32_t lzfse_scratch_size)
 {
     decmpfs_header hdr{};
     const std::int32_t ph = parse_decmpfs_header(attr, attr_len, hdr);
@@ -339,8 +339,8 @@ std::int32_t decompress_decmpfs_inline(const std::uint8_t* attr, std::uint32_t a
 std::int32_t decompress_decmpfs_resource(std::uint32_t compression_type,
                                          std::uint64_t uncompressed_size, const std::uint8_t* rsrc,
                                          std::uint32_t rsrc_len, std::uint8_t* out,
-                                         std::uint32_t out_max,
-                                         std::uint8_t* lzfse_scratch, std::uint32_t lzfse_scratch_size)
+                                         std::uint32_t out_max, std::uint8_t* lzfse_scratch,
+                                         std::uint32_t lzfse_scratch_size)
 {
     if (!decmpfs_type_is_resource(compression_type))
     {

@@ -12,11 +12,8 @@
 namespace atlas::nvme
 {
 
-core::error build_prp(dma_buffer data_buf,
-                      std::size_t transfer_bytes,
-                      uint32_t page_size,
-                      dma_buffer prp_list_buf,
-                      prp_descriptor& out_prp) noexcept
+core::error build_prp(dma_buffer data_buf, std::size_t transfer_bytes, uint32_t page_size,
+                      dma_buffer prp_list_buf, prp_descriptor& out_prp) noexcept
 {
     out_prp = prp_descriptor{};
 
@@ -90,8 +87,8 @@ core::error build_prp(dma_buffer data_buf,
                 static_cast<uint64_t>(next_list_page) * static_cast<uint64_t>(page_size);
             const std::size_t slot_off =
                 list_page_idx * static_cast<std::size_t>(page_size) + entry_idx * 8U;
-            (void)core::store_le64(
-                std::span<uint8_t>(prp_list_buf.virt + slot_off, 8U), 0U, next_list_phys);
+            (void)core::store_le64(std::span<uint8_t>(prp_list_buf.virt + slot_off, 8U), 0U,
+                                   next_list_phys);
 
             list_page_idx = next_list_page;
             entry_idx = 0U;
@@ -103,8 +100,7 @@ core::error build_prp(dma_buffer data_buf,
         {
             return core::error::out_of_range;
         }
-        (void)core::store_le64(
-            std::span<uint8_t>(prp_list_buf.virt + slot_off, 8U), 0U, next_phys);
+        (void)core::store_le64(std::span<uint8_t>(prp_list_buf.virt + slot_off, 8U), 0U, next_phys);
 
         next_phys += static_cast<uint64_t>(page_size);
         remaining = (remaining > static_cast<std::size_t>(page_size))
@@ -211,9 +207,9 @@ core::error nvme_controller::init() noexcept
         return core::error::alignment_error;
     }
 
-    const uint64_t ready_timeout_us =
-        (m_cfg.reset_timeout_us != 0U) ? static_cast<uint64_t>(m_cfg.reset_timeout_us)
-                                       : m_cap.timeout_us();
+    const uint64_t ready_timeout_us = (m_cfg.reset_timeout_us != 0U)
+                                          ? static_cast<uint64_t>(m_cfg.reset_timeout_us)
+                                          : m_cap.timeout_us();
 
     // 2. Disable controller (CC.EN = 0) and wait for CSTS.RDY = 0.
     const uint32_t old_cc = m_transport.read32(reg::cc);
@@ -229,12 +225,9 @@ core::error nvme_controller::init() noexcept
     }
 
     // 3. Initialize caller-owned Admin SQ/CQ rings.
-    const core::error q_err = m_admin_queue.init(0U,
-                                                 m_cfg.admin_queue_depth,
-                                                 m_cfg.admin_sq_buf,
-                                                 m_cfg.admin_cq_buf,
-                                                 m_cfg.admin_slots,
-                                                 m_page_size);
+    const core::error q_err =
+        m_admin_queue.init(0U, m_cfg.admin_queue_depth, m_cfg.admin_sq_buf, m_cfg.admin_cq_buf,
+                           m_cfg.admin_slots, m_page_size);
     if (q_err != core::error::ok)
     {
         return q_err;
@@ -312,9 +305,9 @@ core::error nvme_controller::shutdown(bool abrupt) noexcept
     m_transport.write32(reg::cc, cc_val);
     m_transport.mb();
 
-    const uint64_t timeout_us =
-        (m_cfg.reset_timeout_us != 0U) ? static_cast<uint64_t>(m_cfg.reset_timeout_us)
-                                       : m_cap.timeout_us();
+    const uint64_t timeout_us = (m_cfg.reset_timeout_us != 0U)
+                                    ? static_cast<uint64_t>(m_cfg.reset_timeout_us)
+                                    : m_cap.timeout_us();
     const uint64_t start_us = m_transport.monotonic_us();
     core::error err = core::error::ok;
     for (;;)
@@ -345,22 +338,16 @@ core::error nvme_controller::shutdown(bool abrupt) noexcept
     return err;
 }
 
-core::error nvme_controller::submit_and_wait_admin(const sq_entry& sqe,
-                                                   void* read_dma_virt,
+core::error nvme_controller::submit_and_wait_admin(const sq_entry& sqe, void* read_dma_virt,
                                                    std::size_t read_dma_size,
                                                    cq_entry& out_cqe) noexcept
 {
     uint16_t cid = 0U;
     const void* sqe_virt = nullptr;
     const uint64_t submit_us = m_transport.monotonic_us();
-    const core::error enq_err = m_admin_queue.enqueue(sqe,
-                                                      submit_us,
-                                                      m_cfg.admin_timeout_us,
-                                                      nullptr,
-                                                      read_dma_virt,
-                                                      read_dma_size,
-                                                      cid,
-                                                      sqe_virt);
+    const core::error enq_err =
+        m_admin_queue.enqueue(sqe, submit_us, m_cfg.admin_timeout_us, nullptr, read_dma_virt,
+                              read_dma_size, cid, sqe_virt);
     if (enq_err != core::error::ok)
     {
         return enq_err;
@@ -399,7 +386,8 @@ core::error nvme_controller::submit_and_wait_admin(const sq_entry& sqe,
         }
 
         const uint64_t now_us = m_transport.monotonic_us();
-        if (now_us >= submit_us && (now_us - submit_us) >= static_cast<uint64_t>(m_cfg.admin_timeout_us))
+        if (now_us >= submit_us &&
+            (now_us - submit_us) >= static_cast<uint64_t>(m_cfg.admin_timeout_us))
         {
             m_admin_queue.release_slot(cid);
             return core::error::timeout;
@@ -433,8 +421,7 @@ core::error nvme_controller::enumerate_active_namespaces(std::span<uint32_t> out
     }
 
     return parse_active_namespace_list(
-        std::span<const uint8_t>(m_cfg.identify_buf.virt, identify_data_size),
-        out_nsids,
+        std::span<const uint8_t>(m_cfg.identify_buf.virt, identify_data_size), out_nsids,
         out_count);
 }
 
@@ -469,10 +456,8 @@ core::error nvme_controller::identify_namespace(uint32_t nsid,
         nsid, std::span<const uint8_t>(m_cfg.identify_buf.virt, identify_data_size), out_ns);
 }
 
-core::error nvme_controller::create_io_queue_pair(nvme_queue_pair& io_queue,
-                                                  uint16_t qid,
-                                                  uint16_t depth,
-                                                  dma_buffer sq_buf,
+core::error nvme_controller::create_io_queue_pair(nvme_queue_pair& io_queue, uint16_t qid,
+                                                  uint16_t depth, dma_buffer sq_buf,
                                                   dma_buffer cq_buf,
                                                   std::span<command_slot> slots) noexcept
 {
@@ -563,15 +548,10 @@ core::error nvme_controller::delete_io_queue_pair(nvme_queue_pair& io_queue) noe
     return cq_err;
 }
 
-core::error nvme_controller::submit_io_rw(nvme_queue_pair& io_queue,
-                                          nvm_opcode opcode,
-                                          uint32_t nsid,
-                                          uint64_t lba,
-                                          uint32_t num_blocks,
-                                          uint32_t block_size,
-                                          dma_buffer data_buf,
-                                          dma_buffer prp_list_buf,
-                                          void* user_context,
+core::error nvme_controller::submit_io_rw(nvme_queue_pair& io_queue, nvm_opcode opcode,
+                                          uint32_t nsid, uint64_t lba, uint32_t num_blocks,
+                                          uint32_t block_size, dma_buffer data_buf,
+                                          dma_buffer prp_list_buf, void* user_context,
                                           uint16_t& out_cid) noexcept
 {
     if (!m_initialized || !io_queue.is_initialized() || io_queue.qid() == 0U)
@@ -602,8 +582,7 @@ core::error nvme_controller::submit_io_rw(nvme_queue_pair& io_queue,
         return core::error::out_of_range;
     }
 
-    const dma_buffer effective_prp_buf =
-        prp_list_buf.valid() ? prp_list_buf : m_cfg.prp_list_buf;
+    const dma_buffer effective_prp_buf = prp_list_buf.valid() ? prp_list_buf : m_cfg.prp_list_buf;
     prp_descriptor prp{};
     const core::error prp_err =
         build_prp(data_buf, transfer_bytes, m_page_size, effective_prp_buf, prp);
@@ -635,8 +614,8 @@ core::error nvme_controller::submit_io_rw(nvme_queue_pair& io_queue,
 
     const void* sqe_virt = nullptr;
     const uint64_t now_us = m_transport.monotonic_us();
-    const core::error enq_err = io_queue.enqueue(
-        sqe, now_us, m_cfg.io_timeout_us, user_context, read_virt, read_sz, out_cid, sqe_virt);
+    const core::error enq_err = io_queue.enqueue(sqe, now_us, m_cfg.io_timeout_us, user_context,
+                                                 read_virt, read_sz, out_cid, sqe_virt);
     if (enq_err != core::error::ok)
     {
         return enq_err;
@@ -647,54 +626,26 @@ core::error nvme_controller::submit_io_rw(nvme_queue_pair& io_queue,
     return core::error::ok;
 }
 
-core::error nvme_controller::submit_read(nvme_queue_pair& io_queue,
-                                         uint32_t nsid,
-                                         uint64_t lba,
-                                         uint16_t num_blocks,
-                                         uint32_t block_size,
-                                         dma_buffer data_buf,
-                                         dma_buffer prp_list_buf,
-                                         void* user_context,
-                                         uint16_t& out_cid) noexcept
+core::error nvme_controller::submit_read(nvme_queue_pair& io_queue, uint32_t nsid, uint64_t lba,
+                                         uint16_t num_blocks, uint32_t block_size,
+                                         dma_buffer data_buf, dma_buffer prp_list_buf,
+                                         void* user_context, uint16_t& out_cid) noexcept
 {
-    return submit_io_rw(io_queue,
-                        nvm_opcode::read,
-                        nsid,
-                        lba,
-                        static_cast<uint32_t>(num_blocks),
-                        block_size,
-                        data_buf,
-                        prp_list_buf,
-                        user_context,
-                        out_cid);
+    return submit_io_rw(io_queue, nvm_opcode::read, nsid, lba, static_cast<uint32_t>(num_blocks),
+                        block_size, data_buf, prp_list_buf, user_context, out_cid);
 }
 
-core::error nvme_controller::submit_write(nvme_queue_pair& io_queue,
-                                          uint32_t nsid,
-                                          uint64_t lba,
-                                          uint16_t num_blocks,
-                                          uint32_t block_size,
-                                          dma_buffer data_buf,
-                                          dma_buffer prp_list_buf,
-                                          void* user_context,
-                                          uint16_t& out_cid) noexcept
+core::error nvme_controller::submit_write(nvme_queue_pair& io_queue, uint32_t nsid, uint64_t lba,
+                                          uint16_t num_blocks, uint32_t block_size,
+                                          dma_buffer data_buf, dma_buffer prp_list_buf,
+                                          void* user_context, uint16_t& out_cid) noexcept
 {
-    return submit_io_rw(io_queue,
-                        nvm_opcode::write,
-                        nsid,
-                        lba,
-                        static_cast<uint32_t>(num_blocks),
-                        block_size,
-                        data_buf,
-                        prp_list_buf,
-                        user_context,
-                        out_cid);
+    return submit_io_rw(io_queue, nvm_opcode::write, nsid, lba, static_cast<uint32_t>(num_blocks),
+                        block_size, data_buf, prp_list_buf, user_context, out_cid);
 }
 
-core::error nvme_controller::submit_flush(nvme_queue_pair& io_queue,
-                                          uint32_t nsid,
-                                          void* user_context,
-                                          uint16_t& out_cid) noexcept
+core::error nvme_controller::submit_flush(nvme_queue_pair& io_queue, uint32_t nsid,
+                                          void* user_context, uint16_t& out_cid) noexcept
 {
     if (!m_initialized || !io_queue.is_initialized() || io_queue.qid() == 0U)
     {
@@ -715,8 +666,8 @@ core::error nvme_controller::submit_flush(nvme_queue_pair& io_queue,
 
     const void* sqe_virt = nullptr;
     const uint64_t now_us = m_transport.monotonic_us();
-    const core::error enq_err = io_queue.enqueue(
-        sqe, now_us, m_cfg.io_timeout_us, user_context, nullptr, 0U, out_cid, sqe_virt);
+    const core::error enq_err = io_queue.enqueue(sqe, now_us, m_cfg.io_timeout_us, user_context,
+                                                 nullptr, 0U, out_cid, sqe_virt);
     if (enq_err != core::error::ok)
     {
         return enq_err;
@@ -766,8 +717,7 @@ bool nvme_controller::poll_io_completion(nvme_queue_pair& io_queue,
     return true;
 }
 
-core::error nvme_controller::wait_io_completion(nvme_queue_pair& io_queue,
-                                                io_completion& out_comp,
+core::error nvme_controller::wait_io_completion(nvme_queue_pair& io_queue, io_completion& out_comp,
                                                 uint32_t timeout_us) noexcept
 {
     const uint64_t start_us = m_transport.monotonic_us();
@@ -810,8 +760,7 @@ core::error nvme_controller::wait_for_specific_io(nvme_queue_pair& io_queue,
             continue;
         }
         const uint64_t now_us = m_transport.monotonic_us();
-        if (now_us >= start_us &&
-            (now_us - start_us) >= static_cast<uint64_t>(m_cfg.io_timeout_us))
+        if (now_us >= start_us && (now_us - start_us) >= static_cast<uint64_t>(m_cfg.io_timeout_us))
         {
             return core::error::timeout;
         }
@@ -819,24 +768,13 @@ core::error nvme_controller::wait_for_specific_io(nvme_queue_pair& io_queue,
     }
 }
 
-core::error nvme_controller::read_blocks(nvme_queue_pair& io_queue,
-                                         uint32_t nsid,
-                                         uint64_t lba,
-                                         uint32_t num_blocks,
-                                         uint32_t block_size,
+core::error nvme_controller::read_blocks(nvme_queue_pair& io_queue, uint32_t nsid, uint64_t lba,
+                                         uint32_t num_blocks, uint32_t block_size,
                                          dma_buffer data_buf) noexcept
 {
     uint16_t cid = 0U;
-    const core::error sub_err = submit_io_rw(io_queue,
-                                             nvm_opcode::read,
-                                             nsid,
-                                             lba,
-                                             num_blocks,
-                                             block_size,
-                                             data_buf,
-                                             dma_buffer{},
-                                             nullptr,
-                                             cid);
+    const core::error sub_err = submit_io_rw(io_queue, nvm_opcode::read, nsid, lba, num_blocks,
+                                             block_size, data_buf, dma_buffer{}, nullptr, cid);
     if (sub_err != core::error::ok)
     {
         return sub_err;
@@ -844,24 +782,13 @@ core::error nvme_controller::read_blocks(nvme_queue_pair& io_queue,
     return wait_for_specific_io(io_queue, cid);
 }
 
-core::error nvme_controller::write_blocks(nvme_queue_pair& io_queue,
-                                          uint32_t nsid,
-                                          uint64_t lba,
-                                          uint32_t num_blocks,
-                                          uint32_t block_size,
+core::error nvme_controller::write_blocks(nvme_queue_pair& io_queue, uint32_t nsid, uint64_t lba,
+                                          uint32_t num_blocks, uint32_t block_size,
                                           dma_buffer data_buf) noexcept
 {
     uint16_t cid = 0U;
-    const core::error sub_err = submit_io_rw(io_queue,
-                                             nvm_opcode::write,
-                                             nsid,
-                                             lba,
-                                             num_blocks,
-                                             block_size,
-                                             data_buf,
-                                             dma_buffer{},
-                                             nullptr,
-                                             cid);
+    const core::error sub_err = submit_io_rw(io_queue, nvm_opcode::write, nsid, lba, num_blocks,
+                                             block_size, data_buf, dma_buffer{}, nullptr, cid);
     if (sub_err != core::error::ok)
     {
         return sub_err;
@@ -880,9 +807,7 @@ core::error nvme_controller::flush(nvme_queue_pair& io_queue, uint32_t nsid) noe
     return wait_for_specific_io(io_queue, cid);
 }
 
-core::error nvme_controller::abort_command(uint16_t sqid,
-                                           uint16_t cid,
-                                           bool& out_aborted) noexcept
+core::error nvme_controller::abort_command(uint16_t sqid, uint16_t cid, bool& out_aborted) noexcept
 {
     out_aborted = false;
     if (!m_initialized)
@@ -906,8 +831,7 @@ core::error nvme_controller::abort_command(uint16_t sqid,
     return core::error::ok;
 }
 
-core::error nvme_controller::recover_timeout(nvme_queue_pair& io_queue,
-                                             uint16_t timed_out_cid,
+core::error nvme_controller::recover_timeout(nvme_queue_pair& io_queue, uint16_t timed_out_cid,
                                              bool& out_controller_reset) noexcept
 {
     out_controller_reset = false;

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Mrunmoy <mrunmoy@gmail.com>
 /// @file backend.hpp
-/// @brief Caller-owned, zero-allocation filesystem backend contract (used by FAT, LittleFS, HFS+, and external backends).
+/// @brief Caller-owned, zero-allocation filesystem backend contract (used by FAT, LittleFS, HFS+,
+/// and external backends).
 
 #pragma once
 
@@ -82,9 +83,11 @@ enum class concurrency_mode : uint8_t
 /// Durability model honestly declared by each filesystem backend.
 enum class durability_model : uint8_t
 {
-    /// Copy-on-write or journaled metadata atomic across power loss (e.g., LittleFS, journaled HFS+).
+    /// Copy-on-write or journaled metadata atomic across power loss (e.g., LittleFS, journaled
+    /// HFS+).
     power_loss_atomic = 0U,
-    /// Non-journaled filesystem (e.g., FAT16/32): sync() flushes sectors, but mid-mutation power loss can orphan clusters.
+    /// Non-journaled filesystem (e.g., FAT16/32): sync() flushes sectors, but mid-mutation power
+    /// loss can orphan clusters.
     non_journaled = 1U,
 };
 
@@ -149,7 +152,8 @@ struct backend_handle
 };
 
 /// Abstract caller-owned filesystem backend interface (zero heap, zero hidden globals).
-/// All paths passed to a backend are volume-relative canonical paths starting with '/' (e.g., "/dir/file.txt").
+/// All paths passed to a backend are volume-relative canonical paths starting with '/' (e.g.,
+/// "/dir/file.txt").
 class filesystem_backend
 {
 public:
@@ -160,8 +164,8 @@ public:
     [[nodiscard]] virtual bool is_mounted() const noexcept = 0;
 
     /// Destructive format; MUST return error::authorization_required unless auth.confirmed is true.
-    [[nodiscard]] virtual core::error format(
-        partition::destructive_authorization auth) noexcept = 0;
+    [[nodiscard]] virtual core::error
+    format(partition::destructive_authorization auth) noexcept = 0;
 
     [[nodiscard]] virtual core::result<space_info> statvfs() noexcept = 0;
     [[nodiscard]] virtual core::result<file_status> stat(std::string_view path) noexcept = 0;
@@ -171,10 +175,9 @@ public:
     [[nodiscard]] virtual core::error close(backend_handle h) noexcept = 0;
     [[nodiscard]] virtual core::result<std::size_t> read(backend_handle h,
                                                          std::span<uint8_t> out) noexcept = 0;
-    [[nodiscard]] virtual core::result<std::size_t> write(backend_handle h,
-                                                          std::span<const uint8_t> data) noexcept = 0;
-    [[nodiscard]] virtual core::result<uint64_t> seek(backend_handle h,
-                                                      int64_t offset,
+    [[nodiscard]] virtual core::result<std::size_t>
+    write(backend_handle h, std::span<const uint8_t> data) noexcept = 0;
+    [[nodiscard]] virtual core::result<uint64_t> seek(backend_handle h, int64_t offset,
                                                       seek_origin origin) noexcept = 0;
     [[nodiscard]] virtual core::result<uint64_t> tell(backend_handle h) noexcept = 0;
     [[nodiscard]] virtual core::error truncate(backend_handle h, uint64_t new_size) noexcept = 0;
@@ -193,9 +196,9 @@ public:
                                                      dir_entry& out) noexcept = 0;
     [[nodiscard]] virtual core::error closedir(backend_handle dir_h) noexcept = 0;
 
-    /// Return a stable, volume-local persistent file-object ID for an open handle (e.g. inode/CNID).
-    /// Backends that cannot guarantee identity stability across renames/compactions MUST leave
-    /// capabilities().supports_stable_file_id == false and return error::unsupported.
+    /// Return a stable, volume-local persistent file-object ID for an open handle (e.g.
+    /// inode/CNID). Backends that cannot guarantee identity stability across renames/compactions
+    /// MUST leave capabilities().supports_stable_file_id == false and return error::unsupported.
     [[nodiscard]] virtual core::result<uint64_t> file_id(backend_handle h) noexcept
     {
         (void)h;

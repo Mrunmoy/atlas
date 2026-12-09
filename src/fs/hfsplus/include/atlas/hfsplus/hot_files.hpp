@@ -7,8 +7,8 @@
 
 // Hot Files B-tree helpers (TN1150 / Apple HotFileKey + hot_files_info).
 
-#include "atlas/hfsplus/on_disk.hpp"
 #include "atlas/hfsplus/compat_types.hpp"
+#include "atlas/hfsplus/on_disk.hpp"
 
 #include <cstdint>
 

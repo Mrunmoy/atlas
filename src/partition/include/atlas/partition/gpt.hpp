@@ -88,20 +88,19 @@ struct gpt_single_partition_spec
 
 /// Scan GPT (primary LBA 1 with automatic CRC32-verified fallback to backup at last LBA).
 /// Populates up to `out_entries.size()` non-empty entries and returns the count populated.
-[[nodiscard]] core::result<std::size_t> read_gpt_partitions(
-    block::block_device& dev,
-    std::span<gpt_partition_entry> out_entries,
-    bool* used_backup = nullptr) noexcept;
+[[nodiscard]] core::result<std::size_t>
+read_gpt_partitions(block::block_device& dev, std::span<gpt_partition_entry> out_entries,
+                    bool* used_backup = nullptr) noexcept;
 
-/// Find the first GPT partition matching `type_guid` (falls back to backup GPT if primary is corrupt).
-[[nodiscard]] core::result<partition_extent> find_gpt_partition_by_type(
-    block::block_device& dev,
-    const guid_t& type_guid) noexcept;
+/// Find the first GPT partition matching `type_guid` (falls back to backup GPT if primary is
+/// corrupt).
+[[nodiscard]] core::result<partition_extent>
+find_gpt_partition_by_type(block::block_device& dev, const guid_t& type_guid) noexcept;
 
-/// Write protective MBR + Primary GPT + Backup GPT with one partition (requires explicit authorization).
-[[nodiscard]] core::error write_single_partition_gpt(
-    block::block_device& dev,
-    const gpt_single_partition_spec& spec,
-    destructive_authorization auth) noexcept;
+/// Write protective MBR + Primary GPT + Backup GPT with one partition (requires explicit
+/// authorization).
+[[nodiscard]] core::error write_single_partition_gpt(block::block_device& dev,
+                                                     const gpt_single_partition_spec& spec,
+                                                     destructive_authorization auth) noexcept;
 
 } // namespace atlas::partition

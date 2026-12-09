@@ -27,7 +27,9 @@ protected:
     void SetUp() override
     {
         atlas::hfsplus::test_support::init_test_disk(2048);
-        ASSERT_EQ(m_vol.bind(&atlas::hfsplus::test_support::g_test_disk, &atlas::hfsplus::test_support::g_test_arena), atlas::hfsplus::k_fs_ok);
+        ASSERT_EQ(m_vol.bind(&atlas::hfsplus::test_support::g_test_disk,
+                             &atlas::hfsplus::test_support::g_test_arena),
+                  atlas::hfsplus::k_fs_ok);
         ASSERT_EQ(m_vol.format(), atlas::hfsplus::k_fs_ok);
         ASSERT_EQ(m_vol.mount(), atlas::hfsplus::k_fs_ok);
     }
@@ -56,8 +58,8 @@ protected:
 
     static std::uint16_t raw_record_offset(const node_buf& node, std::uint16_t index)
     {
-        return atlas::hfsplus::load_be16(
-            node.data() + atlas::hfsplus::k_catalog_node_size - 2 * (index + 1));
+        return atlas::hfsplus::load_be16(node.data() + atlas::hfsplus::k_catalog_node_size -
+                                         2 * (index + 1));
     }
 
     // Writes a catalog node's raw bytes straight to the mock disk, bypassing
@@ -91,7 +93,8 @@ TEST_F(b_tree_test, insert_many_keys_via_catalog_forces_search)
     {
         char path[32];
         std::snprintf(path, sizeof(path), "/file%03u.txt", i);
-        const std::int32_t h = m_vol.open(path, atlas::hfsplus::k_fs_create | atlas::hfsplus::k_fs_write);
+        const std::int32_t h =
+            m_vol.open(path, atlas::hfsplus::k_fs_create | atlas::hfsplus::k_fs_write);
         ASSERT_GE(h, 0) << path;
         const std::uint8_t byte = static_cast<std::uint8_t>(i);
         ASSERT_EQ(m_vol.write(h, &byte, 1), 1);
@@ -159,8 +162,8 @@ TEST_F(b_tree_test, direct_b_tree_insert_and_search)
     std::uint32_t node_num = 0;
     std::uint16_t rec_index = 0;
     bool found = false;
-    ASSERT_EQ(tree.search(key.data(), key_len, atlas::hfsplus::catalog::catalog_key_compare,
-                          &ctx, node_num, rec_index, found),
+    ASSERT_EQ(tree.search(key.data(), key_len, atlas::hfsplus::catalog::catalog_key_compare, &ctx,
+                          node_num, rec_index, found),
               atlas::hfsplus::k_fs_ok);
     EXPECT_TRUE(found);
 }
@@ -193,18 +196,14 @@ TEST_F(b_tree_test, header_record_fields_are_at_tn1150_offsets)
     const std::uint8_t* h = node.data() + atlas::hfsplus::k_bt_node_desc_size;
 
     EXPECT_EQ(atlas::hfsplus::load_be16(h + 18), atlas::hfsplus::k_catalog_node_size);
-    EXPECT_EQ(atlas::hfsplus::load_be16(h + 20),
-              atlas::hfsplus::k_catalog_key_max_length);
-    EXPECT_EQ(atlas::hfsplus::load_be32(h + 22),
-              atlas::hfsplus::k_format_catalog_nodes);
-    EXPECT_EQ(atlas::hfsplus::load_be32(h + 26),
-              atlas::hfsplus::k_format_catalog_nodes - 2);
+    EXPECT_EQ(atlas::hfsplus::load_be16(h + 20), atlas::hfsplus::k_catalog_key_max_length);
+    EXPECT_EQ(atlas::hfsplus::load_be32(h + 22), atlas::hfsplus::k_format_catalog_nodes);
+    EXPECT_EQ(atlas::hfsplus::load_be32(h + 26), atlas::hfsplus::k_format_catalog_nodes - 2);
     // btree_type at 36, key_compare_type at 37, attributes at 38 -- not 33/34.
     EXPECT_EQ(h[36], atlas::hfsplus::k_btree_type_hfs);
     EXPECT_EQ(h[37], 0xCF);
     EXPECT_EQ(atlas::hfsplus::load_be32(h + 38),
-              atlas::hfsplus::k_bt_big_keys_mask |
-                  atlas::hfsplus::k_bt_variable_index_keys_mask);
+              atlas::hfsplus::k_bt_big_keys_mask | atlas::hfsplus::k_bt_variable_index_keys_mask);
 }
 
 TEST_F(b_tree_test, header_node_map_record_marks_used_nodes)
@@ -233,8 +232,7 @@ TEST_F(b_tree_test, leaf_records_have_no_data_length_field)
     EXPECT_EQ(rec0, atlas::hfsplus::k_bt_node_desc_size);
 
     const std::uint16_t key_len = atlas::hfsplus::load_be16(node.data() + rec0);
-    EXPECT_EQ(atlas::hfsplus::load_be32(node.data() + rec0 + 2),
-              atlas::hfsplus::k_cn_root_parent);
+    EXPECT_EQ(atlas::hfsplus::load_be32(node.data() + rec0 + 2), atlas::hfsplus::k_cn_root_parent);
 
     const std::uint16_t data_off = static_cast<std::uint16_t>(rec0 + 2 + key_len);
     ASSERT_EQ(data_off % 2, 0);
@@ -248,12 +246,10 @@ TEST_F(b_tree_test, leaf_records_have_no_data_length_field)
     // Record 1 is the root thread: key (root folder id, empty name).
     const std::uint16_t thread_key_len = atlas::hfsplus::load_be16(node.data() + rec1);
     EXPECT_EQ(thread_key_len, 6u);
-    EXPECT_EQ(atlas::hfsplus::load_be32(node.data() + rec1 + 2),
-              atlas::hfsplus::k_cn_root_folder);
+    EXPECT_EQ(atlas::hfsplus::load_be32(node.data() + rec1 + 2), atlas::hfsplus::k_cn_root_folder);
     const std::uint16_t thread_data_off = static_cast<std::uint16_t>(rec1 + 2 + thread_key_len);
-    EXPECT_EQ(
-        static_cast<std::int16_t>(atlas::hfsplus::load_be16(node.data() + thread_data_off)),
-        atlas::hfsplus::k_catalog_folder_thread_record);
+    EXPECT_EQ(static_cast<std::int16_t>(atlas::hfsplus::load_be16(node.data() + thread_data_off)),
+              atlas::hfsplus::k_catalog_folder_thread_record);
 }
 
 TEST_F(b_tree_test, index_record_data_is_four_byte_child_node)
@@ -426,7 +422,8 @@ TEST_F(b_tree_test, sustained_churn_at_deep_index_reuses_reclaimed_nodes)
     // inserts, to confirm reclaimed-node reuse and search correctness
     // survive that combination -- precisely the access pattern where
     // free-node-map/bitmap drift or stale-key bugs tend to hide.
-    auto path_for = [](char* buf, std::size_t buf_size, int i) {
+    auto path_for = [](char* buf, std::size_t buf_size, int i)
+    {
         std::snprintf(buf, buf_size, "/L%03d_XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX",
                       i);
     };
@@ -494,7 +491,8 @@ TEST_F(b_tree_test, sustained_churn_at_deep_index_reuses_reclaimed_nodes)
         }
         else
         {
-            EXPECT_EQ(m_vol.stat(path, st), atlas::hfsplus::k_fs_err_not_found) << path << " i=" << i;
+            EXPECT_EQ(m_vol.stat(path, st), atlas::hfsplus::k_fs_err_not_found)
+                << path << " i=" << i;
         }
     }
     for (int i = k_more_start; i < k_more_start + k_more_count; ++i)
@@ -540,8 +538,8 @@ std::int32_t extend_test_handler(void* ctx, std::uint32_t add_nodes)
     const std::uint32_t current_nodes =
         static_cast<std::uint32_t>(c->fork->logical_size / c->node_size);
     const std::uint64_t need = static_cast<std::uint64_t>(current_nodes + add_nodes) * c->node_size;
-    const std::uint64_t capacity_bytes = static_cast<std::uint64_t>(c->fork->total_blocks) *
-                                         atlas::hfsplus::k_default_block_size;
+    const std::uint64_t capacity_bytes =
+        static_cast<std::uint64_t>(c->fork->total_blocks) * atlas::hfsplus::k_default_block_size;
     if (need > capacity_bytes)
     {
         return atlas::hfsplus::k_fs_err_no_space;
@@ -556,7 +554,8 @@ TEST(b_tree, allocate_node_extends_within_map_capacity)
     // Physical fork holds 16 nodes; header claims only 3 used with no free nodes.
     atlas::hfsplus::test_support::init_test_disk(256);
     atlas::hfsplus::block_io io;
-    io.bind(&atlas::hfsplus::test_support::g_test_disk, atlas::hfsplus::k_default_block_size, 0, &atlas::hfsplus::test_support::g_test_arena);
+    io.bind(&atlas::hfsplus::test_support::g_test_disk, atlas::hfsplus::k_default_block_size, 0,
+            &atlas::hfsplus::test_support::g_test_arena);
 
     constexpr std::uint16_t k_node_size = atlas::hfsplus::k_catalog_node_size;
     constexpr std::uint32_t k_phys_nodes = 16;
@@ -584,8 +583,8 @@ TEST(b_tree, allocate_node_extends_within_map_capacity)
     hdr.clump_size = k_node_size;
     hdr.btree_type = atlas::hfsplus::k_btree_type_hfs;
     hdr.key_compare_type = 0xCF;
-    hdr.attributes = atlas::hfsplus::k_bt_big_keys_mask |
-                     atlas::hfsplus::k_bt_variable_index_keys_mask;
+    hdr.attributes =
+        atlas::hfsplus::k_bt_big_keys_mask | atlas::hfsplus::k_bt_variable_index_keys_mask;
     ASSERT_EQ(tree.write_header(hdr), atlas::hfsplus::k_fs_ok);
 
     // write_header with free_nodes=0 marks nodes 0..2 used in the map.
@@ -635,8 +634,7 @@ TEST(b_tree, allocate_node_creates_map_node_past_header_capacity)
     // node_size=512 => header map capacity 2048; force growth into k_node_map chain.
     constexpr std::uint16_t k_node_size = 512;
     const std::uint32_t header_cap = atlas::hfsplus::b_tree::map_record_capacity(k_node_size);
-    const std::uint32_t map_node_bits =
-        atlas::hfsplus::b_tree::map_node_bit_capacity(k_node_size);
+    const std::uint32_t map_node_bits = atlas::hfsplus::b_tree::map_node_bit_capacity(k_node_size);
     ASSERT_EQ(header_cap, 2048u);
     ASSERT_GT(map_node_bits, 0u);
 
@@ -647,7 +645,8 @@ TEST(b_tree, allocate_node_creates_map_node_past_header_capacity)
         atlas::hfsplus::k_default_block_size;
     atlas::hfsplus::test_support::init_test_disk(4096);
     atlas::hfsplus::block_io io;
-    io.bind(&atlas::hfsplus::test_support::g_test_disk, atlas::hfsplus::k_default_block_size, 0, &atlas::hfsplus::test_support::g_test_arena);
+    io.bind(&atlas::hfsplus::test_support::g_test_disk, atlas::hfsplus::k_default_block_size, 0,
+            &atlas::hfsplus::test_support::g_test_arena);
 
     atlas::hfsplus::fork_data fork{};
     fork.extents[0].start_block = 8;
@@ -672,8 +671,8 @@ TEST(b_tree, allocate_node_creates_map_node_past_header_capacity)
     hdr.clump_size = k_node_size;
     hdr.btree_type = atlas::hfsplus::k_btree_type_hfs;
     hdr.key_compare_type = 0xCF;
-    hdr.attributes = atlas::hfsplus::k_bt_big_keys_mask |
-                     atlas::hfsplus::k_bt_variable_index_keys_mask;
+    hdr.attributes =
+        atlas::hfsplus::k_bt_big_keys_mask | atlas::hfsplus::k_bt_variable_index_keys_mask;
     ASSERT_EQ(tree.write_header(hdr), atlas::hfsplus::k_fs_ok);
 
     // Exhausted with no extender.
@@ -696,9 +695,8 @@ TEST(b_tree, allocate_node_creates_map_node_past_header_capacity)
 
     // Header f_link points at the map node.
     std::array<std::uint8_t, k_node_size> header_raw{};
-    ASSERT_EQ(
-        atlas::hfsplus::extent_map::read_fork(io, fork, 0, header_raw.data(), k_node_size),
-        atlas::hfsplus::k_fs_ok);
+    ASSERT_EQ(atlas::hfsplus::extent_map::read_fork(io, fork, 0, header_raw.data(), k_node_size),
+              atlas::hfsplus::k_fs_ok);
     EXPECT_EQ(header_raw[8], atlas::hfsplus::k_node_header);
     const std::uint32_t map_node_num = atlas::hfsplus::load_be32(header_raw.data());
     EXPECT_EQ(map_node_num, header_cap);
@@ -820,8 +818,8 @@ TEST_F(b_tree_test, hostile_zero_length_record_data_rejected_on_read)
     // free-space-boundary offset-table entry (index num_records) -- this
     // touches no other record's key or data.
     atlas::hfsplus::store_be16(node.data() + atlas::hfsplus::k_catalog_node_size -
-                                         2 * (static_cast<std::uint32_t>(num_records) + 1),
-                                     static_cast<std::uint16_t>(last_data_off + 1));
+                                   2 * (static_cast<std::uint32_t>(num_records) + 1),
+                               static_cast<std::uint16_t>(last_data_off + 1));
     write_raw_node(hdr.root, node);
 
     atlas::hfsplus::catalog_thread_record thread{};
@@ -858,7 +856,8 @@ TEST(b_tree, delete_emptying_intermediate_index_node_stays_searchable)
     constexpr std::uint32_t k_phys_nodes = 4096;
     atlas::hfsplus::test_support::init_test_disk(65536);
     atlas::hfsplus::block_io io;
-    io.bind(&atlas::hfsplus::test_support::g_test_disk, atlas::hfsplus::k_default_block_size, 0, &atlas::hfsplus::test_support::g_test_arena);
+    io.bind(&atlas::hfsplus::test_support::g_test_disk, atlas::hfsplus::k_default_block_size, 0,
+            &atlas::hfsplus::test_support::g_test_arena);
 
     const std::uint32_t phys_blocks =
         (k_phys_nodes * k_node_size + atlas::hfsplus::k_default_block_size - 1) /
@@ -872,8 +871,7 @@ TEST(b_tree, delete_emptying_intermediate_index_node_stays_searchable)
     // pre-provisioned as free (matching map_record_capacity(k_node_size)) so
     // ordinary inserts can split freely without ever needing node-map growth
     // -- that mechanism is orthogonal to what this test exercises.
-    const std::uint32_t k_initial_nodes =
-        atlas::hfsplus::b_tree::map_record_capacity(k_node_size);
+    const std::uint32_t k_initial_nodes = atlas::hfsplus::b_tree::map_record_capacity(k_node_size);
     fork.logical_size = static_cast<std::uint64_t>(k_initial_nodes) * k_node_size;
 
     std::array<std::uint8_t, atlas::hfsplus::k_max_node_size> node_buf{};
@@ -892,8 +890,8 @@ TEST(b_tree, delete_emptying_intermediate_index_node_stays_searchable)
     hdr.clump_size = 32u * k_node_size;
     hdr.btree_type = atlas::hfsplus::k_btree_type_hfs;
     hdr.key_compare_type = 0xCF;
-    hdr.attributes = atlas::hfsplus::k_bt_big_keys_mask |
-                     atlas::hfsplus::k_bt_variable_index_keys_mask;
+    hdr.attributes =
+        atlas::hfsplus::k_bt_big_keys_mask | atlas::hfsplus::k_bt_variable_index_keys_mask;
     ASSERT_EQ(tree.write_header(hdr), atlas::hfsplus::k_fs_ok);
 
     // write_header only initializes node 0 (the header); seed node 1 as the
@@ -905,9 +903,9 @@ TEST(b_tree, delete_emptying_intermediate_index_node_stays_searchable)
     empty_leaf[9] = 0;
     atlas::hfsplus::store_be16(empty_leaf.data() + 10, 0); // num_records
     atlas::hfsplus::store_be16(empty_leaf.data() + k_node_size - 2,
-                                     atlas::hfsplus::k_bt_node_desc_size);
+                               atlas::hfsplus::k_bt_node_desc_size);
     ASSERT_EQ(atlas::hfsplus::extent_map::write_fork(io, fork, k_node_size, empty_leaf.data(),
-                                                           k_node_size),
+                                                     k_node_size),
               atlas::hfsplus::k_fs_ok);
 
     extend_test_ctx extend_ctx{};

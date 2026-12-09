@@ -94,7 +94,9 @@ struct decmpfs_header
 /// @return k_ok on success, or a negative error code.
 [[nodiscard]] std::int32_t decompress_decmpfs_inline(const std::uint8_t* attr,
                                                      std::uint32_t attr_len, std::uint8_t* out,
-                                                     std::uint32_t out_max, std::uint8_t* lzfse_scratch = nullptr, std::uint32_t lzfse_scratch_size = 0U);
+                                                     std::uint32_t out_max,
+                                                     std::uint8_t* lzfse_scratch = nullptr,
+                                                     std::uint32_t lzfse_scratch_size = 0U);
 
 /// @brief Decompress resource-fork payload (types 4/8/12) into `out`.
 /// @param compression_type Compression algorithm.
@@ -104,11 +106,11 @@ struct decmpfs_header
 /// @param out Result written on success.
 /// @param out_max Capacity of the output buffer.
 /// @return k_ok on success, or a negative error code.
-[[nodiscard]] std::int32_t decompress_decmpfs_resource(std::uint32_t compression_type,
-                                                       std::uint64_t uncompressed_size,
-                                                       const std::uint8_t* rsrc,
-                                                       std::uint32_t rsrc_len, std::uint8_t* out,
-                                                       std::uint32_t out_max, std::uint8_t* lzfse_scratch = nullptr, std::uint32_t lzfse_scratch_size = 0U);
+[[nodiscard]] std::int32_t
+decompress_decmpfs_resource(std::uint32_t compression_type, std::uint64_t uncompressed_size,
+                            const std::uint8_t* rsrc, std::uint32_t rsrc_len, std::uint8_t* out,
+                            std::uint32_t out_max, std::uint8_t* lzfse_scratch = nullptr,
+                            std::uint32_t lzfse_scratch_size = 0U);
 
 /// @brief Encode an uncompressed inline decmpfs attribute.
 /// @param payload Record payload.

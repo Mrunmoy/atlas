@@ -55,9 +55,10 @@ TEST(HfsPlusVolume, TwoIndependentCallerOwnedVolumesHfsPlusAndHfsx)
                          fs::open_flags::read | fs::open_flags::write | fs::open_flags::create);
     ASSERT_TRUE(h.has_value());
     const std::string_view msg = "Atlas HFS+ TN1150 caller-owned volume test!";
-    ASSERT_TRUE(vol_a->write(h.value(),
-                             std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(msg.data()),
-                                                      msg.size()))
+    ASSERT_TRUE(vol_a
+                    ->write(h.value(),
+                            std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(msg.data()),
+                                                     msg.size()))
                     .has_value());
     EXPECT_TRUE(vol_a->capabilities().supports_truncate);
     ASSERT_EQ(vol_a->close(h.value()), core::error::ok);
@@ -158,19 +159,24 @@ TEST(HfsPlusVolume, TruncateShrinkExtendAndReclaimBlocks)
 TEST(HfsPlusMacTime, WallClockInjectionAndCalendarConversion)
 {
     core::fixed_wall_clock clk{1700000000ULL};
-    EXPECT_EQ(mac_time::now(&clk), static_cast<uint32_t>(1700000000ULL + mac_time::k_unix_epoch_offset));
+    EXPECT_EQ(mac_time::now(&clk),
+              static_cast<uint32_t>(1700000000ULL + mac_time::k_unix_epoch_offset));
     EXPECT_EQ(mac_time::now(nullptr), mac_time::k_fallback);
     EXPECT_EQ(mac_time::from_calendar(1970U, 1U, 1U, 0U, 0U, 0U), mac_time::k_unix_epoch_offset);
 }
 
 TEST(HfsPlusVolume, BidirectionalInteropWithHfsprogs)
 {
-    if (std::system("command -v mkfs.hfsplus >/dev/null 2>&1 && command -v fsck.hfsplus >/dev/null 2>&1") != 0)
+    if (std::system(
+            "command -v mkfs.hfsplus >/dev/null 2>&1 && command -v fsck.hfsplus >/dev/null 2>&1") !=
+        0)
     {
-        GTEST_SKIP() << "hfsprogs (mkfs.hfsplus / fsck.hfsplus) not in PATH; run inside nix develop";
+        GTEST_SKIP()
+            << "hfsprogs (mkfs.hfsplus / fsck.hfsplus) not in PATH; run inside nix develop";
     }
 
-    // Direction 1: Atlas formats unjournaled HFS+ image -> writes files & dirs -> fsck.hfsplus inspects
+    // Direction 1: Atlas formats unjournaled HFS+ image -> writes files & dirs -> fsck.hfsplus
+    // inspects
     const char* atlas_img = "/tmp/atlas_hfsplus_out.img";
     std::remove(atlas_img);
     {
@@ -185,9 +191,9 @@ TEST(HfsPlusVolume, BidirectionalInteropWithHfsprogs)
                            fs::open_flags::read | fs::open_flags::write | fs::open_flags::create);
         ASSERT_TRUE(h.has_value());
         const std::string_view payload = "Bidirectional HFS+ TN1150 interoperability check!\n";
-        ASSERT_TRUE(vol->write(h.value(),
-                               std::span<const uint8_t>(
-                                   reinterpret_cast<const uint8_t*>(payload.data()), payload.size()))
+        ASSERT_TRUE(vol->write(h.value(), std::span<const uint8_t>(
+                                              reinterpret_cast<const uint8_t*>(payload.data()),
+                                              payload.size()))
                         .has_value());
         ASSERT_EQ(vol->close(h.value()), core::error::ok);
         uint32_t atlas_fsck_errs = 99U;
@@ -198,8 +204,8 @@ TEST(HfsPlusVolume, BidirectionalInteropWithHfsprogs)
     // Capture independent Apple fsck.hfsplus -f -n output: Extents, Hierarchy, Attributes,
     // Volume Bitmap, and Volume Information all pass; catalog record reserved-field check is
     // tracked honestly in docs/KNOWN_LIMITATIONS.md.
-    const int fsck_atlas_rc = std::system(
-        "fsck.hfsplus -f -n /tmp/atlas_hfsplus_out.img > /tmp/atlas_hfs_fsck.log 2>&1");
+    const int fsck_atlas_rc =
+        std::system("fsck.hfsplus -f -n /tmp/atlas_hfsplus_out.img > /tmp/atlas_hfs_fsck.log 2>&1");
     (void)fsck_atlas_rc;
     EXPECT_EQ(std::system("grep -q 'Checking volume bitmap' /tmp/atlas_hfs_fsck.log"), 0);
     EXPECT_NE(std::system("grep -q 'Invalid volume free block count' /tmp/atlas_hfs_fsck.log"), 0)
@@ -222,9 +228,9 @@ TEST(HfsPlusVolume, BidirectionalInteropWithHfsprogs)
                            fs::open_flags::read | fs::open_flags::write | fs::open_flags::create);
         ASSERT_TRUE(h.has_value());
         const std::string_view payload = "Journaled HFS+ fsck verification!\n";
-        ASSERT_TRUE(vol->write(h.value(),
-                               std::span<const uint8_t>(
-                                   reinterpret_cast<const uint8_t*>(payload.data()), payload.size()))
+        ASSERT_TRUE(vol->write(h.value(), std::span<const uint8_t>(
+                                              reinterpret_cast<const uint8_t*>(payload.data()),
+                                              payload.size()))
                         .has_value());
         ASSERT_EQ(vol->close(h.value()), core::error::ok);
         ASSERT_EQ(vol->unmount(), core::error::ok);
@@ -232,16 +238,19 @@ TEST(HfsPlusVolume, BidirectionalInteropWithHfsprogs)
     (void)std::system(
         "fsck.hfsplus -f -n /tmp/atlas_hfsplus_jnl_out.img > /tmp/atlas_hfs_jnl_fsck.log 2>&1");
     EXPECT_EQ(std::system("grep -q 'Checking volume bitmap' /tmp/atlas_hfs_jnl_fsck.log"), 0);
-    EXPECT_NE(std::system("grep -q 'Invalid volume free block count' /tmp/atlas_hfs_jnl_fsck.log"), 0)
+    EXPECT_NE(std::system("grep -q 'Invalid volume free block count' /tmp/atlas_hfs_jnl_fsck.log"),
+              0)
         << "Volume bitmap / free block count mismatch on journaled Atlas HFS+ image";
     std::remove("/tmp/atlas_hfs_jnl_fsck.log");
     std::remove(atlas_jnl_img);
 
-    // Direction 2: independent mkfs.hfsplus formats HFS+ image -> Atlas mounts, stats, and lists root
+    // Direction 2: independent mkfs.hfsplus formats HFS+ image -> Atlas mounts, stats, and lists
+    // root
     const char* ext_img = "/tmp/atlas_hfsplus_ext_in.img";
     std::remove(ext_img);
     ASSERT_EQ(std::system("truncate -s 4M /tmp/atlas_hfsplus_ext_in.img && "
-                          "mkfs.hfsplus -b 4096 -n c=4096,e=4096 -v AtlasExt /tmp/atlas_hfsplus_ext_in.img >/dev/null 2>&1"),
+                          "mkfs.hfsplus -b 4096 -n c=4096,e=4096 -v AtlasExt "
+                          "/tmp/atlas_hfsplus_ext_in.img >/dev/null 2>&1"),
               0);
     {
         sim::file_block_device dev;

@@ -3,9 +3,9 @@
 
 #include "atlas/adapters/fuse_mount.hpp"
 #include "atlas/adapters/posix_linux.hpp"
-#include "atlas/filesystem.hpp"
 #include "atlas/api/profile.hpp"
 #include "atlas/fat/fat_volume.hpp"
+#include "atlas/filesystem.hpp"
 #include "atlas/littlefs/littlefs_volume.hpp"
 #include "atlas/sim/ram_block_device.hpp"
 
@@ -72,13 +72,13 @@ TEST(FuseStandardHybrid, RealStdFilesystemFstreamLibcAndNativeAtlasOnSameVolume)
     ASSERT_TRUE(native.create_directory(filesystem::path("/hybrid"), aec));
     ASSERT_FALSE(aec);
     {
-        auto fh = vfs.open("/hybrid/from_native.txt",
-                           fs::open_flags::write | fs::open_flags::create);
+        auto fh =
+            vfs.open("/hybrid/from_native.txt", fs::open_flags::write | fs::open_flags::create);
         ASSERT_TRUE(fh.has_value());
         const std::string_view msg = "Written via native Atlas API!";
         ASSERT_TRUE(vfs.write(fh.value(),
-                              std::span<const uint8_t>(
-                                  reinterpret_cast<const uint8_t*>(msg.data()), msg.size()))
+                              std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(msg.data()),
+                                                       msg.size()))
                         .has_value());
         ASSERT_EQ(vfs.close(fh.value()), core::error::ok);
     }

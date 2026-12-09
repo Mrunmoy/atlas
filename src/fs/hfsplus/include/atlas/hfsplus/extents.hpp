@@ -10,8 +10,8 @@
 // B-tree (TN1150). Catalog/allocation forks stay inline-only via the static APIs.
 
 #include "atlas/hfsplus/block_io.hpp"
-#include "atlas/hfsplus/on_disk.hpp"
 #include "atlas/hfsplus/compat_types.hpp"
+#include "atlas/hfsplus/on_disk.hpp"
 
 #include <cstdint>
 

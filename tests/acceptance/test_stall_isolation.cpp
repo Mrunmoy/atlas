@@ -3,7 +3,8 @@
 /// @file test_stall_isolation.cpp
 /// @brief 2.5-second storage stall concurrent acceptance scenario.
 ///
-/// Injects an actual 2500 ms device stall on Device A while independent clients concurrently execute:
+/// Injects an actual 2500 ms device stall on Device A while independent clients concurrently
+/// execute:
 ///   1. Uncached read on Device A (experiences the 2.5s stall)
 ///   2. Cached read on Device A (same volume)
 ///   3. Buffered write on Device A (same volume)
@@ -18,8 +19,8 @@
 #include "atlas/compat/newlib_syscalls.hpp"
 #include "atlas/hfsplus/hfsplus_backend.hpp"
 #include "atlas/littlefs/littlefs_volume.hpp"
-#include "atlas/sim/ram_block_device.hpp"
 #include "atlas/scheduler/request_scheduler.hpp"
+#include "atlas/sim/ram_block_device.hpp"
 #include "atlas/vfs/page_cache.hpp"
 #include "atlas/vfs/vfs.hpp"
 
@@ -52,7 +53,10 @@ double elapsed_ms(steady_clock::time_point start, steady_clock::time_point end)
 class stalling_block_device final : public block::block_device
 {
 public:
-    explicit stalling_block_device(block::block_device& inner) noexcept : m_inner(inner) {}
+    explicit stalling_block_device(block::block_device& inner) noexcept
+        : m_inner(inner)
+    {
+    }
 
     void arm_next_read_stall(uint32_t stall_ms) noexcept
     {
@@ -75,12 +79,17 @@ public:
         return true;
     }
 
-    uint64_t stall_count() const noexcept { return m_stall_count.load(std::memory_order_acquire); }
+    uint64_t stall_count() const noexcept
+    {
+        return m_stall_count.load(std::memory_order_acquire);
+    }
 
-    block::block_device_info info() const noexcept override { return m_inner.info(); }
+    block::block_device_info info() const noexcept override
+    {
+        return m_inner.info();
+    }
 
-    core::error read_sectors(uint64_t lba, uint32_t count,
-                             std::span<uint8_t> dst) noexcept override
+    core::error read_sectors(uint64_t lba, uint32_t count, std::span<uint8_t> dst) noexcept override
     {
         bool expected = true;
         if (m_armed.compare_exchange_strong(expected, false, std::memory_order_acq_rel))
@@ -99,7 +108,10 @@ public:
         return m_inner.write_sectors(lba, count, src);
     }
 
-    core::error sync() noexcept override { return m_inner.sync(); }
+    core::error sync() noexcept override
+    {
+        return m_inner.sync();
+    }
 
     core::error trim(uint64_t lba, uint32_t count) noexcept override
     {
@@ -149,16 +161,16 @@ TEST(StallIsolationAcceptance, TwoPointFiveSecondStallMeasuresMultiDeviceAndSame
     {
         std::array<uint8_t, 4096U> hot_data{};
         hot_data.fill(0x48U); // 'H'
-        auto fh = vfs.open("/devA/hot.bin",
-                           fs::open_flags::write | fs::open_flags::create | fs::open_flags::truncate);
+        auto fh = vfs.open("/devA/hot.bin", fs::open_flags::write | fs::open_flags::create |
+                                                fs::open_flags::truncate);
         ASSERT_TRUE(fh.has_value());
         ASSERT_TRUE(vfs.write(fh.value(), hot_data).has_value());
         ASSERT_EQ(vfs.close(fh.value()), core::error::ok);
 
         std::array<uint8_t, 8192U> cold_data{};
         cold_data.fill(0x43U); // 'C'
-        auto fc = vfs.open("/devA/cold.bin",
-                           fs::open_flags::write | fs::open_flags::create | fs::open_flags::truncate);
+        auto fc = vfs.open("/devA/cold.bin", fs::open_flags::write | fs::open_flags::create |
+                                                 fs::open_flags::truncate);
         ASSERT_TRUE(fc.has_value());
         ASSERT_TRUE(vfs.write(fc.value(), cold_data).has_value());
         ASSERT_EQ(vfs.close(fc.value()), core::error::ok);
@@ -191,114 +203,122 @@ TEST(StallIsolationAcceptance, TwoPointFiveSecondStallMeasuresMultiDeviceAndSame
     core::error devb_err = core::error::ok;
 
     // Client 1: Uncached read on Device A -> triggers 2500 ms stall
-    std::thread client_uncached([&]() {
-        const auto t0 = steady_clock::now();
-        auto f = vfs.open("/devA/cold.bin", fs::open_flags::read);
-        if (!f.has_value())
+    std::thread client_uncached(
+        [&]()
         {
-            uncached_err = f.err();
+            const auto t0 = steady_clock::now();
+            auto f = vfs.open("/devA/cold.bin", fs::open_flags::read);
+            if (!f.has_value())
+            {
+                uncached_err = f.err();
+                uncached_done.store(true, std::memory_order_release);
+                return;
+            }
+            std::array<uint8_t, 8192U> buf{};
+            auto r = vfs.read(f.value(), buf);
+            if (!r.has_value() || r.value() != buf.size() || buf[0] != 0x43U)
+            {
+                uncached_err = r.has_value() ? core::error::io_error : r.err();
+            }
+            (void)vfs.close(f.value());
+            uncached_a_ms = elapsed_ms(t0, steady_clock::now());
             uncached_done.store(true, std::memory_order_release);
-            return;
-        }
-        std::array<uint8_t, 8192U> buf{};
-        auto r = vfs.read(f.value(), buf);
-        if (!r.has_value() || r.value() != buf.size() || buf[0] != 0x43U)
-        {
-            uncached_err = r.has_value() ? core::error::io_error : r.err();
-        }
-        (void)vfs.close(f.value());
-        uncached_a_ms = elapsed_ms(t0, steady_clock::now());
-        uncached_done.store(true, std::memory_order_release);
-    });
+        });
 
     // Wait until Client 1 is genuinely inside the 2.5-second storage stall!
     ASSERT_TRUE(stall_a.wait_until_stall_entered(2000U));
 
     // Client 2: Independent physical Device B workload (50 full open/write/read/close cycles)
-    std::thread client_dev_b([&]() {
-        const auto t_start = steady_clock::now();
-        std::array<uint8_t, 512U> wbuf{};
-        std::array<uint8_t, 512U> rbuf{};
-        for (uint32_t i = 0; i < 50U; ++i)
+    std::thread client_dev_b(
+        [&]()
         {
-            const auto op0 = steady_clock::now();
-            wbuf.fill(static_cast<uint8_t>(i & 0xFFU));
-            auto f = vfs.open("/devB/work.bin",
-                              fs::open_flags::read | fs::open_flags::write |
-                                  fs::open_flags::create | fs::open_flags::truncate);
-            if (!f.has_value())
+            const auto t_start = steady_clock::now();
+            std::array<uint8_t, 512U> wbuf{};
+            std::array<uint8_t, 512U> rbuf{};
+            for (uint32_t i = 0; i < 50U; ++i)
             {
-                devb_err = f.err();
-                break;
-            }
-            auto w = vfs.write(f.value(), wbuf);
-            if (!w.has_value() || w.value() != wbuf.size())
-            {
-                devb_err = core::error::io_error;
+                const auto op0 = steady_clock::now();
+                wbuf.fill(static_cast<uint8_t>(i & 0xFFU));
+                auto f = vfs.open("/devB/work.bin", fs::open_flags::read | fs::open_flags::write |
+                                                        fs::open_flags::create |
+                                                        fs::open_flags::truncate);
+                if (!f.has_value())
+                {
+                    devb_err = f.err();
+                    break;
+                }
+                auto w = vfs.write(f.value(), wbuf);
+                if (!w.has_value() || w.value() != wbuf.size())
+                {
+                    devb_err = core::error::io_error;
+                    (void)vfs.close(f.value());
+                    break;
+                }
+                (void)vfs.seek(f.value(), 0, fs::seek_origin::set);
+                auto r = vfs.read(f.value(), rbuf);
+                if (!r.has_value() || r.value() != rbuf.size() || rbuf[0] != wbuf[0])
+                {
+                    devb_err = core::error::io_error;
+                    (void)vfs.close(f.value());
+                    break;
+                }
                 (void)vfs.close(f.value());
-                break;
+                const double op_ms = elapsed_ms(op0, steady_clock::now());
+                if (op_ms > device_b_max_op_ms)
+                {
+                    device_b_max_op_ms = op_ms;
+                }
+                if (!uncached_done.load(std::memory_order_acquire))
+                {
+                    ++device_b_ops_completed_during_stall;
+                }
             }
-            (void)vfs.seek(f.value(), 0, fs::seek_origin::set);
-            auto r = vfs.read(f.value(), rbuf);
-            if (!r.has_value() || r.value() != rbuf.size() || rbuf[0] != wbuf[0])
-            {
-                devb_err = core::error::io_error;
-                (void)vfs.close(f.value());
-                break;
-            }
-            (void)vfs.close(f.value());
-            const double op_ms = elapsed_ms(op0, steady_clock::now());
-            if (op_ms > device_b_max_op_ms)
-            {
-                device_b_max_op_ms = op_ms;
-            }
-            if (!uncached_done.load(std::memory_order_acquire))
-            {
-                ++device_b_ops_completed_during_stall;
-            }
-        }
-        device_b_total_ms = elapsed_ms(t_start, steady_clock::now());
-    });
+            device_b_total_ms = elapsed_ms(t_start, steady_clock::now());
+        });
 
     // Client 3: Cached read on Device A (same volume) launched mid-stall
-    std::thread client_cached_a([&]() {
-        const auto t0 = steady_clock::now();
-        auto f = vfs.open("/devA/hot.bin", fs::open_flags::read);
-        if (!f.has_value())
+    std::thread client_cached_a(
+        [&]()
         {
-            cached_err = f.err();
-            return;
-        }
-        std::array<uint8_t, 4096U> buf{};
-        auto r = vfs.read(f.value(), buf);
-        if (!r.has_value() || r.value() != buf.size() || buf[0] != 0x48U)
-        {
-            cached_err = r.has_value() ? core::error::io_error : r.err();
-        }
-        (void)vfs.close(f.value());
-        cached_a_ms = elapsed_ms(t0, steady_clock::now());
-    });
+            const auto t0 = steady_clock::now();
+            auto f = vfs.open("/devA/hot.bin", fs::open_flags::read);
+            if (!f.has_value())
+            {
+                cached_err = f.err();
+                return;
+            }
+            std::array<uint8_t, 4096U> buf{};
+            auto r = vfs.read(f.value(), buf);
+            if (!r.has_value() || r.value() != buf.size() || buf[0] != 0x48U)
+            {
+                cached_err = r.has_value() ? core::error::io_error : r.err();
+            }
+            (void)vfs.close(f.value());
+            cached_a_ms = elapsed_ms(t0, steady_clock::now());
+        });
 
     // Client 4: Buffered write on Device A (same volume) launched mid-stall
-    std::thread client_write_a([&]() {
-        const auto t0 = steady_clock::now();
-        auto f = vfs.open("/devA/buffered.bin",
-                          fs::open_flags::write | fs::open_flags::create | fs::open_flags::truncate);
-        if (!f.has_value())
+    std::thread client_write_a(
+        [&]()
         {
-            write_err = f.err();
-            return;
-        }
-        std::array<uint8_t, 1024U> buf{};
-        buf.fill(0x57U); // 'W'
-        auto w = vfs.write(f.value(), buf);
-        if (!w.has_value() || w.value() != buf.size())
-        {
-            write_err = w.has_value() ? core::error::io_error : w.err();
-        }
-        (void)vfs.close(f.value());
-        buffered_write_a_ms = elapsed_ms(t0, steady_clock::now());
-    });
+            const auto t0 = steady_clock::now();
+            auto f = vfs.open("/devA/buffered.bin", fs::open_flags::write | fs::open_flags::create |
+                                                        fs::open_flags::truncate);
+            if (!f.has_value())
+            {
+                write_err = f.err();
+                return;
+            }
+            std::array<uint8_t, 1024U> buf{};
+            buf.fill(0x57U); // 'W'
+            auto w = vfs.write(f.value(), buf);
+            if (!w.has_value() || w.value() != buf.size())
+            {
+                write_err = w.has_value() ? core::error::io_error : w.err();
+            }
+            (void)vfs.close(f.value());
+            buffered_write_a_ms = elapsed_ms(t0, steady_clock::now());
+        });
 
     client_dev_b.join();
     client_uncached.join();
@@ -361,9 +381,8 @@ TEST(StallIsolationAcceptance, RequestSchedulerCancelsQueuedRequestsPromptlyDuri
     {
         std::array<uint8_t, 2048U> seed{};
         seed.fill(0x33U);
-        auto fw = vfs.open("/stall.bin",
-                           fs::open_flags::write | fs::open_flags::create |
-                               fs::open_flags::truncate);
+        auto fw = vfs.open("/stall.bin", fs::open_flags::write | fs::open_flags::create |
+                                             fs::open_flags::truncate);
         ASSERT_TRUE(fw.has_value());
         ASSERT_TRUE(vfs.write(fw.value(), seed).has_value());
         ASSERT_EQ(vfs.close(fw.value()), core::error::ok);
@@ -446,12 +465,13 @@ TEST(StallIsolationAcceptance, SameVolumeStallIsolationWithVfsPageCache)
     ASSERT_EQ(vfs.mount("/devB", lfs_b, vfs::mount_options{.volume_mutex = &vol_b_mtx}),
               core::error::ok);
 
-    // Bind POSIX/Newlib compat bridge to the SAME VFS so we prove native + compat coherence mid-stall!
+    // Bind POSIX/Newlib compat bridge to the SAME VFS so we prove native + compat coherence
+    // mid-stall!
     auto bridge = compat::make_vfs_bridge(vfs);
     compat::register_syscall_bridge(&bridge, nullptr, 0U, &sys_mtx, &sys_cv);
 
-    // Seed /devA/hot.bin (512 B, will stay hot in VFS page cache), /devA/cold.bin (512 B, uncached),
-    // and /devA/buf.bin (empty file for buffered writes during stall).
+    // Seed /devA/hot.bin (512 B, will stay hot in VFS page cache), /devA/cold.bin (512 B,
+    // uncached), and /devA/buf.bin (empty file for buffered writes during stall).
     std::array<uint8_t, 512U> hot_data{};
     hot_data.fill(0x48U);
     std::array<uint8_t, 512U> cold_data{};
@@ -485,7 +505,8 @@ TEST(StallIsolationAcceptance, SameVolumeStallIsolationWithVfsPageCache)
                           vfs::share_mode::read_write);
     ASSERT_TRUE(hot_h.has_value() && cold_h.has_value() && buf_h.has_value());
 
-    // Also open /devA/buf.bin via POSIX/Newlib compat fd BEFORE the stall to prove cross-API coherence!
+    // Also open /devA/buf.bin via POSIX/Newlib compat fd BEFORE the stall to prove cross-API
+    // coherence!
     int sys_err = 0;
     const int compat_fd = compat::atlas_sys_open("/devA/hot.bin", O_RDONLY, &sys_err);
     ASSERT_GE(compat_fd, 3);
@@ -514,86 +535,99 @@ TEST(StallIsolationAcceptance, SameVolumeStallIsolationWithVfsPageCache)
     std::size_t dev_b_ops_ok = 0U;
 
     // Thread 1: Uncached read on /devA/cold.bin -> blocks for 2,500 ms holding vol_a_mtx.
-    std::thread t_staller([&]() {
-        const auto t0 = steady_clock::now();
-        std::array<uint8_t, 512U> out{};
-        auto r = vfs.read(cold_h.value(), out);
-        uncached_a_ms = elapsed_ms(t0, steady_clock::now());
-        EXPECT_TRUE(r.has_value());
-        if (r.has_value())
+    std::thread t_staller(
+        [&]()
         {
-            EXPECT_EQ(r.value(), 512U);
-            EXPECT_EQ(out, cold_data);
-        }
-    });
+            const auto t0 = steady_clock::now();
+            std::array<uint8_t, 512U> out{};
+            auto r = vfs.read(cold_h.value(), out);
+            uncached_a_ms = elapsed_ms(t0, steady_clock::now());
+            EXPECT_TRUE(r.has_value());
+            if (r.has_value())
+            {
+                EXPECT_EQ(r.value(), 512U);
+                EXPECT_EQ(out, cold_data);
+            }
+        });
 
     ASSERT_TRUE(stall_a.wait_until_stall_entered(1000U));
 
-    // Thread 2: 20 cached reads on the SAME stalled volume (/devA/hot.bin) -> MUST complete in < 50 ms!
-    std::thread t_cached_reader([&]() {
-        const auto t0 = steady_clock::now();
-        std::array<uint8_t, 512U> out{};
-        for (int i = 0; i < 20; ++i)
+    // Thread 2: 20 cached reads on the SAME stalled volume (/devA/hot.bin) -> MUST complete in < 50
+    // ms!
+    std::thread t_cached_reader(
+        [&]()
         {
-            (void)vfs.seek(hot_h.value(), 0, fs::seek_origin::set);
-            auto r = vfs.read(hot_h.value(), out);
-            if (r.has_value() && r.value() == 512U && out == hot_data)
+            const auto t0 = steady_clock::now();
+            std::array<uint8_t, 512U> out{};
+            for (int i = 0; i < 20; ++i)
             {
-                ++cached_reads_ok;
+                (void)vfs.seek(hot_h.value(), 0, fs::seek_origin::set);
+                auto r = vfs.read(hot_h.value(), out);
+                if (r.has_value() && r.value() == 512U && out == hot_data)
+                {
+                    ++cached_reads_ok;
+                }
             }
-        }
-        cached_a_ms = elapsed_ms(t0, steady_clock::now());
-    });
+            cached_a_ms = elapsed_ms(t0, steady_clock::now());
+        });
 
-    // Thread 3: Buffered writes on the SAME stalled volume (/devA/buf.bin) concurrently with readers.
-    // Writes 4 pages (using the 4 free slots while hot.bin stays resident and cold.bin is filling).
-    std::thread t_buffered_writer([&]() {
-        const auto t0 = steady_clock::now();
-        std::array<uint8_t, 512U> page{};
-        for (uint8_t p = 0; p < 4U; ++p)
+    // Thread 3: Buffered writes on the SAME stalled volume (/devA/buf.bin) concurrently with
+    // readers. Writes 4 pages (using the 4 free slots while hot.bin stays resident and cold.bin is
+    // filling).
+    std::thread t_buffered_writer(
+        [&]()
         {
-            page.fill(static_cast<uint8_t>(0xB0U + p));
-            auto w = vfs.write(buf_h.value(), page);
-            if (w.has_value() && w.value() == 512U)
+            const auto t0 = steady_clock::now();
+            std::array<uint8_t, 512U> page{};
+            for (uint8_t p = 0; p < 4U; ++p)
             {
-                ++buffered_pages_ok;
+                page.fill(static_cast<uint8_t>(0xB0U + p));
+                auto w = vfs.write(buf_h.value(), page);
+                if (w.has_value() && w.value() == 512U)
+                {
+                    ++buffered_pages_ok;
+                }
             }
-        }
-        buffered_write_a_ms = elapsed_ms(t0, steady_clock::now());
-    });
+            buffered_write_a_ms = elapsed_ms(t0, steady_clock::now());
+        });
 
-    // Thread 4: POSIX/Newlib compat read on the SAME stalled volume -> observes coherent cached data!
-    std::thread t_compat_reader([&]() {
-        const auto t0 = steady_clock::now();
-        std::array<uint8_t, 512U> out{};
-        int e = 0;
-        const std::ptrdiff_t n = compat::atlas_sys_read(compat_fd, out.data(), out.size(), &e);
-        compat_read_a_ms = elapsed_ms(t0, steady_clock::now());
-        EXPECT_EQ(n, 512);
-        EXPECT_EQ(out, hot_data);
-    });
+    // Thread 4: POSIX/Newlib compat read on the SAME stalled volume -> observes coherent cached
+    // data!
+    std::thread t_compat_reader(
+        [&]()
+        {
+            const auto t0 = steady_clock::now();
+            std::array<uint8_t, 512U> out{};
+            int e = 0;
+            const std::ptrdiff_t n = compat::atlas_sys_read(compat_fd, out.data(), out.size(), &e);
+            compat_read_a_ms = elapsed_ms(t0, steady_clock::now());
+            EXPECT_EQ(n, 512);
+            EXPECT_EQ(out, hot_data);
+        });
 
     // Thread 5: Independent physical Device B completes 50 R/W cycles mid-stall!
-    std::thread t_dev_b([&]() {
-        const auto t0 = steady_clock::now();
-        std::array<uint8_t, 128U> wbuf{};
-        std::array<uint8_t, 128U> rbuf{};
-        for (int i = 0; i < 50; ++i)
+    std::thread t_dev_b(
+        [&]()
         {
-            wbuf.fill(static_cast<uint8_t>(i));
-            auto fh = vfs.open("/devB/fast.bin",
-                               fs::open_flags::read | fs::open_flags::write |
-                                   fs::open_flags::create | fs::open_flags::truncate);
-            if (fh.has_value() && vfs.write(fh.value(), wbuf).has_value() &&
-                vfs.seek(fh.value(), 0, fs::seek_origin::set).has_value() &&
-                vfs.read(fh.value(), rbuf).has_value() && rbuf == wbuf &&
-                vfs.close(fh.value()) == core::error::ok)
+            const auto t0 = steady_clock::now();
+            std::array<uint8_t, 128U> wbuf{};
+            std::array<uint8_t, 128U> rbuf{};
+            for (int i = 0; i < 50; ++i)
             {
-                ++dev_b_ops_ok;
+                wbuf.fill(static_cast<uint8_t>(i));
+                auto fh = vfs.open("/devB/fast.bin", fs::open_flags::read | fs::open_flags::write |
+                                                         fs::open_flags::create |
+                                                         fs::open_flags::truncate);
+                if (fh.has_value() && vfs.write(fh.value(), wbuf).has_value() &&
+                    vfs.seek(fh.value(), 0, fs::seek_origin::set).has_value() &&
+                    vfs.read(fh.value(), rbuf).has_value() && rbuf == wbuf &&
+                    vfs.close(fh.value()) == core::error::ok)
+                {
+                    ++dev_b_ops_ok;
+                }
             }
-        }
-        dev_b_ms = elapsed_ms(t0, steady_clock::now());
-    });
+            dev_b_ms = elapsed_ms(t0, steady_clock::now());
+        });
 
     t_cached_reader.join();
     t_buffered_writer.join();

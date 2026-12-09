@@ -22,7 +22,9 @@ protected:
     void SetUp() override
     {
         atlas::hfsplus::test_support::init_test_disk(2048);
-        ASSERT_EQ(m_vol.bind(&atlas::hfsplus::test_support::g_test_disk, &atlas::hfsplus::test_support::g_test_arena), atlas::hfsplus::k_fs_ok);
+        ASSERT_EQ(m_vol.bind(&atlas::hfsplus::test_support::g_test_disk,
+                             &atlas::hfsplus::test_support::g_test_arena),
+                  atlas::hfsplus::k_fs_ok);
         ASSERT_EQ(m_vol.format(), atlas::hfsplus::k_fs_ok);
         ASSERT_EQ(m_vol.mount(), atlas::hfsplus::k_fs_ok);
     }
@@ -62,10 +64,8 @@ protected:
             const std::uint16_t count = atlas::hfsplus::load_be16(n + 10);
             for (std::uint16_t i = 0; i < count; ++i)
             {
-                const std::uint16_t off =
-                    atlas::hfsplus::load_be16(n + node_size - 2 * (i + 1));
-                const std::uint16_t next =
-                    atlas::hfsplus::load_be16(n + node_size - 2 * (i + 2));
+                const std::uint16_t off = atlas::hfsplus::load_be16(n + node_size - 2 * (i + 1));
+                const std::uint16_t next = atlas::hfsplus::load_be16(n + node_size - 2 * (i + 2));
                 std::uint16_t data_off =
                     static_cast<std::uint16_t>(off + 2 + atlas::hfsplus::load_be16(n + off));
                 if ((data_off & 1u) != 0)
@@ -207,7 +207,8 @@ TEST_F(catalog_test, folder_valence_tracks_immediate_children)
     {
         char path[32] = {};
         std::snprintf(path, sizeof(path), "/docs/f%d.bin", i);
-        const std::int32_t h = m_vol.open(path, atlas::hfsplus::k_fs_create | atlas::hfsplus::k_fs_write);
+        const std::int32_t h =
+            m_vol.open(path, atlas::hfsplus::k_fs_create | atlas::hfsplus::k_fs_write);
         ASSERT_GE(h, 0);
         ASSERT_EQ(m_vol.close(h), atlas::hfsplus::k_fs_ok);
     }
@@ -268,10 +269,12 @@ TEST_F(catalog_test, remove_non_empty_directory_fails)
 
 TEST_F(catalog_test, rename_refuses_existing_destination)
 {
-    const std::int32_t a = m_vol.open("/a.txt", atlas::hfsplus::k_fs_create | atlas::hfsplus::k_fs_write);
+    const std::int32_t a =
+        m_vol.open("/a.txt", atlas::hfsplus::k_fs_create | atlas::hfsplus::k_fs_write);
     ASSERT_GE(a, 0);
     ASSERT_EQ(m_vol.close(a), atlas::hfsplus::k_fs_ok);
-    const std::int32_t b = m_vol.open("/b.txt", atlas::hfsplus::k_fs_create | atlas::hfsplus::k_fs_write);
+    const std::int32_t b =
+        m_vol.open("/b.txt", atlas::hfsplus::k_fs_create | atlas::hfsplus::k_fs_write);
     ASSERT_GE(b, 0);
     ASSERT_EQ(m_vol.close(b), atlas::hfsplus::k_fs_ok);
 
@@ -393,8 +396,8 @@ TEST(hfs_plus_catalog_records, folder_record_is_eighty_eight_bytes_at_tn1150_off
     EXPECT_EQ(atlas::hfsplus::load_be32(raw.data() + 28), 0xC0000005u);
     EXPECT_EQ(atlas::hfsplus::load_be32(raw.data() + 32), 501u);    // BSDInfo.owner_id
     EXPECT_EQ(atlas::hfsplus::load_be16(raw.data() + 42), 0x41EDu); // BSDInfo.file_mode
-    EXPECT_EQ(raw[48], 0xAB);                                             // user_info
-    EXPECT_EQ(raw[79], 0xCD);                                             // finder_info last byte
+    EXPECT_EQ(raw[48], 0xAB);                                       // user_info
+    EXPECT_EQ(raw[79], 0xCD);                                       // finder_info last byte
     EXPECT_EQ(atlas::hfsplus::load_be32(raw.data() + 80), 0u);      // text_encoding
 
     atlas::hfsplus::catalog_folder_record out{};
@@ -525,8 +528,7 @@ TEST(hfs_plus_catalog_records, thread_record_decode_rejects_truncated_name)
 {
     std::array<std::uint8_t, atlas::hfsplus::k_catalog_record_max> raw{};
     atlas::hfsplus::store_be16(
-        raw.data() + 0,
-        static_cast<std::uint16_t>(atlas::hfsplus::k_catalog_folder_thread_record));
+        raw.data() + 0, static_cast<std::uint16_t>(atlas::hfsplus::k_catalog_folder_thread_record));
     atlas::hfsplus::store_be32(raw.data() + 4, 2);
     atlas::hfsplus::store_be16(raw.data() + 8, 8); // claims 8 code units
 
@@ -547,8 +549,7 @@ TEST(hfs_plus_catalog_records, catalog_key_is_parent_id_then_uni_str255)
 
     // keyLength excludes the length field itself: 4 + 2 + 2*2.
     EXPECT_EQ(len, 10u);
-    EXPECT_EQ(atlas::hfsplus::load_be32(key.data() + 0),
-              atlas::hfsplus::k_cn_root_folder);
+    EXPECT_EQ(atlas::hfsplus::load_be32(key.data() + 0), atlas::hfsplus::k_cn_root_folder);
     EXPECT_EQ(atlas::hfsplus::load_be16(key.data() + 4), 2u);
     EXPECT_EQ(atlas::hfsplus::load_be16(key.data() + 6), static_cast<std::uint16_t>('h'));
 
@@ -570,10 +571,10 @@ TEST(hfs_plus_catalog, encode_catalog_key_rejects_name_len_above_maximum)
     std::array<std::uint16_t, 4> name_be = {1, 2, 3, 4};
     std::array<std::uint8_t, 512> key{};
     std::uint16_t len = 0xFFFF;
-    EXPECT_EQ(
-        atlas::hfsplus::catalog::encode_catalog_key(
-            2, name_be.data(), 32768, key.data(), static_cast<std::uint16_t>(key.size()), len),
-        atlas::hfsplus::k_fs_err_invalid);
+    EXPECT_EQ(atlas::hfsplus::catalog::encode_catalog_key(2, name_be.data(), 32768, key.data(),
+                                                          static_cast<std::uint16_t>(key.size()),
+                                                          len),
+              atlas::hfsplus::k_fs_err_invalid);
     EXPECT_EQ(len, 0xFFFF) << "outLen must be left untouched on rejection";
 
     EXPECT_EQ(atlas::hfsplus::catalog::encode_catalog_key(
@@ -592,8 +593,8 @@ TEST_F(catalog_test, utf16_entry_points_reject_name_len_above_maximum)
     const std::uint16_t bad_len = atlas::hfsplus::k_max_utf16_name + 1;
 
     atlas::hfsplus::catalog_lookup_result lr{};
-    EXPECT_EQ(m_vol.get_catalog().lookup_utf16(atlas::hfsplus::k_cn_root_folder,
-                                               name_be.data(), bad_len, lr),
+    EXPECT_EQ(m_vol.get_catalog().lookup_utf16(atlas::hfsplus::k_cn_root_folder, name_be.data(),
+                                               bad_len, lr),
               atlas::hfsplus::k_fs_err_invalid);
 
     atlas::hfsplus::catalog_file_record file_rec{};

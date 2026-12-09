@@ -13,12 +13,12 @@
 #include "atlas/hfsplus/b_tree.hpp"
 #include "atlas/hfsplus/block_io.hpp"
 #include "atlas/hfsplus/catalog.hpp"
+#include "atlas/hfsplus/compat_types.hpp"
 #include "atlas/hfsplus/decmpfs.hpp"
 #include "atlas/hfsplus/extents.hpp"
 #include "atlas/hfsplus/fs_ccm_scratch.hpp"
 #include "atlas/hfsplus/journal.hpp"
 #include "atlas/hfsplus/on_disk.hpp"
-#include "atlas/hfsplus/compat_types.hpp"
 
 #include <array>
 #include <cstdint>
@@ -146,7 +146,8 @@ public:
     /// @param whence Seek origin.
     /// @return k_ok on success, or a negative error code.
     [[nodiscard]] std::int32_t seek(std::int32_t handle, std::int32_t offset, std::uint32_t whence);
-    /// @brief Resize an open writable file to new_size bytes (shrinking frees tail extents; extending zero-fills).
+    /// @brief Resize an open writable file to new_size bytes (shrinking frees tail extents;
+    /// extending zero-fills).
     /// @param handle Open handle.
     /// @param new_size Target logical size in bytes.
     /// @return k_fs_ok on success, or a negative error code.

@@ -12,12 +12,12 @@
 #include "atlas/sim/ram_block_device.hpp"
 #include "atlas/vfs/vfs.hpp"
 
+#include <fcntl.h>
 #include <gtest/gtest.h>
 
 #include <array>
 #include <atomic>
 #include <cstring>
-#include <fcntl.h>
 #include <thread>
 
 namespace atlas::adapters
@@ -44,8 +44,8 @@ TEST(AdaptersPosix, AsyncWorkerExecutesScheduledRequestsAndClocksAdvance)
     vfs::vfs_instance<2U, 8U, 4U> vfs(&table_mtx, nullptr, &mclk);
     ASSERT_EQ(vfs.mount("/", lfs, vfs::mount_options{.volume_mutex = &vol_mtx}), core::error::ok);
 
-    auto fh = vfs.open("/worker.bin", fs::open_flags::read | fs::open_flags::write |
-                                          fs::open_flags::create);
+    auto fh = vfs.open("/worker.bin",
+                       fs::open_flags::read | fs::open_flags::write | fs::open_flags::create);
     ASSERT_TRUE(fh.has_value());
 
     scheduler::request_scheduler<decltype(vfs), 8U, 256U> sched(vfs, &sched_mtx, &mclk);
@@ -53,7 +53,8 @@ TEST(AdaptersPosix, AsyncWorkerExecutesScheduledRequestsAndClocksAdvance)
     worker.start();
 
     std::atomic<bool> done{false};
-    auto on_done = [](void* ctx, scheduler::request_id, scheduler::completion_result res) noexcept {
+    auto on_done = [](void* ctx, scheduler::request_id, scheduler::completion_result res) noexcept
+    {
         if (res.err == core::error::ok && res.bytes_transferred == 16U)
         {
             static_cast<std::atomic<bool>*>(ctx)->store(true, std::memory_order_release);
@@ -62,7 +63,8 @@ TEST(AdaptersPosix, AsyncWorkerExecutesScheduledRequestsAndClocksAdvance)
 
     std::array<uint8_t, 16> payload{};
     payload.fill(0x5CU);
-    auto rid = sched.submit_write(fh.value(), payload, scheduler::priority::high, 0U, on_done, &done);
+    auto rid =
+        sched.submit_write(fh.value(), payload, scheduler::priority::high, 0U, on_done, &done);
     ASSERT_TRUE(rid.has_value());
 
     for (int i = 0; i < 500 && !done.load(std::memory_order_acquire); ++i)
@@ -82,11 +84,13 @@ TEST(AdaptersCBridge, WrapsLegacyCBlockDriverIntoAtlas)
     vt.ctx = mem.data();
     vt.sector_count = 4U;
     vt.sector_size = 512U;
-    vt.read = [](void* ctx, uint64_t lba, uint32_t count, uint8_t* out) -> int32_t {
+    vt.read = [](void* ctx, uint64_t lba, uint32_t count, uint8_t* out) -> int32_t
+    {
         std::memcpy(out, static_cast<const uint8_t*>(ctx) + (lba * 512U), count * 512U);
         return 0;
     };
-    vt.write = [](void* ctx, uint64_t lba, uint32_t count, const uint8_t* data) -> int32_t {
+    vt.write = [](void* ctx, uint64_t lba, uint32_t count, const uint8_t* data) -> int32_t
+    {
         std::memcpy(static_cast<uint8_t*>(ctx) + (lba * 512U), data, count * 512U);
         return 0;
     };
@@ -175,22 +179,26 @@ TEST(PlatformAdapters, ExternalFsBackendVtableMountsInAtlasVfs)
 
     external_fs_ops ops{};
     ops.fs_name = "mock_fatfs";
-    ops.mount = [](void* c, bool) noexcept -> int {
+    ops.mount = [](void* c, bool) noexcept -> int
+    {
         static_cast<mock_c_fs*>(c)->mounted = true;
         return 0;
     };
-    ops.unmount = [](void* c) noexcept -> int {
+    ops.unmount = [](void* c) noexcept -> int
+    {
         static_cast<mock_c_fs*>(c)->mounted = false;
         return 0;
     };
-    ops.open = [](void* c, const char*, fs::open_flags, uint32_t* out_id) noexcept -> int {
+    ops.open = [](void* c, const char*, fs::open_flags, uint32_t* out_id) noexcept -> int
+    {
         static_cast<mock_c_fs*>(c)->pos = 0U;
         *out_id = 1U;
         return 0;
     };
     ops.close = [](void*, uint32_t) noexcept -> int { return 0; };
     ops.write = [](void* c, uint32_t, const uint8_t* src, std::size_t len,
-                   std::size_t* out_n) noexcept -> int {
+                   std::size_t* out_n) noexcept -> int
+    {
         auto* f = static_cast<mock_c_fs*>(c);
         const std::size_t n = (len <= f->file_data.size()) ? len : f->file_data.size();
         std::memcpy(f->file_data.data(), src, n);
@@ -199,7 +207,8 @@ TEST(PlatformAdapters, ExternalFsBackendVtableMountsInAtlasVfs)
         return 0;
     };
     ops.read = [](void* c, uint32_t, uint8_t* dst, std::size_t len,
-                  std::size_t* out_n) noexcept -> int {
+                  std::size_t* out_n) noexcept -> int
+    {
         auto* f = static_cast<mock_c_fs*>(c);
         const std::size_t n = (len <= f->file_size) ? len : f->file_size;
         std::memcpy(dst, f->file_data.data(), n);
@@ -212,8 +221,8 @@ TEST(PlatformAdapters, ExternalFsBackendVtableMountsInAtlasVfs)
     ASSERT_EQ(vfs.mount("/ext", ext_be), core::error::ok);
     EXPECT_TRUE(c_fs.mounted);
 
-    auto h = vfs.open("/ext/cfg.bin", fs::open_flags::read | fs::open_flags::write |
-                                          fs::open_flags::create);
+    auto h = vfs.open("/ext/cfg.bin",
+                      fs::open_flags::read | fs::open_flags::write | fs::open_flags::create);
     ASSERT_TRUE(h.has_value());
     const std::array<uint8_t, 4> payload{1U, 2U, 3U, 4U};
     ASSERT_EQ(vfs.write(h.value(), payload).value(), 4U);
@@ -236,8 +245,9 @@ TEST(PlatformAdapters, NewlibBridgeLifecycleGenerationCheckAndQuiescence)
 
     compat::vfs_bridge bridge{};
     bridge.ctx = &st;
-    bridge.open_fn = [](void* ctx, std::string_view, fs::open_flags) noexcept
-        -> core::result<vfs::file_handle> {
+    bridge.open_fn = [](void* ctx, std::string_view,
+                        fs::open_flags) noexcept -> core::result<vfs::file_handle>
+    {
         auto* s = static_cast<sync_state*>(ctx);
         s->in_open.store(true, std::memory_order_release);
         while (!s->release_open.load(std::memory_order_acquire))
@@ -246,25 +256,30 @@ TEST(PlatformAdapters, NewlibBridgeLifecycleGenerationCheckAndQuiescence)
         }
         return vfs::file_handle{1U, 1U};
     };
-    bridge.close_fn = [](void* ctx, vfs::file_handle) noexcept -> core::error {
+    bridge.close_fn = [](void* ctx, vfs::file_handle) noexcept -> core::error
+    {
         static_cast<sync_state*>(ctx)->close_calls.fetch_add(1, std::memory_order_relaxed);
         return core::error::ok;
     };
-    bridge.read_fn = [](void*, vfs::file_handle, std::span<uint8_t>) noexcept
-        -> core::result<std::size_t> { return std::size_t{0U}; };
-    bridge.write_fn = [](void*, vfs::file_handle, std::span<const uint8_t>) noexcept
-        -> core::result<std::size_t> { return std::size_t{0U}; };
-    bridge.seek_fn = [](void*, vfs::file_handle, int64_t, fs::seek_origin) noexcept
-        -> core::result<uint64_t> { return uint64_t{0U}; };
-    bridge.stat_fn = [](void*, std::string_view) noexcept -> core::result<fs::file_status> {
-        return fs::file_status{};
-    };
-    bridge.unlink_fn = [](void*, std::string_view) noexcept -> core::error { return core::error::ok; };
-    bridge.rename_fn = [](void*, std::string_view, std::string_view) noexcept -> core::error {
-        return core::error::ok;
-    };
-    bridge.mkdir_fn = [](void*, std::string_view) noexcept -> core::error { return core::error::ok; };
-    bridge.rmdir_fn = [](void*, std::string_view) noexcept -> core::error { return core::error::ok; };
+    bridge.read_fn = [](void*, vfs::file_handle,
+                        std::span<uint8_t>) noexcept -> core::result<std::size_t>
+    { return std::size_t{0U}; };
+    bridge.write_fn = [](void*, vfs::file_handle,
+                         std::span<const uint8_t>) noexcept -> core::result<std::size_t>
+    { return std::size_t{0U}; };
+    bridge.seek_fn = [](void*, vfs::file_handle, int64_t,
+                        fs::seek_origin) noexcept -> core::result<uint64_t>
+    { return uint64_t{0U}; };
+    bridge.stat_fn = [](void*, std::string_view) noexcept -> core::result<fs::file_status>
+    { return fs::file_status{}; };
+    bridge.unlink_fn = [](void*, std::string_view) noexcept -> core::error
+    { return core::error::ok; };
+    bridge.rename_fn = [](void*, std::string_view, std::string_view) noexcept -> core::error
+    { return core::error::ok; };
+    bridge.mkdir_fn = [](void*, std::string_view) noexcept -> core::error
+    { return core::error::ok; };
+    bridge.rmdir_fn = [](void*, std::string_view) noexcept -> core::error
+    { return core::error::ok; };
 
     static posix_mutex sys_mtx;
     static posix_condvar sys_cv;
@@ -273,9 +288,8 @@ TEST(PlatformAdapters, NewlibBridgeLifecycleGenerationCheckAndQuiescence)
 
     int open_fd = 0;
     int open_errno = 0;
-    std::thread opener([&]() {
-        open_fd = compat::atlas_sys_open("/slow.bin", O_RDWR | O_CREAT, &open_errno);
-    });
+    std::thread opener(
+        [&]() { open_fd = compat::atlas_sys_open("/slow.bin", O_RDWR | O_CREAT, &open_errno); });
 
     while (!st.in_open.load(std::memory_order_acquire))
     {
@@ -285,16 +299,19 @@ TEST(PlatformAdapters, NewlibBridgeLifecycleGenerationCheckAndQuiescence)
 
     // Start unregistering from a second thread; it MUST wait until opener finishes.
     std::atomic<bool> unreg_done{false};
-    std::thread unreg([&]() {
-        compat::unregister_syscall_bridge();
-        unreg_done.store(true, std::memory_order_release);
-    });
+    std::thread unreg(
+        [&]()
+        {
+            compat::unregister_syscall_bridge();
+            unreg_done.store(true, std::memory_order_release);
+        });
 
     // Give unreg a moment to enter wait; it must NOT complete while open_fn is still blocked.
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
     EXPECT_FALSE(unreg_done.load(std::memory_order_acquire));
 
-    // Release open_fn; opener MUST observe generation mismatch, close the orphaned handle, and fail with ENODEV.
+    // Release open_fn; opener MUST observe generation mismatch, close the orphaned handle, and fail
+    // with ENODEV.
     st.release_open.store(true, std::memory_order_release);
     opener.join();
     unreg.join();

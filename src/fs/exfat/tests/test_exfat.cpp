@@ -46,8 +46,7 @@ public:
         };
     }
 
-    [[nodiscard]] core::error read_sectors(uint64_t lba,
-                                           uint32_t count,
+    [[nodiscard]] core::error read_sectors(uint64_t lba, uint32_t count,
                                            std::span<uint8_t> out) noexcept override
     {
         if (lba > m_sector_count || static_cast<uint64_t>(count) > m_sector_count - lba)
@@ -76,8 +75,7 @@ public:
         return core::error::ok;
     }
 
-    [[nodiscard]] core::error write_sectors(uint64_t lba,
-                                            uint32_t count,
+    [[nodiscard]] core::error write_sectors(uint64_t lba, uint32_t count,
                                             std::span<const uint8_t> data) noexcept override
     {
         if (lba > m_sector_count || static_cast<uint64_t>(count) > m_sector_count - lba)
@@ -124,8 +122,14 @@ public:
         return core::error::ok;
     }
 
-    [[nodiscard]] uint64_t max_written_lba() const noexcept { return m_max_written_lba; }
-    [[nodiscard]] std::size_t stored_sectors() const noexcept { return m_sectors.size(); }
+    [[nodiscard]] uint64_t max_written_lba() const noexcept
+    {
+        return m_max_written_lba;
+    }
+    [[nodiscard]] std::size_t stored_sectors() const noexcept
+    {
+        return m_sectors.size();
+    }
 
 private:
     uint64_t m_sector_count;
@@ -398,7 +402,8 @@ TEST(ExfatVolume, LongFilenamesUnicodeUpCaseAndDirectoryGrowth)
     ASSERT_EQ(vol.format(partition::destructive_authorization::authorize(), opts), core::error::ok);
     ASSERT_EQ(vol.mount(), core::error::ok);
 
-    // 200-char filename (14 FileName entries -> 16 total entries = 512 bytes, spans sector boundary)
+    // 200-char filename (14 FileName entries -> 16 total entries = 512 bytes, spans sector
+    // boundary)
     const std::string long_name(200U, 'a');
     const std::string long_path = "/" + long_name;
     auto hl = vol.open(long_path, fs::open_flags::write | fs::open_flags::create);
@@ -414,11 +419,11 @@ TEST(ExfatVolume, LongFilenamesUnicodeUpCaseAndDirectoryGrowth)
 
     // Unicode case-insensitive filenames: Latin-1, Greek, Cyrillic, and UTF-16 surrogate pair
     const std::pair<std::string_view, std::string_view> unicode_cases[] = {
-        {"/caf\xC3\xA9.txt", "/CAF\xC3\x89.TXT"},                         // café <-> CAFÉ
+        {"/caf\xC3\xA9.txt", "/CAF\xC3\x89.TXT"},                           // café <-> CAFÉ
         {"/\xCE\xB1\xCE\xB2\xCE\xB3.dat", "/\xCE\x91\xCE\x92\xCE\x93.DAT"}, // αβγ <-> ΑΒΓ
         {"/\xD0\xBF\xD1\x80\xD0\xB8\xD0\xB2\xD0\xB5\xD1\x82.bin",
-         "/\xD0\x9F\xD0\xA0\xD0\x98\xD0\x92\xD0\x95\xD0\xA2.BIN"},         // привет <-> ПРИВЕТ
-        {"/rocket_\xF0\x9F\x9A\x80.txt", "/ROCKET_\xF0\x9F\x9A\x80.TXT"},   // 🚀 surrogate pair
+         "/\xD0\x9F\xD0\xA0\xD0\x98\xD0\x92\xD0\x95\xD0\xA2.BIN"},        // привет <-> ПРИВЕТ
+        {"/rocket_\xF0\x9F\x9A\x80.txt", "/ROCKET_\xF0\x9F\x9A\x80.TXT"}, // 🚀 surrogate pair
     };
 
     for (const auto& [create_path, lookup_path] : unicode_cases)
@@ -433,7 +438,8 @@ TEST(ExfatVolume, LongFilenamesUnicodeUpCaseAndDirectoryGrowth)
         EXPECT_EQ(st.value().size, create_path.size());
     }
 
-    // Grow a subdirectory across multiple 1024-byte clusters (each file takes >= 96 bytes -> >10 files/cluster)
+    // Grow a subdirectory across multiple 1024-byte clusters (each file takes >= 96 bytes -> >10
+    // files/cluster)
     ASSERT_EQ(vol.mkdir("/many"), core::error::ok);
     constexpr int k_file_count = 35;
     for (int i = 0; i < k_file_count; ++i)
@@ -601,7 +607,8 @@ TEST(ExfatVolume, SixtyFourBitLargeVolumeAndOver4GiBFile)
     ASSERT_EQ(vol.truncate(h_huge.value(), k_5gib_size), core::error::ok);
 
     // Seek past 4 GiB boundary and verify read returns zeroes per exFAT spec 7.6.5
-    constexpr int64_t k_seek_pos = static_cast<int64_t>(4ULL * 1024ULL * 1024ULL * 1024ULL + 4096ULL);
+    constexpr int64_t k_seek_pos =
+        static_cast<int64_t>(4ULL * 1024ULL * 1024ULL * 1024ULL + 4096ULL);
     auto spos = vol.seek(h_huge.value(), k_seek_pos, fs::seek_origin::set);
     ASSERT_TRUE(spos.has_value());
     EXPECT_EQ(spos.value(), static_cast<uint64_t>(k_seek_pos));
@@ -617,7 +624,8 @@ TEST(ExfatVolume, SixtyFourBitLargeVolumeAndOver4GiBFile)
     }
     ASSERT_EQ(vol.close(h_huge.value()), core::error::ok);
 
-    // Create a second file whose data cluster is physically located >5 GiB into the volume (LBA > 2^23)
+    // Create a second file whose data cluster is physically located >5 GiB into the volume (LBA >
+    // 2^23)
     auto h_hi = vol.open("/above_4gib_lba.txt",
                          fs::open_flags::read | fs::open_flags::write | fs::open_flags::create);
     ASSERT_TRUE(h_hi.has_value());
@@ -732,8 +740,7 @@ TEST(ExfatVolume, RejectsMalformedBootAndMetadata)
         const uint32_t heap_off = core::read_le32_unchecked(img.data() + k_bpb_cluster_heap_offset);
         const uint32_t root_clus = core::read_le32_unchecked(img.data() + k_bpb_root_dir_cluster);
         const uint8_t spc_shift = img[k_bpb_sectors_per_cluster_shift];
-        const uint64_t root_lba =
-            heap_off + (static_cast<uint64_t>(root_clus - 2U) << spc_shift);
+        const uint64_t root_lba = heap_off + (static_cast<uint64_t>(root_clus - 2U) << spc_shift);
         uint8_t* root_sec = img.data() + root_lba * 512U;
         // Find 0x82 entry and flip a bit in TableChecksum (offset +4)
         for (std::size_t off = 0U; off < 512U; off += 32U)
@@ -756,8 +763,7 @@ TEST(ExfatVolume, RejectsMalformedBootAndMetadata)
         const uint32_t heap_off = core::read_le32_unchecked(img.data() + k_bpb_cluster_heap_offset);
         const uint32_t root_clus = core::read_le32_unchecked(img.data() + k_bpb_root_dir_cluster);
         const uint8_t spc_shift = img[k_bpb_sectors_per_cluster_shift];
-        const uint64_t root_lba =
-            heap_off + (static_cast<uint64_t>(root_clus - 2U) << spc_shift);
+        const uint64_t root_lba = heap_off + (static_cast<uint64_t>(root_clus - 2U) << spc_shift);
         uint8_t* root_sec = img.data() + root_lba * 512U;
         for (std::size_t off = 0U; off < 512U; off += 32U)
         {
@@ -968,9 +974,11 @@ TEST(ExfatVolume, BidirectionalInteropWithExfatprogs)
     // Direction 2: mkfs.exfat formats image -> Atlas mounts, creates file -> fsck.exfat validates
     const char* host_img = "/tmp/atlas_exfat_interop_in.img";
     std::remove(host_img);
-    ASSERT_EQ(std::system("truncate -s 8M /tmp/atlas_exfat_interop_in.img && "
-                          "PATH=\"$PATH:/sbin:/usr/sbin\" mkfs.exfat /tmp/atlas_exfat_interop_in.img >/dev/null"),
-              0);
+    ASSERT_EQ(
+        std::system(
+            "truncate -s 8M /tmp/atlas_exfat_interop_in.img && "
+            "PATH=\"$PATH:/sbin:/usr/sbin\" mkfs.exfat /tmp/atlas_exfat_interop_in.img >/dev/null"),
+        0);
     {
         sim::file_block_device dev;
         ASSERT_EQ(dev.open_or_create(host_img, 16384U, 512U, false), core::error::ok);
@@ -979,12 +987,13 @@ TEST(ExfatVolume, BidirectionalInteropWithExfatprogs)
         ASSERT_EQ(vol.mount(), core::error::ok);
         auto h = vol.open("/from_atlas.txt", fs::open_flags::write | fs::open_flags::create);
         ASSERT_TRUE(h.has_value());
-        ASSERT_TRUE(vol.write(h.value(), as_bytes("Written by Atlas on mkfs.exfat image")).has_value());
+        ASSERT_TRUE(
+            vol.write(h.value(), as_bytes("Written by Atlas on mkfs.exfat image")).has_value());
         ASSERT_EQ(vol.close(h.value()), core::error::ok);
         ASSERT_EQ(vol.unmount(), core::error::ok);
     }
-    const int fsck_in_rc = std::system(
-        "PATH=\"$PATH:/sbin:/usr/sbin\" fsck.exfat -n /tmp/atlas_exfat_interop_in.img");
+    const int fsck_in_rc =
+        std::system("PATH=\"$PATH:/sbin:/usr/sbin\" fsck.exfat -n /tmp/atlas_exfat_interop_in.img");
     EXPECT_EQ(fsck_in_rc, 0);
     std::remove(host_img);
 }

@@ -103,8 +103,7 @@ public:
     }
 
     /// Start a resumable asynchronous read at sector-aligned `offset_bytes` into `out_buf`.
-    [[nodiscard]] core::error start_read(uint64_t offset_bytes,
-                                         std::span<uint8_t> out_buf) noexcept
+    [[nodiscard]] core::error start_read(uint64_t offset_bytes, std::span<uint8_t> out_buf) noexcept
     {
         if (m_state != state::idle)
         {
@@ -157,8 +156,7 @@ public:
 
     /// Start a resumable asynchronous write at sector-aligned `offset_bytes` from `data`.
     /// When `durable_sync` is true, issues a device flush barrier after the final extent finishes.
-    [[nodiscard]] core::error start_write(uint64_t offset_bytes,
-                                          std::span<const uint8_t> data,
+    [[nodiscard]] core::error start_write(uint64_t offset_bytes, std::span<const uint8_t> data,
                                           bool durable_sync = false) noexcept
     {
         if (m_state != state::idle)
@@ -318,9 +316,9 @@ public:
                 core::error serr = core::error::ok;
                 if (m_is_write)
                 {
-                    serr = m_xfer.start_write(
-                        *m_dev, lba, to_transfer,
-                        m_write_buf.subspan(m_bytes_transferred, slice_bytes), sync_this_extent);
+                    serr = m_xfer.start_write(*m_dev, lba, to_transfer,
+                                              m_write_buf.subspan(m_bytes_transferred, slice_bytes),
+                                              sync_this_extent);
                 }
                 else
                 {
@@ -338,8 +336,7 @@ public:
                 return poll_extent_step();
             }
 
-            case state::poll_extent:
-                return poll_extent_step();
+            case state::poll_extent: return poll_extent_step();
         }
 
         m_state = state::idle;
@@ -498,7 +495,8 @@ struct daq_recorder_stats
 /// ever blocking or spinning — even across multi-second SD/eMMC/NVMe DMA stalls.
 ///
 /// @tparam MaxFrames  Fixed number of frame slots in the caller-owned ring buffer (>= 2).
-/// @tparam FrameBytes Size of each sensor frame in bytes (must be a multiple of device sector_size).
+/// @tparam FrameBytes Size of each sensor frame in bytes (must be a multiple of device
+/// sector_size).
 template <std::size_t MaxFrames, std::size_t FrameBytes>
 class async_bare_metal_daq_recorder
 {
@@ -570,7 +568,8 @@ public:
     }
 
     /// Acquire a zero-copy writable lease for the next sensor frame.
-    /// Returns `core::error::queue_full` (and increments `dropped_frames`) if the ring is saturated.
+    /// Returns `core::error::queue_full` (and increments `dropped_frames`) if the ring is
+    /// saturated.
     [[nodiscard]] core::error acquire_frame_lease(frame_lease& out_lease) noexcept
     {
         out_lease = frame_lease{};
@@ -704,7 +703,8 @@ public:
             }
             batch = std::min(batch, max_fit);
 
-            const bool do_sync = m_sync_every_batch || (m_sync_requested && batch == m_queued_frames);
+            const bool do_sync =
+                m_sync_every_batch || (m_sync_requested && batch == m_queued_frames);
             const std::span<const uint8_t> batch_span(slot_ptr(m_head), batch * FrameBytes);
             const core::error serr = m_file.start_write(m_write_offset, batch_span, do_sync);
             if (serr != core::error::ok)
@@ -755,14 +755,8 @@ public:
     [[nodiscard]] daq_recorder_stats stats() const noexcept
     {
         return daq_recorder_stats{
-            m_committed_frames,
-            m_written_frames,
-            m_dropped_frames,
-            m_bytes_written,
-            m_queued_frames,
-            m_high_watermark,
-            MaxFrames,
-            m_last_error,
+            m_committed_frames, m_written_frames, m_dropped_frames, m_bytes_written,
+            m_queued_frames,    m_high_watermark, MaxFrames,        m_last_error,
         };
     }
 
@@ -808,8 +802,8 @@ private:
             m_head = (m_head + m_inflight_frames) % MaxFrames;
             m_queued_frames -= m_inflight_frames;
             m_written_frames += static_cast<uint64_t>(m_inflight_frames);
-            m_write_offset += static_cast<uint64_t>(m_inflight_frames) *
-                              static_cast<uint64_t>(FrameBytes);
+            m_write_offset +=
+                static_cast<uint64_t>(m_inflight_frames) * static_cast<uint64_t>(FrameBytes);
             m_bytes_written += static_cast<uint64_t>(r.bytes_transferred);
             m_inflight_frames = 0U;
         }

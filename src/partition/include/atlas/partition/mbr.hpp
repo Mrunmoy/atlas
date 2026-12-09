@@ -41,8 +41,8 @@ struct mbr_entry
 
     [[nodiscard]] constexpr bool is_fat_type() const noexcept
     {
-        return type == 0x01U || type == 0x04U || type == 0x06U || type == 0x0BU ||
-               type == 0x0CU || type == 0x0EU;
+        return type == 0x01U || type == 0x04U || type == 0x06U || type == 0x0BU || type == 0x0CU ||
+               type == 0x0EU;
     }
 
     [[nodiscard]] constexpr bool is_gpt_protective() const noexcept
@@ -69,8 +69,8 @@ struct partition_extent
 [[nodiscard]] core::result<mbr_table> read_mbr(block::block_device& dev) noexcept;
 
 /// Locate the first FAT volume on `dev` (superfloppy at LBA 0 or first FAT primary MBR partition).
-[[nodiscard]] core::result<partition_extent> find_first_fat_partition(
-    block::block_device& dev) noexcept;
+[[nodiscard]] core::result<partition_extent>
+find_first_fat_partition(block::block_device& dev) noexcept;
 
 /// Write a standard UEFI protective MBR (type 0xEE covering disk) to LBA 0.
 [[nodiscard]] core::error write_protective_mbr(block::block_device& dev,

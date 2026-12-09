@@ -22,8 +22,9 @@ mock_sd_host_controller::send_command(const std::uint8_t index, const std::uint3
 
     if (index == 41u && !acmd41_ocr_sequence.empty())
     {
-        const std::size_t i =
-            acmd41_index < acmd41_ocr_sequence.size() ? acmd41_index : acmd41_ocr_sequence.size() - 1;
+        const std::size_t i = acmd41_index < acmd41_ocr_sequence.size()
+                                  ? acmd41_index
+                                  : acmd41_ocr_sequence.size() - 1;
         response_words[0] = acmd41_ocr_sequence[i];
         ++acmd41_index;
         return ::atlas::sd::error::ok;

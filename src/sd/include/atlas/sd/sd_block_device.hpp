@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Mrunmoy <mrunmoy@gmail.com>
 /// @file sd_block_device.hpp
-/// @brief Block-device adapters bridging native SD and SPI SD protocols to atlas::block::block_device.
+/// @brief Block-device adapters bridging native SD and SPI SD protocols to
+/// atlas::block::block_device.
 
 #pragma once
 
@@ -64,8 +65,7 @@ public:
         return m_state.present;
     }
 
-    [[nodiscard]] core::error read_sectors(uint64_t lba,
-                                           uint32_t count,
+    [[nodiscard]] core::error read_sectors(uint64_t lba, uint32_t count,
                                            std::span<uint8_t> out) noexcept override
     {
         if (!m_state.present)
@@ -90,8 +90,7 @@ public:
             read_blocks(m_host, m_state, static_cast<uint32_t>(lba), out.data(), count));
     }
 
-    [[nodiscard]] core::error write_sectors(uint64_t lba,
-                                            uint32_t count,
+    [[nodiscard]] core::error write_sectors(uint64_t lba, uint32_t count,
                                             std::span<const uint8_t> data) noexcept override
     {
         if (!m_state.present)
@@ -158,8 +157,7 @@ public:
         return m_state.present;
     }
 
-    [[nodiscard]] core::error read_sectors(uint64_t lba,
-                                           uint32_t count,
+    [[nodiscard]] core::error read_sectors(uint64_t lba, uint32_t count,
                                            std::span<uint8_t> out) noexcept override
     {
         if (!m_state.present)
@@ -184,8 +182,7 @@ public:
             spi_read_blocks(m_host, m_state, static_cast<uint32_t>(lba), out.data(), count));
     }
 
-    [[nodiscard]] core::error write_sectors(uint64_t lba,
-                                            uint32_t count,
+    [[nodiscard]] core::error write_sectors(uint64_t lba, uint32_t count,
                                             std::span<const uint8_t> data) noexcept override
     {
         if (!m_state.present)

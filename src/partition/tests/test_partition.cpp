@@ -145,7 +145,8 @@ TEST(PartitionGpt, LargeVolumeAbove4GiB64BitLbaOffset)
 
     // 5 GiB sparse disk (10,485,760 sectors of 512 bytes)
     constexpr uint64_t k_5gib_sectors = 10485760ULL;
-    // Partition starting past the 4 GiB byte boundary (LBA 8,500,000 = byte 4,352,000,000 > UINT32_MAX)
+    // Partition starting past the 4 GiB byte boundary (LBA 8,500,000 = byte 4,352,000,000 >
+    // UINT32_MAX)
     constexpr uint64_t k_high_lba = 8500000ULL;
     constexpr uint64_t k_part_sectors = 16384ULL;
 

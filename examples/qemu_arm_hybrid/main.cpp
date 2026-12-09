@@ -157,13 +157,13 @@ int main()
         std::uint8_t buf[64]{};
         auto rn = g_vfs.read(fh.value(), buf);
         (void)g_vfs.close(fh.value());
-        if (!rn.has_value() ||
-            std::memcmp(buf, "Hello from ARM std::ofstream!", rn.value()) != 0)
+        if (!rn.has_value() || std::memcmp(buf, "Hello from ARM std::ofstream!", rn.value()) != 0)
         {
             atlas_arm_puts("[ARM-M4-QEMU] FAIL: native read mismatch\n");
             return 12;
         }
-        atlas_arm_puts("[ARM-M4-QEMU] PASS: Hybrid native Atlas + std::fstream + std::filesystem\n");
+        atlas_arm_puts(
+            "[ARM-M4-QEMU] PASS: Hybrid native Atlas + std::fstream + std::filesystem\n");
     }
 
     log_line("sbrk_used_peak_total_bytes", atlas::compat::sbrk_used_bytes());

@@ -17,7 +17,8 @@
 namespace atlas::sim
 {
 
-/// Caller-owned NOR flash simulator enforcing real NOR bit-clearing physics and tracking erase wear.
+/// Caller-owned NOR flash simulator enforcing real NOR bit-clearing physics and tracking erase
+/// wear.
 template <std::size_t EraseBlockCount, uint32_t EraseBlockSize = 4096U>
 class static_nor_flash final : public block::raw_flash_device
 {
@@ -38,8 +39,7 @@ public:
         };
     }
 
-    [[nodiscard]] core::error read(uint64_t block,
-                                   uint32_t offset,
+    [[nodiscard]] core::error read(uint64_t block, uint32_t offset,
                                    std::span<uint8_t> out) noexcept override
     {
         if (block >= EraseBlockCount || offset > EraseBlockSize ||
@@ -56,8 +56,7 @@ public:
         return core::error::ok;
     }
 
-    [[nodiscard]] core::error program(uint64_t block,
-                                      uint32_t offset,
+    [[nodiscard]] core::error program(uint64_t block, uint32_t offset,
                                       std::span<const uint8_t> data) noexcept override
     {
         if (block >= EraseBlockCount || offset > EraseBlockSize ||
@@ -111,7 +110,7 @@ public:
     }
 
 private:
-    std::array<uint8_t, EraseBlockCount * static_cast<std::size_t>(EraseBlockSize)> m_data{};
+    std::array<uint8_t, EraseBlockCount* static_cast<std::size_t>(EraseBlockSize)> m_data{};
     std::array<uint32_t, EraseBlockCount> m_erase_counts{};
 };
 
