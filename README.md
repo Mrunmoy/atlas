@@ -1,10 +1,16 @@
-# atlas
+<p align="center">
+  <img src="assets/banner.png" alt="Atlas — Modular C++20 Embedded Storage Subsystem" width="100%">
+</p>
 
-![C++20](https://img.shields.io/badge/C%2B%2B-20-blue)
-![Zero Heap Alloc](https://img.shields.io/badge/heap%20alloc-0%20bytes-brightgreen)
-![Static RAM](https://img.shields.io/badge/static%20RAM-0%20bytes-brightgreen)
-![Sanitizers](https://img.shields.io/badge/sanitizers-ASan%20%2B%20UBSan%20%2B%20TSan-brightgreen)
-![License: MIT](https://img.shields.io/badge/license-MIT-green)
+<p align="center">
+  <a href="https://github.com/Mrunmoy/atlas/actions/workflows/ci.yml"><img src="https://github.com/Mrunmoy/atlas/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/Mrunmoy/atlas/releases"><img src="https://img.shields.io/github/v/release/Mrunmoy/atlas?label=release" alt="Release"></a>
+  <img src="https://img.shields.io/badge/C%2B%2B-20-blue" alt="C++20">
+  <img src="https://img.shields.io/badge/heap%20alloc-0%20bytes-brightgreen" alt="Zero Heap Alloc">
+  <img src="https://img.shields.io/badge/static%20RAM-0%20bytes-brightgreen" alt="Static RAM">
+  <img src="https://img.shields.io/badge/sanitizers-ASan%20%2B%20UBSan%20%2B%20TSan-brightgreen" alt="Sanitizers">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="License: MIT"></a>
+</p>
 
 Modular, OS-independent C++20 embedded storage subsystem for bare-metal microcontrollers, RTOS targets, and Linux systems.
 
