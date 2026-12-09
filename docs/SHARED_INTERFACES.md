@@ -1,6 +1,6 @@
 # Atlas Shared Interface Contracts
 
-This document governs the shared contracts across Atlas's core storage layers (`atlas::core`, `atlas::block`, `atlas::fs`, `atlas::vfs`, `atlas::scheduler`). All independent workstreams (VFS page cache, exFAT, ext2/ext4, MMC/eMMC, NVMe, platform integrations) MUST adhere to these contracts without duplicating or diverging from them.
+This document defines the shared contracts across Atlas's core storage layers (`atlas::core`, `atlas::block`, `atlas::fs`, `atlas::vfs`, `atlas::scheduler`). All Atlas subsystems (VFS page cache, exFAT, ext2/ext4, MMC/eMMC, NVMe, and platform adapters) adhere to these contracts.
 
 ## 1. Addressing & Sizes
 

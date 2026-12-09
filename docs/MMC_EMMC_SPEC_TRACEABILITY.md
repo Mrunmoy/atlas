@@ -73,7 +73,7 @@ qemu-system-arm: -device emmc,help: Device 'emmc' not found
 
 ### 3. Physical eMMC Hardware Validation (Not Yet Performed)
 
-No physical eMMC silicon or SoC SDHCI/eMMC host controller was attached during this workstream. The following hardware-dependent behaviors are **not** covered by simulation and must be validated when binding a platform `mmc_host_controller` driver to physical eMMC silicon:
+No physical eMMC silicon or SoC SDHCI/eMMC host controller was attached in the current validation environment. The following hardware-dependent behaviors are **not** covered by simulation and must be validated when binding a platform `mmc_host_controller` driver to physical eMMC silicon:
 
 - **Electrical & Signal Integrity**: 1.8V / 1.2V I/O voltage switching timing, HS200 `CMD21` sampling-point tuning window calibration, and HS400 data strobe (`DS`) DLL/delay-line calibration.
 - **Physical NAND / FTL Power-Cut Behavior**: Real power-loss atomicity during NAND program/erase cycles and actual internal `FLUSH_CACHE` latency under wear.

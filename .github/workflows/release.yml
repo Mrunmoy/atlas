@@ -4,80 +4,181 @@
 name: Release
 
 on:
-  push:
-    tags:
-      - 'v*.*.*'
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Release tag (e.g. v0.1.0). Leave empty to auto-bump patch version."
+        required: false
+        default: ""
+      prerelease:
+        description: "Mark release as prerelease"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-main
+  cancel-in-progress: false
 
 jobs:
-  validate:
-    name: Validate Release Candidate
-    runs-on: ubuntu-latest
+  check-trigger:
+    name: Verify Successful CI on Selected Main Commit
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      should_release: ${{ steps.check.outputs.should_release }}
+      release_sha: ${{ steps.check.outputs.release_sha }}
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Install build tools
-        run: sudo apt-get update && sudo apt-get install -y ninja-build dosfstools e2fsprogs exfatprogs gdisk
-
-      - name: Debug (Strict) + Zero-Alloc + Unit Tests
+      - name: Enforce passing CI on exact main commit
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          WORKFLOW_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          WORKFLOW_EVENT: ${{ github.event.workflow_run.event }}
+          WORKFLOW_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
-          cmake --preset host-debug
-          cmake --build --preset host-debug
-          cmake --build --preset host-debug --target atlas_verify_no_alloc
-          ctest --preset host-debug --output-on-failure
+          set -euo pipefail
+          if [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then
+            if [[ "${GITHUB_REF}" != "refs/heads/main" ]]; then
+              echo "Error: releases must be dispatched from main (got ${GITHUB_REF})." >&2
+              exit 1
+            fi
+            PASSING_CI="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${GITHUB_SHA}&branch=main&status=completed" \
+              --jq '[.workflow_runs[] | select(.conclusion == "success")] | length')"
+            echo "Passing CI runs for main commit ${GITHUB_SHA}: ${PASSING_CI}"
+            if [[ "${PASSING_CI}" -lt 1 ]]; then
+              echo "Error: refusing to release ${GITHUB_SHA} without a successful CI run on main." >&2
+              exit 1
+            fi
+            echo "should_release=true" >> "${GITHUB_OUTPUT}"
+            echo "release_sha=${GITHUB_SHA}" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
 
-      - name: Release Build + Install + Independent Package Consumer
-        run: |
-          cmake -S . -B build/host-release -G Ninja \
-                -DCMAKE_BUILD_TYPE=Release \
-                -DATLAS_BUILD_TESTS=OFF
-          cmake --build build/host-release
-          cmake --install build/host-release --prefix /tmp/atlas-release-prefix
-          cmake -S tests/package_consumer -B build/package-consumer -G Ninja \
-                -DCMAKE_BUILD_TYPE=Release \
-                -DCMAKE_PREFIX_PATH=/tmp/atlas-release-prefix
-          cmake --build build/package-consumer
-          ./build/package-consumer/atlas_package_consumer
+          if [[ "${WORKFLOW_CONCLUSION}" != "success" || "${WORKFLOW_EVENT}" != "push" ]]; then
+            echo "should_release=false" >> "${GITHUB_OUTPUT}"
+            echo "Skipping release (CI conclusion=${WORKFLOW_CONCLUSION}, event=${WORKFLOW_EVENT})."
+            exit 0
+          fi
+          MERGED_PRS="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${WORKFLOW_SHA}/pulls" \
+            --jq '[.[] | select(.merged_at != null)] | length')"
+          echo "Associated merged PR count for ${WORKFLOW_SHA}: ${MERGED_PRS}"
+          if [[ "${MERGED_PRS}" -ge 1 ]]; then
+            echo "should_release=true" >> "${GITHUB_OUTPUT}"
+            echo "release_sha=${WORKFLOW_SHA}" >> "${GITHUB_OUTPUT}"
+          else
+            echo "should_release=false" >> "${GITHUB_OUTPUT}"
+            echo "Skipping automatic release for non-PR direct push to main."
+          fi
 
-  package:
-    name: Package Clean Source Tarballs & Checksums
-    needs: validate
-    runs-on: ubuntu-latest
+  release:
+    name: Build Artifacts, Validate Package & Publish Release
+    needs: check-trigger
+    if: needs.check-trigger.outputs.should_release == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout exact validated main commit
+        uses: actions/checkout@v4
         with:
+          ref: ${{ needs.check-trigger.outputs.release_sha }}
           fetch-depth: 0
 
-      - name: Package deterministic source archives
+      - name: Install host, ARM, and AArch64 build tools
         run: |
-          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            ARCHIVE_BASE="atlas-${GITHUB_REF_NAME}"
-          else
-            SHORT_SHA="$(git rev-parse --short=12 HEAD)"
-            ARCHIVE_BASE="atlas-${SHORT_SHA}"
-          fi
-          ./scripts/package_source.sh --ref HEAD --output-dir dist --name "${ARCHIVE_BASE}"
-          ls -la dist/
-          cat dist/SHA256SUMS
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ninja-build gcc-arm-none-eabi libnewlib-arm-none-eabi g++-aarch64-linux-gnu \
+            dosfstools e2fsprogs exfatprogs gdisk
 
-      - name: Upload release artifacts
+      - name: Determine release version
+        id: version
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${INPUT_VERSION}" ]]; then
+            TAG="${INPUT_VERSION}"
+            [[ "${TAG}" == v* ]] || TAG="v${TAG}"
+            if ! [[ "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]]; then
+              echo "Invalid version tag: ${TAG} (expected SemVer like v0.1.0)" >&2
+              exit 1
+            fi
+          else
+            TAG="$(./tools/release.sh next-version)"
+          fi
+          if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+            echo "Tag ${TAG} already exists!" >&2
+            exit 1
+          fi
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+          echo "Resolved release tag: ${TAG}"
+
+      - name: Build, validate installed package, and package release artifacts
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          ./tools/release.sh package "${TAG}" --require-aarch64
+
+      - name: Upload workflow artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: atlas-source-release
-          path: |
-            dist/*.tar.gz
-            dist/*.zip
-            dist/SHA256SUMS
+          name: atlas-release-${{ steps.version.outputs.tag }}
+          path: dist/*
+          if-no-files-found: error
 
-      - name: Create GitHub Release (tag pushes only)
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          generate_release_notes: true
-          files: |
-            dist/*.tar.gz
-            dist/*.zip
-            dist/SHA256SUMS
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.version.outputs.tag }}
+          RELEASE_SHA: ${{ needs.check-trigger.outputs.release_sha }}
+          PRERELEASE: ${{ github.event.inputs.prerelease == 'true' && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          NOTES_FILE="$(mktemp)"
+          {
+            echo "## Release Artifacts"
+            echo ""
+            echo "- \`atlas-${TAG}-src.tar.gz\` / \`atlas-${TAG}-src.zip\` — Clean commit-pinned source archives"
+            echo "- \`atlas-${TAG}-linux-x86_64.tar.gz\` — Installed Linux x86_64 CMake package (\`Release\`, verified zero-alloc), public headers, and \`examples/\`"
+            echo "- \`atlas-${TAG}-arm-cortex-m4.tar.gz\` — ARM Cortex-M4F static libraries (\`-Os\`, verified zero-alloc), public headers, and \`examples/\`"
+            echo "- \`atlas-${TAG}-linux-aarch64.tar.gz\` — Linux aarch64 static libraries (verified zero-alloc), public headers, and \`examples/\`"
+            echo "- \`SHA256SUMS.txt\` — SHA-256 checksums for all release archives"
+            echo ""
+            echo "## Static Footprint (ARM Cortex-M4F, \`-Os\`)"
+            echo ""
+            sed -n '/^| Archive/,$p' build/release-pkg/footprint-arm-cortex-m4.md
+            echo ""
+            if GENERATED="$(gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
+              -f tag_name="${TAG}" \
+              -f target_commitish="${RELEASE_SHA}" \
+              --jq '.body')"; then
+              printf '%s\n' "${GENERATED}"
+            else
+              echo "See commit history at \`${RELEASE_SHA}\` for changes."
+            fi
+          } > "${NOTES_FILE}"
+
+          EXTRA_ARGS=()
+          if [[ "${PRERELEASE}" == "true" ]]; then
+            EXTRA_ARGS+=(--prerelease)
+          fi
+
+          gh release create "${TAG}" dist/* \
+            --target "${RELEASE_SHA}" \
+            --title "Atlas ${TAG}" \
+            --notes-file "${NOTES_FILE}" \
+            "${EXTRA_ARGS[@]}"
