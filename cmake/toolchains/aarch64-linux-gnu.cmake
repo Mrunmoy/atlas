@@ -2,16 +2,24 @@
 # Copyright (c) 2026 Mrunmoy <mrunmoy@gmail.com>
 
 # CMake cross-compilation toolchain file for AArch64 (Cortex-A53 / Cortex-A72).
+# Supports both Debian/Ubuntu (aarch64-linux-gnu-) and Nix (aarch64-unknown-linux-gnu-) prefixes.
 set(CMAKE_SYSTEM_NAME Linux)
 set(CMAKE_SYSTEM_PROCESSOR aarch64)
 
-set(CMAKE_C_COMPILER aarch64-unknown-linux-gnu-gcc)
-set(CMAKE_CXX_COMPILER aarch64-unknown-linux-gnu-g++)
-set(CMAKE_ASM_COMPILER aarch64-unknown-linux-gnu-gcc)
-set(CMAKE_AR aarch64-unknown-linux-gnu-ar)
-set(CMAKE_NM aarch64-unknown-linux-gnu-nm)
-set(CMAKE_OBJCOPY aarch64-unknown-linux-gnu-objcopy)
-set(CMAKE_SIZE aarch64-unknown-linux-gnu-size)
+find_program(_atlas_a64_gxx NAMES aarch64-linux-gnu-g++ aarch64-unknown-linux-gnu-g++)
+if(_atlas_a64_gxx MATCHES "aarch64-unknown-linux-gnu-g\\+\\+$")
+    set(_atlas_a64_prefix "aarch64-unknown-linux-gnu-")
+else()
+    set(_atlas_a64_prefix "aarch64-linux-gnu-")
+endif()
+
+set(CMAKE_C_COMPILER "${_atlas_a64_prefix}gcc")
+set(CMAKE_CXX_COMPILER "${_atlas_a64_prefix}g++")
+set(CMAKE_ASM_COMPILER "${_atlas_a64_prefix}gcc")
+set(CMAKE_AR "${_atlas_a64_prefix}ar")
+set(CMAKE_NM "${_atlas_a64_prefix}nm")
+set(CMAKE_OBJCOPY "${_atlas_a64_prefix}objcopy")
+set(CMAKE_SIZE "${_atlas_a64_prefix}size")
 
 set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
 
