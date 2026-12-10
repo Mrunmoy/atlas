@@ -653,6 +653,442 @@ TEST(AsyncExtentFile, MidExtentCancellationErrorPropagationAndQueueFullBackpress
     EXPECT_EQ(tiny_rec.stats().last_error, core::error::device_removed);
 }
 
+TEST(AsyncGrowingExtentFile, DynamicGrowthAcross12ExtentsIn4SlotRingWatermarkAndExhaustion)
+{
+    std::vector<uint8_t> disk_mem(2048U * 512U, 0x00U);
+    sim_async_dma_device dev(disk_mem, 512U, /*max_chunk_sectors=*/3U, /*dma_latency_us=*/200U);
+
+    // 12 non-contiguous, out-of-order extents (total = 84 sectors = 43,008 bytes).
+    // Note: each extent is surrounded by untouched sentinel sectors.
+    const std::array<block_extent, 12U> all_extents{{
+        {20U, 6U},
+        {200U, 8U},
+        {50U, 4U},
+        {410U, 10U},
+        {90U, 6U},
+        {600U, 8U},
+        {130U, 6U},
+        {750U, 8U},
+        {300U, 4U},
+        {900U, 10U},
+        {1100U, 6U},
+        {1400U, 8U},
+    }};
+    constexpr std::size_t k_total_sectors = 84U;
+    constexpr std::size_t k_total_bytes = k_total_sectors * 512U;
+
+    std::vector<uint8_t> write_buf(k_total_bytes, 0U);
+    for (std::size_t i = 0U; i < write_buf.size(); ++i)
+    {
+        write_buf[i] = static_cast<uint8_t>(((i * 29U) + 0x1DU) & 0xFFU);
+    }
+
+    // Small 4-slot circular extent ring! Must reclaim consumed extents in O(1) to stream 12.
+    async_growing_extent_file<4U> file;
+    ASSERT_EQ(file.attach(dev), core::error::ok);
+    EXPECT_TRUE(file.needs_prealloc(4096U));
+    EXPECT_EQ(file.remaining_bytes(), 0U);
+
+    // Empty ring rejects non-empty append immediately with `no_space`.
+    EXPECT_EQ(file.start_append(std::span<const uint8_t>(write_buf.data(), 512U)),
+              core::error::no_space);
+
+    // Seed initial 4 extents -> ring is now full.
+    std::size_t next_ext_idx = 0U;
+    for (std::size_t i = 0U; i < 4U; ++i)
+    {
+        ASSERT_EQ(file.push_extent(all_extents[next_ext_idx++]), core::error::ok);
+    }
+    EXPECT_TRUE(file.extent_ring().full());
+    // 5th push while ring is full returns `queue_full` cleanly.
+    EXPECT_EQ(file.push_extent(all_extents[next_ext_idx]), core::error::queue_full);
+    EXPECT_FALSE(file.needs_prealloc(4096U));
+
+    // Start ONE continuous 42 KiB append across all 12 extents (larger than the 4-slot ring!).
+    // While DMA is actively running, the low-watermark check feeds remaining extents dynamically!
+    ASSERT_EQ(file.start_append(write_buf, /*durable_sync=*/true), core::error::ok);
+
+    uint64_t sim_us = 0U;
+    uint32_t polls = 0U;
+    uint32_t pushed_while_active = 0U;
+    core::async_result res{};
+    do
+    {
+        dev.set_now_us(sim_us);
+        res = file.poll();
+
+        // Background/superloop pre-allocator checks low watermark while stream is active!
+        while (next_ext_idx < all_extents.size() && file.needs_prealloc(8U * 1024U) &&
+               !file.extent_ring().full())
+        {
+            const bool was_active = file.is_active();
+            ASSERT_EQ(file.push_extent(all_extents[next_ext_idx]), core::error::ok);
+            if (was_active)
+            {
+                ++pushed_while_active;
+            }
+            ++next_ext_idx;
+        }
+
+        sim_us += 100U;
+        ++polls;
+    } while (res.status == core::async_status::pending && polls < 50000U);
+
+    ASSERT_EQ(res.status, core::async_status::completed);
+    ASSERT_EQ(res.err, core::error::ok);
+    ASSERT_EQ(res.bytes_transferred, k_total_bytes);
+    EXPECT_EQ(next_ext_idx, all_extents.size());
+    EXPECT_GT(pushed_while_active, 0U);
+    EXPECT_TRUE(file.extent_ring().empty());
+    EXPECT_EQ(file.extent_ring().total_extents_pushed(), 12U);
+    EXPECT_EQ(file.extent_ring().total_extents_reclaimed(), 12U);
+    EXPECT_EQ(file.remaining_bytes(), 0U);
+    EXPECT_EQ(file.bytes_written(), k_total_bytes);
+    EXPECT_EQ(dev.sync_count(), 1U);
+
+    // Verify adjacent sentinel sectors around every extent remain 0x00.
+    for (const block_extent& ext : all_extents)
+    {
+        EXPECT_EQ(disk_mem[(ext.start_lba - 1U) * 512U], 0x00U);
+        EXPECT_EQ(disk_mem[(ext.start_lba + ext.sector_count) * 512U], 0x00U);
+    }
+
+    // Read back all 12 extents via `async_extent_file` and verify 100% byte-for-byte equality!
+    async_extent_file reader(dev, all_extents);
+    std::vector<uint8_t> read_buf(k_total_bytes, 0xEEU);
+    ASSERT_EQ(reader.start_read(0U, read_buf), core::error::ok);
+    polls = 0U;
+    do
+    {
+        dev.set_now_us(sim_us);
+        res = reader.poll();
+        sim_us += 100U;
+        ++polls;
+    } while (res.status == core::async_status::pending && polls < 50000U);
+
+    ASSERT_EQ(res.status, core::async_status::completed);
+    ASSERT_EQ(res.bytes_transferred, k_total_bytes);
+    EXPECT_EQ(read_buf, write_buf);
+
+    // Mid-transfer ring exhaustion test: push only 2 sectors, request 6 sectors without refilling.
+    // Must write the 2 sectors cleanly without corrupting DMA and fail with `no_space`.
+    ASSERT_EQ(file.push_extent(block_extent{1600U, 2U}), core::error::ok);
+    std::array<uint8_t, 6U * 512U> overrun_buf{};
+    overrun_buf.fill(0x5CU);
+    ASSERT_EQ(file.start_append(overrun_buf, false), core::error::ok);
+    polls = 0U;
+    do
+    {
+        dev.set_now_us(sim_us);
+        res = file.poll();
+        sim_us += 100U;
+        ++polls;
+    } while (res.status == core::async_status::pending && polls < 10000U);
+
+    EXPECT_EQ(res.status, core::async_status::failed);
+    EXPECT_EQ(res.err, core::error::no_space);
+    EXPECT_EQ(res.bytes_transferred, 2U * 512U);
+    EXPECT_FALSE(file.is_active());
+    EXPECT_EQ(disk_mem[1599U * 512U], 0x00U);
+    EXPECT_EQ(disk_mem[1600U * 512U], 0x5CU);
+    EXPECT_EQ(disk_mem[1602U * 512U], 0x00U);
+}
+
+TEST(AsyncBareMetalDaq, Continuous160KiBpsABRotationAcrossFourFilesAndTwo2Point5SecondStalls)
+{
+    // Pure single-threaded 1 kHz bare-metal superloop: 160 KiB/s across 4 rotated files
+    // (256 KiB each = 1 MiB total = 1,024 frames of 1 KiB) with TWO 2.5s DMA stalls overlapping
+    // rotation boundaries -> ZERO dropped frames, 100% per-file CRC32 & readback integrity!
+    constexpr std::size_t k_frame_bytes = 1024U; // 2 sectors per frame
+    constexpr std::size_t k_max_frames = 512U;   // 512 KiB ring (>3.2s buffer at 160 KiB/s)
+    constexpr uint32_t k_rate_frames_per_sec = 160U;
+    constexpr uint64_t k_file_frames = 256U;
+    constexpr uint64_t k_file_bytes = k_file_frames * k_frame_bytes; // 256 KiB per file
+    constexpr std::size_t k_num_files = 4U;
+    constexpr uint64_t k_total_frames = k_file_frames * k_num_files; // 1,024 frames = 1 MiB
+
+    // 4 MiB simulated flash/SD/NVMe media.
+    std::vector<uint8_t> disk_mem(8192U * 512U, 0x00U);
+    sim_async_dma_device dev(disk_mem, 512U, /*max_chunk_sectors=*/16U, /*dma_latency_us=*/300U);
+
+    // 4 distinct non-contiguous multi-extent files, each 512 sectors = 256 KiB.
+    const std::array<std::array<block_extent, 2U>, k_num_files> file_extents{{
+        {{block_extent{100U, 200U}, block_extent{1000U, 312U}}},
+        {{block_extent{2000U, 256U}, block_extent{3100U, 256U}}},
+        {{block_extent{4000U, 300U}, block_extent{5200U, 212U}}},
+        {{block_extent{6000U, 128U}, block_extent{7000U, 384U}}},
+    }};
+
+    using daq_recorder_t = async_bare_metal_daq_recorder<k_max_frames, k_frame_bytes>;
+    auto recorder = std::make_unique<daq_recorder_t>();
+    ASSERT_EQ(recorder->attach_rotating(dev, file_extents[0U], k_file_bytes, /*generation_id=*/1U),
+              core::error::ok);
+    recorder->set_max_batch_frames(32U);
+
+    // Pre-stage file 1 (generation 2) before streaming starts.
+    ASSERT_EQ(recorder->stage_next_rotation_file(file_extents[1U], k_file_bytes, 2U),
+              core::error::ok);
+    std::size_t next_stage_file_idx = 2U;
+
+    std::array<uint32_t, k_num_files> expected_file_crc{};
+    std::array<completed_rotation_info, k_num_files - 1U> retired_records{};
+    std::size_t retired_count = 0U;
+
+    uint64_t sim_us = 0U;
+    uint32_t control_ticks = 0U;
+    uint32_t rate_accum = 0U;
+    uint64_t seq = 0U;
+    bool stall1_armed = false;
+    bool stall2_armed = false;
+    bool final_sync_requested = false;
+
+    while (seq < k_total_frames || !recorder->is_idle())
+    {
+        dev.set_now_us(sim_us);
+        ++control_ticks;
+
+        // Arm TWO 2.5-second DMA stalls overlapping File 0->1 (~1.58s) and File 2->3 (~4.78s)!
+        if (!stall1_armed && sim_us >= 1580000ULL)
+        {
+            dev.arm_next_stall_us(2500000ULL);
+            stall1_armed = true;
+        }
+        if (!stall2_armed && sim_us >= 4780000ULL)
+        {
+            dev.arm_next_stall_us(2500000ULL);
+            stall2_armed = true;
+        }
+
+        // 1. 160 KiB/s sensor producer into zero-copy ring leases.
+        if (seq < k_total_frames)
+        {
+            rate_accum += k_rate_frames_per_sec;
+            while (rate_accum >= 1000U && seq < k_total_frames)
+            {
+                rate_accum -= 1000U;
+                daq_recorder_t::frame_lease lease{};
+                ASSERT_EQ(recorder->acquire_frame_lease(lease), core::error::ok)
+                    << "Unexpected drop at tick " << control_ticks << " seq " << seq;
+
+                std::memcpy(lease.data.data(), &seq, sizeof(seq));
+                std::memcpy(lease.data.data() + 8U, &sim_us, sizeof(sim_us));
+                for (std::size_t j = 16U; j < k_frame_bytes - 4U; ++j)
+                {
+                    lease.data[j] = static_cast<uint8_t>(((seq * 37U) + (j * 13U) + 0xA5U) & 0xFFU);
+                }
+                const uint32_t frame_crc =
+                    core::crc32_ieee(lease.data.subspan(0U, k_frame_bytes - 4U));
+                std::memcpy(lease.data.data() + k_frame_bytes - 4U, &frame_crc, sizeof(frame_crc));
+
+                const std::size_t file_idx = static_cast<std::size_t>(seq / k_file_frames);
+                expected_file_crc[file_idx] =
+                    core::crc32_ieee_update(expected_file_crc[file_idx], lease.data);
+                ASSERT_EQ(recorder->commit_frame_lease(lease), core::error::ok);
+                ++seq;
+            }
+        }
+        else if (!final_sync_requested)
+        {
+            recorder->request_sync();
+            final_sync_requested = true;
+        }
+
+        // 2. Drive resumable async recorder non-blockingly on the SAME single thread!
+        const core::async_result r = recorder->poll();
+        ASSERT_NE(r.status, core::async_status::failed)
+            << "Recorder failed with error: " << core::to_string(r.err);
+        ASSERT_NE(r.status, core::async_status::cancelled);
+
+        // 3. Asynchronous metadata hook: consume retired file record & stage next standby file!
+        completed_rotation_info rot_info{};
+        while (recorder->take_completed_rotation(rot_info))
+        {
+            ASSERT_LT(retired_count, retired_records.size());
+            retired_records[retired_count++] = rot_info;
+            if (next_stage_file_idx < k_num_files)
+            {
+                const uint32_t next_gen = static_cast<uint32_t>(next_stage_file_idx + 1U);
+                ASSERT_EQ(recorder->stage_next_rotation_file(file_extents[next_stage_file_idx],
+                                                             k_file_bytes, next_gen),
+                          core::error::ok);
+                ++next_stage_file_idx;
+            }
+        }
+
+        sim_us += 1000ULL; // 1 ms bare-metal tick
+        ASSERT_LT(control_ticks, 25000U) << "Superloop exceeded safety bound";
+    }
+
+    const daq_recorder_stats st = recorder->stats();
+    EXPECT_EQ(st.dropped_frames, 0U);
+    EXPECT_EQ(st.frames_dropped_overrun, 0U);
+    EXPECT_EQ(st.committed_frames, k_total_frames);
+    EXPECT_EQ(st.written_frames, k_total_frames);
+    EXPECT_EQ(st.bytes_written, k_total_frames * k_frame_bytes);
+    EXPECT_EQ(st.queued_frames, 0U);
+    EXPECT_EQ(st.rotations_completed, 3U);
+    EXPECT_EQ(st.rotations_deferred_no_standby, 0U);
+    EXPECT_GE(st.max_pending_frames, 350U); // Proves ring absorbed 2.5s stalls across rotations
+    EXPECT_EQ(dev.stalls_triggered(), 2U);
+    EXPECT_GE(dev.sync_count(), 4U); // 3 rotation syncs + final sync
+
+    // Verify retired rotation metadata records for files 0, 1, 2.
+    ASSERT_EQ(retired_count, 3U);
+    for (std::size_t i = 0U; i < 3U; ++i)
+    {
+        EXPECT_EQ(retired_records[i].status, core::error::ok);
+        EXPECT_EQ(retired_records[i].generation_id, static_cast<uint32_t>(i + 1U));
+        EXPECT_EQ(retired_records[i].bytes_written, k_file_bytes);
+        EXPECT_EQ(retired_records[i].frames_written, k_file_frames);
+        EXPECT_EQ(retired_records[i].crc32, expected_file_crc[i]);
+    }
+    // Verify active (4th) file metadata.
+    EXPECT_EQ(recorder->active_generation_id(), 4U);
+    EXPECT_EQ(recorder->active_file_bytes_written(), k_file_bytes);
+    EXPECT_EQ(recorder->active_file_frames_written(), k_file_frames);
+    EXPECT_EQ(recorder->active_file_crc32(), expected_file_crc[3U]);
+
+    // Read back all 4 rotated files independently via `async_extent_file` and verify 100% CRC32
+    // and every single frame's sequence number!
+    for (std::size_t fidx = 0U; fidx < k_num_files; ++fidx)
+    {
+        async_extent_file reader(dev, file_extents[fidx]);
+        std::vector<uint8_t> readback(k_file_bytes, 0U);
+        ASSERT_EQ(reader.start_read(0U, readback), core::error::ok);
+        core::async_result rr{};
+        uint32_t rpolls = 0U;
+        do
+        {
+            dev.set_now_us(sim_us);
+            rr = reader.poll();
+            sim_us += 500U;
+            ++rpolls;
+        } while (rr.status == core::async_status::pending && rpolls < 20000U);
+
+        ASSERT_EQ(rr.status, core::async_status::completed);
+        ASSERT_EQ(rr.bytes_transferred, k_file_bytes);
+        EXPECT_EQ(core::crc32_ieee(readback), expected_file_crc[fidx]);
+
+        for (uint64_t local_f = 0U; local_f < k_file_frames; ++local_f)
+        {
+            const std::span<const uint8_t> frame(readback.data() + local_f * k_frame_bytes,
+                                                 k_frame_bytes);
+            uint64_t read_seq = 0U;
+            uint32_t stored_crc = 0U;
+            std::memcpy(&read_seq, frame.data(), sizeof(read_seq));
+            std::memcpy(&stored_crc, frame.data() + k_frame_bytes - 4U, sizeof(stored_crc));
+            ASSERT_EQ(read_seq, fidx * k_file_frames + local_f);
+            ASSERT_EQ(stored_crc, core::crc32_ieee(frame.subspan(0U, k_frame_bytes - 4U)));
+        }
+    }
+}
+
+TEST(AsyncBareMetalDaq, DeferredRotationNoStandbyRecoveryManualRotateAndCancel)
+{
+    std::vector<uint8_t> disk_mem(512U * 512U, 0x00U);
+    sim_async_dma_device dev(disk_mem, 512U, /*max_chunk_sectors=*/2U, /*dma_latency_us=*/300U);
+
+    const std::array<block_extent, 1U> ext_a{{block_extent{10U, 4U}}};  // 2 KiB = 4 frames
+    const std::array<block_extent, 1U> ext_b{{block_extent{60U, 8U}}};  // 4 KiB = 8 frames
+    const std::array<block_extent, 1U> ext_c{{block_extent{120U, 8U}}}; // 4 KiB = 8 frames
+
+    async_bare_metal_daq_recorder<4U, 512U> rec;
+    ASSERT_EQ(rec.attach_rotating(dev, ext_a, 4U * 512U, /*generation_id=*/10U), core::error::ok);
+
+    auto make_frame = [](uint8_t tag)
+    {
+        std::array<uint8_t, 512U> f{};
+        f.fill(tag);
+        return f;
+    };
+
+    // 1. Fill file A completely (4 frames) with NO standby staged.
+    uint64_t sim_us = 0U;
+    uint32_t expected_crc_a = 0U;
+    for (uint8_t i = 0U; i < 4U; ++i)
+    {
+        const auto f = make_frame(static_cast<uint8_t>(0x10U + i));
+        expected_crc_a = core::crc32_ieee_update(expected_crc_a, f);
+        ASSERT_EQ(rec.push_frame(f), core::error::ok);
+    }
+    for (uint32_t i = 0U; i < 100U && !rec.is_idle(); ++i)
+    {
+        dev.set_now_us(sim_us);
+        ASSERT_NE(rec.poll().status, core::async_status::failed);
+        sim_us += 200U;
+    }
+    EXPECT_TRUE(rec.is_idle());
+    EXPECT_EQ(rec.active_file_frames_written(), 4U);
+
+    // 2. Push 5 more frames while file A is full and NO standby is staged:
+    //    - 4 fit in the ring buffer
+    //    - 5th triggers deterministic `queue_full` overrun counter
+    uint32_t expected_crc_b = 0U;
+    for (uint8_t i = 0U; i < 4U; ++i)
+    {
+        const auto f = make_frame(static_cast<uint8_t>(0x20U + i));
+        expected_crc_b = core::crc32_ieee_update(expected_crc_b, f);
+        ASSERT_EQ(rec.push_frame(f), core::error::ok);
+    }
+    EXPECT_EQ(rec.push_frame(make_frame(0xFFU)), core::error::queue_full);
+    EXPECT_EQ(rec.stats().dropped_frames, 1U);
+    EXPECT_EQ(rec.stats().frames_dropped_overrun, 1U);
+
+    // Polling with no standby reports `no_space` and increments `rotations_deferred_no_standby`
+    // once (not repeated on every tick).
+    dev.set_now_us(sim_us);
+    const core::async_result def1 = rec.poll();
+    EXPECT_EQ(def1.status, core::async_status::failed);
+    EXPECT_EQ(def1.err, core::error::no_space);
+    EXPECT_EQ(rec.stats().rotations_deferred_no_standby, 1U);
+    const core::async_result def2 = rec.poll();
+    EXPECT_EQ(def2.status, core::async_status::failed);
+    EXPECT_EQ(rec.stats().rotations_deferred_no_standby, 1U);
+
+    // 3. Recovery: stage standby file B -> recorder syncs file A, publishes gen 10, switches to
+    //    file B at offset 0, and drains all 4 buffered frames cleanly!
+    ASSERT_EQ(rec.stage_next_rotation_file(ext_b, 8U * 512U, /*generation_id=*/11U),
+              core::error::ok);
+    // Staging a second standby while one is already staged returns `busy`.
+    EXPECT_EQ(rec.stage_next_rotation_file(ext_c, 8U * 512U, 12U), core::error::busy);
+
+    for (uint32_t i = 0U; i < 200U && !rec.is_idle(); ++i)
+    {
+        dev.set_now_us(sim_us);
+        ASSERT_NE(rec.poll().status, core::async_status::failed);
+        sim_us += 200U;
+    }
+    EXPECT_TRUE(rec.is_idle());
+    EXPECT_EQ(rec.stats().rotations_completed, 1U);
+    EXPECT_EQ(rec.active_generation_id(), 11U);
+    EXPECT_EQ(rec.active_file_frames_written(), 4U);
+    EXPECT_EQ(rec.active_file_crc32(), expected_crc_b);
+
+    completed_rotation_info info{};
+    ASSERT_TRUE(rec.take_completed_rotation(info));
+    EXPECT_EQ(info.generation_id, 10U);
+    EXPECT_EQ(info.bytes_written, 4U * 512U);
+    EXPECT_EQ(info.frames_written, 4U);
+    EXPECT_EQ(info.crc32, expected_crc_a);
+    EXPECT_EQ(info.status, core::error::ok);
+    EXPECT_FALSE(rec.take_completed_rotation(info));
+
+    // 4. Manual `request_rotate()` before file B is full + safe cancellation during rotation sync!
+    ASSERT_EQ(rec.stage_next_rotation_file(ext_c, 8U * 512U, /*generation_id=*/12U),
+              core::error::ok);
+    rec.request_rotate();
+    dev.set_now_us(sim_us);
+    EXPECT_EQ(rec.poll().status, core::async_status::pending); // rotation sync in flight
+    EXPECT_EQ(rec.request_cancel(), core::error::busy);        // hardware sync active
+    sim_us += 500U;
+    dev.set_now_us(sim_us);
+    const core::async_result cres = rec.poll();
+    EXPECT_EQ(cres.status, core::async_status::cancelled);
+    EXPECT_EQ(cres.err, core::error::cancelled);
+    EXPECT_FALSE(rec.is_active());
+    EXPECT_EQ(rec.active_generation_id(), 11U); // Did not switch after cancelled sync
+}
+
 } // namespace
 
 } // namespace atlas::vfs
