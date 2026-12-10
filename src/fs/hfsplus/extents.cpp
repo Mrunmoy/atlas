@@ -613,6 +613,200 @@ std::int32_t extent_map::remove_overflow_for_file(std::uint32_t file_id, std::ui
     }
 }
 
+std::int32_t extent_map::truncate_overflow(
+    std::uint32_t file_id, std::uint8_t fork_type, std::uint32_t keep_blocks,
+    bool (*on_free)(std::uint32_t start_abn, std::uint32_t block_count, void* ctx), void* ctx)
+{
+    if (m_overflow_tree == nullptr)
+    {
+        return k_fs_ok;
+    }
+
+    // Phase 1: if an overflow record starts strictly before keep_blocks and extends past
+    // keep_blocks, trim its tail extents and update the record in place.
+    {
+        std::uint32_t node_num = 0;
+        std::uint16_t rec_index = 0;
+        bool found = false;
+        std::uint32_t rec_start = 0;
+        const std::int32_t lr = lookup_overflow_record(file_id, fork_type, keep_blocks, node_num,
+                                                       rec_index, found, rec_start);
+        if (lr != k_fs_ok && lr != k_fs_err_not_found)
+        {
+            return lr;
+        }
+        if (lr == k_fs_ok && found && rec_start < keep_blocks)
+        {
+            const std::int32_t rn = m_overflow_tree->read_node(node_num);
+            if (rn != k_fs_ok)
+            {
+                return rn;
+            }
+            std::uint16_t data_len = 0;
+            const std::uint8_t* data = m_overflow_tree->record_data(rec_index, data_len);
+            if (data == nullptr || data_len < k_extent_overflow_record_size)
+            {
+                return k_fs_err_corrupt;
+            }
+
+            std::array<extent, 8> exts{};
+            for (std::uint32_t i = 0; i < 8; ++i)
+            {
+                exts[i] = decode_extent_descriptor(data + i * 8);
+            }
+
+            std::uint32_t logical = rec_start;
+            bool modified = false;
+            for (std::uint32_t i = 0; i < 8; ++i)
+            {
+                if (exts[i].block_count == 0)
+                {
+                    break;
+                }
+                if (logical >= keep_blocks)
+                {
+                    if (on_free != nullptr &&
+                        !on_free(exts[i].start_block, exts[i].block_count, ctx))
+                    {
+                        return k_fs_err_io;
+                    }
+                    exts[i] = {};
+                    modified = true;
+                }
+                else if (logical + exts[i].block_count > keep_blocks)
+                {
+                    const std::uint32_t keep = keep_blocks - logical;
+                    const std::uint32_t drop = exts[i].block_count - keep;
+                    if (on_free != nullptr && !on_free(exts[i].start_block + keep, drop, ctx))
+                    {
+                        return k_fs_err_io;
+                    }
+                    exts[i].block_count = keep;
+                    logical = keep_blocks;
+                    modified = true;
+                }
+                else
+                {
+                    logical += exts[i].block_count;
+                }
+            }
+
+            if (modified)
+            {
+                std::array<std::uint8_t, k_extent_overflow_record_size> rec_buf{};
+                for (std::uint32_t i = 0; i < 8; ++i)
+                {
+                    encode_extent_descriptor(rec_buf.data() + i * 8, exts[i]);
+                }
+                std::array<std::uint8_t, k_extent_key_max_length> rec_key{};
+                encode_extent_key(fork_type, file_id, rec_start, rec_key.data(),
+                                  static_cast<std::uint16_t>(rec_key.size()));
+                const std::int32_t rep = m_overflow_tree->replace_record_data(
+                    rec_key.data(), k_extent_key_max_length, rec_buf.data(),
+                    k_extent_overflow_record_size, extent_key_compare, nullptr);
+                if (rep != k_fs_ok)
+                {
+                    return rep;
+                }
+            }
+        }
+    }
+
+    // Phase 2: reclaim and delete all overflow records for (file_id, fork_type) with
+    // start_block >= keep_blocks.
+    for (;;)
+    {
+        std::array<std::uint8_t, k_extent_key_max_length> probe{};
+        encode_extent_key(fork_type, file_id, keep_blocks, probe.data(),
+                          static_cast<std::uint16_t>(probe.size()));
+
+        std::uint32_t node_num = 0;
+        std::uint16_t rec_index = 0;
+        bool found = false;
+        const std::int32_t sr =
+            m_overflow_tree->search(probe.data(), k_extent_key_max_length, extent_key_compare,
+                                    nullptr, node_num, rec_index, found);
+        if (sr != k_fs_ok)
+        {
+            return sr;
+        }
+        if (node_num == 0)
+        {
+            return k_fs_ok;
+        }
+
+        const std::int32_t rn = m_overflow_tree->read_node(node_num);
+        if (rn != k_fs_ok)
+        {
+            return rn;
+        }
+
+        const std::uint16_t nrecs = m_overflow_tree->current_node_record_count();
+        if (!found && rec_index >= nrecs)
+        {
+            if (nrecs == 0)
+            {
+                return k_fs_ok;
+            }
+            rec_index = static_cast<std::uint16_t>(nrecs - 1);
+            const std::int32_t nx = m_overflow_tree->next_record(node_num, rec_index);
+            if (nx == k_fs_err_not_found)
+            {
+                return k_fs_ok;
+            }
+            if (nx != k_fs_ok)
+            {
+                return nx;
+            }
+        }
+
+        std::uint16_t key_len = 0;
+        const std::uint8_t* rk = m_overflow_tree->record_key(rec_index, key_len);
+        if (rk == nullptr || key_len < k_extent_key_max_length || rk[0] != fork_type ||
+            load_be32(rk + 2) != file_id || load_be32(rk + 6) < keep_blocks)
+        {
+            return k_fs_ok;
+        }
+
+        std::array<std::uint8_t, k_extent_key_max_length> del_key{};
+        std::memcpy(del_key.data(), rk, k_extent_key_max_length);
+
+        std::uint16_t data_len = 0;
+        const std::uint8_t* data = m_overflow_tree->record_data(rec_index, data_len);
+        if (data == nullptr || data_len < k_extent_overflow_record_size)
+        {
+            return k_fs_err_corrupt;
+        }
+        std::array<extent, 8> exts{};
+        for (std::uint32_t i = 0; i < 8; ++i)
+        {
+            exts[i] = decode_extent_descriptor(data + i * 8);
+        }
+        for (std::uint32_t i = 0; i < 8; ++i)
+        {
+            if (exts[i].block_count == 0)
+            {
+                break;
+            }
+            if (on_free != nullptr && !on_free(exts[i].start_block, exts[i].block_count, ctx))
+            {
+                return k_fs_err_io;
+            }
+        }
+
+        const std::int32_t rr = m_overflow_tree->remove(del_key.data(), k_extent_key_max_length,
+                                                        extent_key_compare, nullptr);
+        if (rr == k_fs_err_not_found)
+        {
+            return k_fs_ok;
+        }
+        if (rr != k_fs_ok)
+        {
+            return rr;
+        }
+    }
+}
+
 std::int32_t extent_map::add_bad_block_extent(std::uint32_t start_abn, std::uint32_t block_count)
 {
     if (m_overflow_tree == nullptr || block_count == 0)

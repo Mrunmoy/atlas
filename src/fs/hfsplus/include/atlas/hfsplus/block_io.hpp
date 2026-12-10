@@ -70,6 +70,7 @@ public:
                                           std::uint32_t len);
     [[nodiscard]] std::int32_t write_bytes(std::uint64_t byte_offset, const std::uint8_t* buf,
                                            std::uint32_t len);
+    [[nodiscard]] std::int32_t sync();
 
     [[nodiscard]] std::uint8_t* sector_scratch() noexcept
     {

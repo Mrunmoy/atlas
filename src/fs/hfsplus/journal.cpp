@@ -262,6 +262,12 @@ std::int32_t journal::commit()
         return wi;
     }
 
+    const std::int32_t s1 = m_io->sync();
+    if (s1 != k_fs_ok)
+    {
+        return s1;
+    }
+
     if (m_inject_fail)
     {
         m_in_transaction = false;
@@ -283,6 +289,12 @@ std::int32_t journal::commit()
         {
             return wr;
         }
+    }
+
+    const std::int32_t s2 = m_io->sync();
+    if (s2 != k_fs_ok)
+    {
+        return s2;
     }
 
     m_in_transaction = false;
@@ -571,6 +583,12 @@ std::int32_t journal::commit_apple()
         return wt;
     }
 
+    const std::int32_t s1 = m_io->sync();
+    if (s1 != k_fs_ok)
+    {
+        return s1;
+    }
+
     if (m_inject_fail)
     {
         m_in_transaction = false;
@@ -593,6 +611,12 @@ std::int32_t journal::commit_apple()
     if (ar != k_fs_ok)
     {
         return ar;
+    }
+
+    const std::int32_t s2 = m_io->sync();
+    if (s2 != k_fs_ok)
+    {
+        return s2;
     }
 
     m_in_transaction = false;

@@ -339,19 +339,24 @@ std::int32_t catalog::read_dir(catalog_dir_cursor& cur, dir_ent& out)
         }
         const std::int16_t rec_type = static_cast<std::int16_t>(load_be16(data));
 
-        // Advance cursor before returning so the next call continues.
-        const std::int32_t nx = m_tree->next_record(cur.node_num, cur.record_index);
-        if (nx == k_fs_err_not_found)
+        auto advance_cursor = [&]() -> std::int32_t
         {
-            cur.eof = true;
-        }
-        else if (nx != k_fs_ok)
-        {
+            const std::int32_t nx = m_tree->next_record(cur.node_num, cur.record_index);
+            if (nx == k_fs_err_not_found)
+            {
+                cur.eof = true;
+                return k_fs_ok;
+            }
             return nx;
-        }
+        };
 
         if (name_units == 0 || is_thread_record(rec_type))
         {
+            const std::int32_t adv = advance_cursor();
+            if (adv != k_fs_ok)
+            {
+                return adv;
+            }
             if (cur.eof)
             {
                 return k_fs_err_not_found;
@@ -381,7 +386,12 @@ std::int32_t catalog::read_dir(catalog_dir_cursor& cur, dir_ent& out)
         }
         if (u8 == 0 || out.name[0] == '\0')
         {
-            // Unconvertible / empty display name — skip (still advanced).
+            // Unconvertible / empty display name — skip (still advance).
+            const std::int32_t adv = advance_cursor();
+            if (adv != k_fs_ok)
+            {
+                return adv;
+            }
             if (cur.eof)
             {
                 return k_fs_err_not_found;
@@ -400,6 +410,11 @@ std::int32_t catalog::read_dir(catalog_dir_cursor& cur, dir_ent& out)
             out.attributes = k_attr_directory;
             out.size = 0;
             out.cnid = fr.folder_id;
+            const std::int32_t adv = advance_cursor();
+            if (adv != k_fs_ok)
+            {
+                return adv;
+            }
             return k_fs_ok;
         }
 
@@ -416,10 +431,20 @@ std::int32_t catalog::read_dir(catalog_dir_cursor& cur, dir_ent& out)
                                                       ? 0xFFFFFFFFu
                                                       : fr.data_fork.logical_size);
             out.cnid = fr.file_id;
+            const std::int32_t adv = advance_cursor();
+            if (adv != k_fs_ok)
+            {
+                return adv;
+            }
             return k_fs_ok;
         }
 
         // Unknown record type under this parent — skip.
+        const std::int32_t adv = advance_cursor();
+        if (adv != k_fs_ok)
+        {
+            return adv;
+        }
         if (cur.eof)
         {
             return k_fs_err_not_found;

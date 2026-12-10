@@ -1460,6 +1460,23 @@ std::int32_t hfs_plus_volume::write(std::int32_t handle, const std::uint8_t* buf
     const std::uint32_t free_snap = m_vh.free_blocks;
     const std::uint32_t next_alloc_snap = m_vh.next_allocation;
 
+    auto rollback_write = [&]()
+    {
+        if (m_journal.abort() != k_fs_ok)
+        {
+            // The journal was not aborted. The original error is returned.
+        }
+        s->fork = fork_snap;
+        m_vh.free_blocks = free_snap;
+        m_vh.next_allocation = next_alloc_snap;
+        m_alloc.discard_window();
+        bt_header eh{};
+        if (m_extents_tree.read_header(eh) != k_fs_ok)
+        {
+            // The cached header stays as it was. The original error is returned.
+        }
+    };
+
     const std::int32_t jb = m_journal.begin();
     if (jb != k_fs_ok)
     {
@@ -1469,72 +1486,55 @@ std::int32_t hfs_plus_volume::write(std::int32_t handle, const std::uint8_t* buf
     const std::int32_t gr = grow_fork(s->fork, s->cnid, fork_type, end);
     if (gr != k_fs_ok)
     {
-        if (m_journal.abort() != k_fs_ok)
-        {
-            // The journal was not aborted. The original error is returned.
-        }
+        rollback_write();
         return gr;
+    }
+
+    // Zero-fill any seek-past-EOF gap [old_logical_size, s->position) so previously
+    // used disk blocks are never exposed as stale data.
+    if (s->position > fork_snap.logical_size)
+    {
+        std::array<std::uint8_t, 512> zero_buf{};
+        std::uint64_t gap_pos = fork_snap.logical_size;
+        while (gap_pos < s->position)
+        {
+            const std::uint32_t chunk = static_cast<std::uint32_t>(
+                std::min<std::uint64_t>(zero_buf.size(), s->position - gap_pos));
+            const std::int32_t zr = m_extent_map.write_fork_data(m_io, s->fork, s->cnid, fork_type,
+                                                                 gap_pos, zero_buf.data(), chunk);
+            if (zr != k_fs_ok)
+            {
+                rollback_write();
+                return zr;
+            }
+            gap_pos += chunk;
+        }
     }
 
     const std::int32_t wr =
         m_extent_map.write_fork_data(m_io, s->fork, s->cnid, fork_type, s->position, buf, count);
     if (wr != k_fs_ok)
     {
-        if (m_journal.abort() != k_fs_ok)
-        {
-            // The journal was not aborted. The original error is returned.
-        }
-        s->fork = fork_snap;
-        m_vh.free_blocks = free_snap;
-        m_vh.next_allocation = next_alloc_snap;
-        m_alloc.discard_window();
-        bt_header eh{};
-        if (m_extents_tree.read_header(eh) != k_fs_ok)
-        {
-            // The cached header stays as it was. The original error is returned.
-        }
+        rollback_write();
         return wr;
     }
 
     const std::int32_t af = m_alloc.flush();
     if (af != k_fs_ok)
     {
-        if (m_journal.abort() != k_fs_ok)
-        {
-            // The journal was not aborted. The original error is returned.
-        }
-        s->fork = fork_snap;
-        m_vh.free_blocks = free_snap;
-        m_vh.next_allocation = next_alloc_snap;
-        m_alloc.discard_window();
-        bt_header eh{};
-        if (m_extents_tree.read_header(eh) != k_fs_ok)
-        {
-            // The cached header stays as it was. The original error is returned.
-        }
+        rollback_write();
         return af;
     }
     const std::int32_t wh = write_volume_header();
     if (wh != k_fs_ok)
     {
-        if (m_journal.abort() != k_fs_ok)
-        {
-            // The journal was not aborted. The original error is returned.
-        }
-        s->fork = fork_snap;
-        m_vh.free_blocks = free_snap;
-        m_vh.next_allocation = next_alloc_snap;
-        m_alloc.discard_window();
-        bt_header eh{};
-        if (m_extents_tree.read_header(eh) != k_fs_ok)
-        {
-            // The cached header stays as it was. The original error is returned.
-        }
+        rollback_write();
         return wh;
     }
     const std::int32_t jc = m_journal.commit();
     if (jc != k_fs_ok)
     {
+        rollback_write();
         return jc;
     }
     s->position += count;
@@ -1719,42 +1719,46 @@ std::int32_t hfs_plus_volume::truncate(std::int32_t handle, std::uint64_t new_si
                 }
             }
 
-            // Shrinking to a target that still spans into the Extents Overflow B-tree is not
-            // supported; roll back cleanly rather than leaking tail overflow extents.
+            struct overflow_ctx
+            {
+                hfs_plus_volume* vol;
+                std::int32_t rc;
+            } walk{this, k_fs_ok};
+
+            const auto visit = [](std::uint32_t start_abn, std::uint32_t block_count,
+                                  void* vctx) -> bool
+            {
+                auto* c = static_cast<overflow_ctx*>(vctx);
+                if (start_abn < c->vol->first_user_abn())
+                {
+                    c->rc = k_fs_err_corrupt;
+                    return false;
+                }
+                const std::int32_t cr = c->vol->m_alloc.clear_range(start_abn, block_count);
+                if (cr != k_fs_ok)
+                {
+                    c->rc = cr;
+                    return false;
+                }
+                c->vol->m_vh.free_blocks += block_count;
+                return true;
+            };
+
             if (seen_blocks < keep_blocks)
             {
-                rollback_shrink();
-                return k_fs_err_invalid;
+                // Target still spans into the Extents Overflow B-tree: reclaim freed tail
+                // overflow extents and update the last kept overflow record in place.
+                const std::int32_t to =
+                    m_extent_map.truncate_overflow(cnid, fork_type, keep_blocks, visit, &walk);
+                if (walk.rc != k_fs_ok || to != k_fs_ok)
+                {
+                    rollback_shrink();
+                    return (walk.rc != k_fs_ok) ? walk.rc : to;
+                }
             }
-
-            // If all kept blocks fit within inline extents, release any overflow extents too
-            if (s->fork.total_blocks > seen_blocks)
+            else if (s->fork.total_blocks > seen_blocks)
             {
-                struct overflow_ctx
-                {
-                    hfs_plus_volume* vol;
-                    std::int32_t rc;
-                } walk{this, k_fs_ok};
-
-                const auto visit = [](std::uint32_t start_abn, std::uint32_t block_count,
-                                      void* vctx) -> bool
-                {
-                    auto* c = static_cast<overflow_ctx*>(vctx);
-                    if (start_abn < c->vol->first_user_abn())
-                    {
-                        c->rc = k_fs_err_corrupt;
-                        return false;
-                    }
-                    const std::int32_t cr = c->vol->m_alloc.clear_range(start_abn, block_count);
-                    if (cr != k_fs_ok)
-                    {
-                        c->rc = cr;
-                        return false;
-                    }
-                    c->vol->m_vh.free_blocks += block_count;
-                    return true;
-                };
-
+                // All kept blocks fit within inline extents; release all overflow extents too.
                 const std::int32_t fo =
                     m_extent_map.for_each_overflow_extent(cnid, fork_type, visit, &walk);
                 if (walk.rc != k_fs_ok || fo != k_fs_ok)
@@ -2378,6 +2382,10 @@ std::int32_t hfs_plus_volume::listxattr(const char* path, char* buf, std::uint32
     {
         return rp;
     }
+    if (!m_attributes.is_bound())
+    {
+        return 0;
+    }
     return m_attributes.list(cnid, buf, buf_size);
 }
 
@@ -2389,6 +2397,10 @@ std::int32_t hfs_plus_volume::getxattr(const char* path, const char* name, std::
     if (rp != k_fs_ok)
     {
         return rp;
+    }
+    if (!m_attributes.is_bound())
+    {
+        return k_fs_err_not_found;
     }
 
     std::uint32_t rec_type = 0;
@@ -3783,11 +3795,17 @@ std::int32_t hfs_plus_volume::grow_fork(fork_data& fork, std::uint32_t cnid, std
         extra = clump_blocks;
     }
 
+    if (m_vh.free_blocks < extra_needed)
+    {
+        return k_fs_err_disk_full;
+    }
+
     std::uint32_t start = 0;
     const bool metadata_cnid = cnid == k_cn_extents_file || cnid == k_cn_catalog_file ||
                                cnid == k_cn_allocation_file || cnid == k_cn_startup_file ||
                                cnid == k_cn_attributes_file || cnid == k_cn_bad_block_file;
     const std::uint32_t hint = metadata_cnid ? first_user_abn() : m_vh.next_allocation;
+    const std::uint32_t next_alloc_snap = m_vh.next_allocation;
     std::int32_t al = allocate_blocks(extra, hint, start);
     if (al != k_fs_ok && extra != extra_needed)
     {
@@ -3795,31 +3813,149 @@ std::int32_t hfs_plus_volume::grow_fork(fork_data& fork, std::uint32_t cnid, std
         extra = extra_needed;
         al = allocate_blocks(extra, hint, start);
     }
-    if (al != k_fs_ok)
+
+    if (al == k_fs_ok)
+    {
+        if (!metadata_cnid)
+        {
+            m_vh.next_allocation = start + extra;
+            if (m_vh.next_allocation < m_metadata_zone_end)
+            {
+                m_vh.next_allocation = m_metadata_zone_end;
+            }
+        }
+
+        const std::int32_t ae =
+            m_extent_map.append_extent_for_file(fork, cnid, fork_type, start, extra);
+        if (ae != k_fs_ok)
+        {
+            if (m_alloc.clear_range(start, extra) == k_fs_ok)
+            {
+                m_vh.free_blocks += extra;
+            }
+            m_vh.next_allocation = next_alloc_snap;
+            return ae;
+        }
+
+        // free_blocks already adjusted in allocate_blocks().
+        fork.logical_size = new_logical_size;
+        return k_fs_ok;
+    }
+
+    if (al != k_fs_err_disk_full)
     {
         return al;
     }
-    if (!metadata_cnid)
+
+    // Fragmented volume: no single contiguous run satisfies extra_needed, so allocate across
+    // multiple extents (inline + overflow) in a bounded loop.
+    const fork_data fork_snap = fork;
+    const std::uint32_t orig_total_blocks = fork.total_blocks;
+    const std::uint32_t free_snap = m_vh.free_blocks;
+    const std::uint32_t min_abn = first_user_abn();
+
+    auto rollback_fragmented = [&]()
     {
-        m_vh.next_allocation = start + extra;
-        if (m_vh.next_allocation < m_metadata_zone_end)
+        // Clear any blocks appended beyond orig_total_blocks so unjournaled callers also stay
+        // clean.
+        std::uint32_t seen = 0;
+        for (std::uint32_t i = 0; i < 8; ++i)
         {
-            m_vh.next_allocation = m_metadata_zone_end;
+            const extent& e = fork.extents[i];
+            if (e.block_count == 0)
+            {
+                break;
+            }
+            if (seen >= orig_total_blocks)
+            {
+                (void)m_alloc.clear_range(e.start_block, e.block_count);
+            }
+            else if (seen + e.block_count > orig_total_blocks)
+            {
+                const std::uint32_t keep = orig_total_blocks - seen;
+                (void)m_alloc.clear_range(e.start_block + keep, e.block_count - keep);
+            }
+            seen += e.block_count;
+        }
+        if (fork.total_blocks > seen)
+        {
+            const auto free_cb = [](std::uint32_t start_abn, std::uint32_t block_count,
+                                    void* vctx) -> bool
+            {
+                auto* self = static_cast<hfs_plus_volume*>(vctx);
+                (void)self->m_alloc.clear_range(start_abn, block_count);
+                return true;
+            };
+            if (orig_total_blocks > seen)
+            {
+                (void)m_extent_map.truncate_overflow(cnid, fork_type, orig_total_blocks, free_cb,
+                                                     this);
+            }
+            else
+            {
+                (void)m_extent_map.for_each_overflow_extent(cnid, fork_type, free_cb, this);
+                (void)m_extent_map.remove_overflow_for_file(cnid, fork_type);
+            }
+        }
+        fork = fork_snap;
+        m_vh.free_blocks = free_snap;
+        m_vh.next_allocation = next_alloc_snap;
+    };
+
+    std::uint32_t remaining = extra_needed;
+    std::uint32_t cur_hint = hint;
+    while (remaining > 0)
+    {
+        std::uint32_t run_start = 0;
+        std::uint32_t run_count = 0;
+        const std::int32_t fp =
+            m_alloc.find_free_partial(remaining, cur_hint, run_start, run_count);
+        if (fp != k_fs_ok)
+        {
+            rollback_fragmented();
+            return fp;
+        }
+        if (run_start < min_abn || run_start + run_count < run_start ||
+            run_start + run_count > m_vh.total_blocks)
+        {
+            rollback_fragmented();
+            return k_fs_err_corrupt;
+        }
+        const std::int32_t sr = m_alloc.set_range(run_start, run_count);
+        if (sr != k_fs_ok)
+        {
+            rollback_fragmented();
+            return sr;
+        }
+        if (m_vh.free_blocks >= run_count)
+        {
+            m_vh.free_blocks -= run_count;
+        }
+
+        const std::int32_t ae =
+            m_extent_map.append_extent_for_file(fork, cnid, fork_type, run_start, run_count);
+        if (ae != k_fs_ok)
+        {
+            if (m_alloc.clear_range(run_start, run_count) == k_fs_ok)
+            {
+                m_vh.free_blocks += run_count;
+            }
+            rollback_fragmented();
+            return ae;
+        }
+
+        remaining -= run_count;
+        cur_hint = run_start + run_count;
+        if (!metadata_cnid)
+        {
+            m_vh.next_allocation = cur_hint;
+            if (m_vh.next_allocation < m_metadata_zone_end)
+            {
+                m_vh.next_allocation = m_metadata_zone_end;
+            }
         }
     }
 
-    const std::int32_t ae =
-        m_extent_map.append_extent_for_file(fork, cnid, fork_type, start, extra);
-    if (ae != k_fs_ok)
-    {
-        if (m_alloc.clear_range(start, extra) == k_fs_ok)
-        {
-            m_vh.free_blocks += extra;
-        }
-        return ae;
-    }
-
-    // free_blocks already adjusted in allocate_blocks().
     fork.logical_size = new_logical_size;
     return k_fs_ok;
 }
@@ -4291,6 +4427,10 @@ std::int32_t hfs_plus_volume::free_attr_fork(std::uint32_t file_id, const char* 
 
 std::int32_t hfs_plus_volume::load_decmpfs_into_slot(open_slot& slot)
 {
+    if (!m_attributes.is_bound())
+    {
+        return k_fs_err_not_found;
+    }
     std::array<std::uint8_t, k_attr_inline_max_size> attr{};
     const std::int32_t need = m_attributes.get(slot.cnid, k_decmpfs_xattr_name, nullptr, 0);
     if (need == k_fs_err_not_found)

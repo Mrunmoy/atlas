@@ -194,7 +194,68 @@ std::int32_t hfs_plus_volume::check(std::uint32_t& error_count)
         }
     }
 
-    // Catalog leaf walk: file/folder counts vs VH + thread pairing (capped).
+    // Volume header free_blocks must match the allocation bitmap's actual free count.
+    if (m_alloc.free_count() != m_vh.free_blocks)
+    {
+        note_error(error_count);
+    }
+
+    // Extents Overflow B-tree leaf walk: every overflow extent must be marked allocated.
+    {
+        bt_header eh{};
+        if (m_extents_tree.read_header(eh) == k_fs_ok && eh.first_leaf != 0)
+        {
+            std::uint32_t node_num = eh.first_leaf;
+            std::uint16_t rec_idx = 0;
+            std::uint64_t walked = 0;
+            const std::uint64_t max_ext_walk =
+                std::min<std::uint64_t>(static_cast<std::uint64_t>(eh.leaf_records) + 1024u,
+                                        static_cast<std::uint64_t>(eh.total_nodes) * 255u + 1024u);
+            if (m_extents_tree.read_node(node_num) == k_fs_ok)
+            {
+                for (;;)
+                {
+                    if (walked >= max_ext_walk)
+                    {
+                        note_error(error_count);
+                        break;
+                    }
+                    ++walked;
+
+                    std::uint16_t data_len = 0;
+                    const std::uint8_t* data = m_extents_tree.record_data(rec_idx, data_len);
+                    if (data != nullptr && data_len >= k_extent_overflow_record_size)
+                    {
+                        fork_data overflow_fork{};
+                        for (std::uint32_t i = 0; i < 8; ++i)
+                        {
+                            overflow_fork.extents[i].start_block = load_be32(data + i * 8);
+                            overflow_fork.extents[i].block_count = load_be32(data + i * 8 + 4);
+                            overflow_fork.total_blocks += overflow_fork.extents[i].block_count;
+                        }
+                        mark_fork_used(m_alloc, overflow_fork, error_count);
+                    }
+                    else
+                    {
+                        note_error(error_count);
+                    }
+
+                    const std::int32_t nx = m_extents_tree.next_record(node_num, rec_idx);
+                    if (nx == k_fs_err_not_found)
+                    {
+                        break;
+                    }
+                    if (nx != k_fs_ok)
+                    {
+                        note_error(error_count);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    // Catalog leaf walk: file/folder counts vs VH + thread pairing.
     {
         bt_header ch{};
         if (m_catalog_tree.read_header(ch) == k_fs_ok && ch.first_leaf != 0)
@@ -203,15 +264,17 @@ std::int32_t hfs_plus_volume::check(std::uint32_t& error_count)
             std::uint32_t folders = 0;
             std::uint32_t node_num = ch.first_leaf;
             std::uint16_t rec_idx = 0;
-            std::uint32_t walked = 0;
-            constexpr std::uint32_t k_max_walk = 4096;
+            std::uint64_t walked = 0;
+            const std::uint64_t max_walk =
+                std::min<std::uint64_t>(static_cast<std::uint64_t>(ch.leaf_records) + 1024u,
+                                        static_cast<std::uint64_t>(ch.total_nodes) * 255u + 1024u);
 
             // Position at first record of first leaf.
             if (m_catalog_tree.read_node(node_num) == k_fs_ok)
             {
                 for (;;)
                 {
-                    if (walked >= k_max_walk)
+                    if (walked >= max_walk)
                     {
                         break;
                     }
@@ -277,7 +340,7 @@ std::int32_t hfs_plus_volume::check(std::uint32_t& error_count)
                 }
             }
 
-            if (walked < k_max_walk)
+            if (walked < max_walk)
             {
                 if (files != m_vh.file_count)
                 {
@@ -290,15 +353,7 @@ std::int32_t hfs_plus_volume::check(std::uint32_t& error_count)
             }
             else
             {
-                // P2-5: the walk was capped before visiting every
-                // catalog record, so `files`/`folders` are partial
-                // counts -- comparing them against the volume
-                // header's true totals would be meaningless (a
-                // spurious match is as likely as a spurious
-                // mismatch). Report the check as incomplete rather
-                // than silently returning k_fs_ok on a volume whose
-                // catalog might actually be inconsistent with its
-                // header.
+                // Walk exceeded cycle-guard bound; report inconsistency.
                 note_error(error_count);
             }
         }
@@ -312,14 +367,17 @@ std::int32_t hfs_plus_volume::check(std::uint32_t& error_count)
         {
             std::uint32_t node_num = ah.first_leaf;
             std::uint16_t rec_idx = 0;
-            std::uint32_t walked = 0;
-            constexpr std::uint32_t k_max_attr_walk = 4096;
+            std::uint64_t walked = 0;
+            const std::uint64_t max_attr_walk =
+                std::min<std::uint64_t>(static_cast<std::uint64_t>(ah.leaf_records) + 1024u,
+                                        static_cast<std::uint64_t>(ah.total_nodes) * 255u + 1024u);
             if (m_attributes_tree.read_node(node_num) == k_fs_ok)
             {
                 for (;;)
                 {
-                    if (walked >= k_max_attr_walk)
+                    if (walked >= max_attr_walk)
                     {
+                        note_error(error_count);
                         break;
                     }
                     ++walked;
