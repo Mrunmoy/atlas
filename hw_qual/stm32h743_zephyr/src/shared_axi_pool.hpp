@@ -71,9 +71,17 @@ union shared_axi_pool
     struct phase3_mem
     {
         alignas(32) std::array<uint8_t, k_daq_ring_bytes> daq_ring{};
-        alignas(8) std::array<uint8_t, k_phase3_sink_bytes> lfs_backing{};
-        alignas(alignof(atlas::littlefs::littlefs_volume))
-            std::array<uint8_t, sizeof(atlas::littlefs::littlefs_volume)> lfs_vol_mem{};
+        alignas(32) std::array<uint8_t, 16U * 1024U> sd_stage_buf{};
+        union sink_vol_mem
+        {
+            alignas(alignof(
+                atlas::fat::fat_volume)) std::array<uint8_t, sizeof(atlas::fat::fat_volume)> fat;
+            alignas(alignof(atlas::littlefs::littlefs_volume))
+                std::array<uint8_t, sizeof(atlas::littlefs::littlefs_volume)> lfs;
+
+            sink_vol_mem() noexcept {}
+            ~sink_vol_mem() noexcept {}
+        } vol;
 
         phase3_mem() noexcept {}
         ~phase3_mem() noexcept {}

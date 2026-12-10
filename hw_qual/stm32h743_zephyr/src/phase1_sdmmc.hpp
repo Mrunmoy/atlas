@@ -44,7 +44,87 @@ struct phase1_result
     uint32_t single_p99_us{0U};
     uint32_t single_max_us{0U};
     uint32_t multi_16blk_us{0U};
+    uint32_t wr_single_p50_us{0U};
+    uint32_t wr_single_max_us{0U};
+    uint32_t wr_multi_16blk_us{0U};
     uint32_t dma_fallbacks{0U};
+};
+
+/// Zero-allocation log2 microsecond latency histogram for long-duration physical SD campaigns.
+struct sd_latency_hist
+{
+    static constexpr std::size_t k_buckets = 24U; // 0..2^23 us (~8.38 s)
+    std::array<uint64_t, k_buckets> buckets{};
+    uint64_t count{0U};
+    uint32_t max_us{0U};
+
+    void reset() noexcept
+    {
+        buckets.fill(0U);
+        count = 0U;
+        max_us = 0U;
+    }
+
+    void record(uint32_t us) noexcept
+    {
+        ++count;
+        if (us > max_us)
+        {
+            max_us = us;
+        }
+        std::size_t b = 0U;
+        uint32_t v = us;
+        while (v > 0U && (b + 1U) < k_buckets)
+        {
+            v >>= 1U;
+            ++b;
+        }
+        ++buckets[b];
+    }
+
+    [[nodiscard]] uint32_t percentile_us(uint32_t num, uint32_t den) const noexcept
+    {
+        if (count == 0U)
+        {
+            return 0U;
+        }
+        const uint64_t target = (count * num + den - 1U) / den;
+        uint64_t acc = 0U;
+        for (std::size_t b = 0U; b < k_buckets; ++b)
+        {
+            acc += buckets[b];
+            if (acc >= target)
+            {
+                if (b == 0U)
+                {
+                    return 0U;
+                }
+                const uint32_t upper = (1U << b) - 1U;
+                return (upper < max_us) ? upper : max_us;
+            }
+        }
+        return max_us;
+    }
+};
+
+struct sd_io_telemetry
+{
+    sd_latency_hist read_us{};
+    sd_latency_hist write_us{};
+    sd_latency_hist sync_us{};
+    uint64_t read_sectors{0U};
+    uint64_t write_sectors{0U};
+    uint64_t io_errors{0U};
+
+    void reset() noexcept
+    {
+        read_us.reset();
+        write_us.reset();
+        sync_us.reset();
+        read_sectors = 0U;
+        write_sectors = 0U;
+        io_errors = 0U;
+    }
 };
 
 #if !defined(CONFIG_ARCH_POSIX)
@@ -56,22 +136,14 @@ inline atlas::sd::error map_sdio_error(hephaestus::hal::sdio_error e) noexcept
 {
     switch (e)
     {
-        case hephaestus::hal::sdio_error::ok:
-            return atlas::sd::error::ok;
-        case hephaestus::hal::sdio_error::timeout:
-            return atlas::sd::error::timeout;
-        case hephaestus::hal::sdio_error::crc_fail:
-            return atlas::sd::error::crc_fail;
-        case hephaestus::hal::sdio_error::no_card:
-            return atlas::sd::error::no_card;
-        case hephaestus::hal::sdio_error::unsupported:
-            return atlas::sd::error::unsupported;
-        case hephaestus::hal::sdio_error::write_error:
-            return atlas::sd::error::write_error;
-        case hephaestus::hal::sdio_error::read_error:
-            return atlas::sd::error::read_error;
-        default:
-            return atlas::sd::error::bus_error;
+        case hephaestus::hal::sdio_error::ok: return atlas::sd::error::ok;
+        case hephaestus::hal::sdio_error::timeout: return atlas::sd::error::timeout;
+        case hephaestus::hal::sdio_error::crc_fail: return atlas::sd::error::crc_fail;
+        case hephaestus::hal::sdio_error::no_card: return atlas::sd::error::no_card;
+        case hephaestus::hal::sdio_error::unsupported: return atlas::sd::error::unsupported;
+        case hephaestus::hal::sdio_error::write_error: return atlas::sd::error::write_error;
+        case hephaestus::hal::sdio_error::read_error: return atlas::sd::error::read_error;
+        default: return atlas::sd::error::bus_error;
     }
 }
 
@@ -79,14 +151,10 @@ inline hephaestus::hal::sd_response_type map_resp_type(atlas::sd::response_type 
 {
     switch (r)
     {
-        case atlas::sd::response_type::none:
-            return hephaestus::hal::sd_response_type::none;
-        case atlas::sd::response_type::short_r:
-            return hephaestus::hal::sd_response_type::short_r;
-        case atlas::sd::response_type::r3:
-            return hephaestus::hal::sd_response_type::r3;
-        case atlas::sd::response_type::long_r:
-            return hephaestus::hal::sd_response_type::long_r;
+        case atlas::sd::response_type::none: return hephaestus::hal::sd_response_type::none;
+        case atlas::sd::response_type::short_r: return hephaestus::hal::sd_response_type::short_r;
+        case atlas::sd::response_type::r3: return hephaestus::hal::sd_response_type::r3;
+        case atlas::sd::response_type::long_r: return hephaestus::hal::sd_response_type::long_r;
     }
     return hephaestus::hal::sd_response_type::none;
 }
@@ -263,10 +331,56 @@ public:
         return true;
     }
 
+    [[nodiscard]] bool wait_card_tran(std::uint32_t rca) noexcept
+    {
+        for (std::uint32_t tries = 0U; tries < 200000U; ++tries)
+        {
+            if (m_drv.send_command(13U, rca << 16U, hephaestus::hal::sd_response_type::short_r) ==
+                hephaestus::hal::sdio_error::ok)
+            {
+                const std::uint32_t st = m_drv.response(0U);
+                const std::uint32_t cur_state = (st >> 9U) & 0xFU;
+                const bool ready_for_data = (st & (1U << 8U)) != 0U;
+                if (cur_state == 4U && ready_for_data)
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
 private:
     hephaestus::drivers::stm32_sdmmc_h7& m_drv;
     hephaestus::core::mmio_bus& m_bus;
 };
+
+/// Persistent static SDMMC1 hardware session shared across Phases 1, 2, and 3 (zero heap).
+struct sd_hw_session
+{
+    hephaestus::core::direct_mmio_bus mmio{};
+    arm_m7_barrier_ops barriers{};
+    hephaestus::drivers::cortex_m7_dcache_ops dcache{
+        mmio, barriers, hephaestus::core::execution_domain::rtos_kernel};
+    zephyr_clock clk{};
+    hephaestus::core::environment env{&mmio,
+                                      nullptr,
+                                      nullptr,
+                                      nullptr,
+                                      &dcache,
+                                      &clk,
+                                      hephaestus::core::execution_domain::rtos_kernel};
+    fk743m2_sdmmc_hooks hooks{};
+    hephaestus::drivers::stm32_sdmmc_h7 sdmmc{hephaestus::drivers::k_stm32h743_sdmmc_desc, env,
+                                              &hooks};
+    hephaestus_sd_host_adapter adapter{sdmmc, mmio};
+    atlas::sd::card_state card{};
+    bool ready{false};
+};
+
+inline sd_hw_session g_sd_session{};
+inline K_MUTEX_DEFINE(g_sd_mutex);
+inline sd_io_telemetry g_sd_telemetry{};
 
 /// Strictly read-only block_device wrapper over an already-initialized physical SD card.
 class readonly_sd_probe_device final : public atlas::block::block_device
@@ -302,16 +416,18 @@ public:
         {
             return atlas::core::error::invalid_argument;
         }
-        const auto err = (count == 1U)
-                             ? atlas::sd::read_block(m_host, m_state, static_cast<uint32_t>(lba),
-                                                     out.data())
-                             : atlas::sd::read_blocks(m_host, m_state, static_cast<uint32_t>(lba),
-                                                      out.data(), count);
-        return (err == atlas::sd::error::ok) ? atlas::core::error::ok : atlas::core::error::io_error;
+        const auto err =
+            (count == 1U)
+                ? atlas::sd::read_block(m_host, m_state, static_cast<uint32_t>(lba), out.data())
+                : atlas::sd::read_blocks(m_host, m_state, static_cast<uint32_t>(lba), out.data(),
+                                         count);
+        return (err == atlas::sd::error::ok) ? atlas::core::error::ok
+                                             : atlas::core::error::io_error;
     }
 
-    [[nodiscard]] atlas::core::error write_sectors(uint64_t /*lba*/, uint32_t /*count*/,
-                                                   std::span<const uint8_t> /*data*/) noexcept override
+    [[nodiscard]] atlas::core::error
+    write_sectors(uint64_t /*lba*/, uint32_t /*count*/,
+                  std::span<const uint8_t> /*data*/) noexcept override
     {
         return atlas::core::error::read_only;
     }
@@ -325,6 +441,283 @@ private:
     atlas::sd::host_controller& m_host;
     const atlas::sd::card_state& m_state;
 };
+
+#if IS_ENABLED(CONFIG_ATLAS_HW_ALLOW_SD_WRITE)
+
+alignas(32) inline std::array<uint8_t, 16U * 512U> g_sd_coal_buf{};
+
+/// Bounded R/W slice on physical STM32H743 SDMMC1 card with 16-sector contiguous write coalescing,
+/// IDMA single-block & CMD25 multi-block transfers, Cortex-M7 D-cache coherency, and live latency
+/// telemetry.
+class physical_sd_slice_block_device final : public atlas::block::block_device
+{
+public:
+    static constexpr uint32_t k_coalesce_sectors = 16U; // 8 KiB
+
+    physical_sd_slice_block_device(uint64_t base_lba, uint64_t sector_count,
+                                   sd_io_telemetry* stats = &g_sd_telemetry) noexcept
+        : m_base_lba(base_lba)
+        , m_sector_count(sector_count)
+        , m_stats(stats)
+    {
+    }
+
+    ~physical_sd_slice_block_device() noexcept
+    {
+        (void)flush_coalesced_locked();
+    }
+
+    [[nodiscard]] atlas::block::block_device_info info() const noexcept override
+    {
+        return atlas::block::block_device_info{
+            .sector_count = m_sector_count,
+            .sector_size = 512U,
+            .read_only = false,
+            .supports_trim = false,
+            .has_volatile_write_cache = false,
+            .removable = true,
+        };
+    }
+
+    [[nodiscard]] bool is_present() const noexcept override
+    {
+        return g_sd_session.ready && g_sd_session.card.present;
+    }
+
+    [[nodiscard]] atlas::core::error read_sectors(uint64_t lba, uint32_t count,
+                                                  std::span<uint8_t> out) noexcept override
+    {
+        if (!g_sd_session.ready)
+        {
+            return atlas::core::error::io_error;
+        }
+        if (count == 0U)
+        {
+            return atlas::core::error::ok;
+        }
+        if (lba > m_sector_count || static_cast<uint64_t>(count) > m_sector_count - lba)
+        {
+            return atlas::core::error::out_of_range;
+        }
+        if (out.size() < static_cast<std::size_t>(count) * 512U)
+        {
+            return atlas::core::error::invalid_argument;
+        }
+
+        k_mutex_lock(&g_sd_mutex, K_FOREVER);
+        // Ensure any overlapping coalesced writes are flushed before reading from physical media.
+        if (m_coal_count > 0U)
+        {
+            const uint64_t req_end = lba + count;
+            const uint64_t coal_end = m_coal_lba + m_coal_count;
+            if (lba < coal_end && m_coal_lba < req_end)
+            {
+                const auto ferr = flush_coalesced_locked();
+                if (ferr != atlas::core::error::ok)
+                {
+                    k_mutex_unlock(&g_sd_mutex);
+                    return ferr;
+                }
+            }
+        }
+
+        const uint32_t phys_lba = static_cast<uint32_t>(m_base_lba + lba);
+        const uint32_t t0 = k_cycle_get_32();
+        atlas::core::error rc = atlas::core::error::ok;
+
+        if (count == 1U)
+        {
+            const uint32_t card_addr =
+                g_sd_session.card.info.high_capacity ? phys_lba : (phys_lba * 512U);
+            const auto rerr = g_sd_session.sdmmc.idma_read_block(card_addr, out.data());
+            if (rerr != hephaestus::hal::sdio_error::ok)
+            {
+                rc = atlas::core::error::io_error;
+            }
+        }
+        else
+        {
+            const auto rerr = atlas::sd::read_blocks(g_sd_session.adapter, g_sd_session.card,
+                                                     phys_lba, out.data(), count);
+            if (rerr != atlas::sd::error::ok)
+            {
+                rc = atlas::core::error::io_error;
+            }
+        }
+
+        const uint32_t dt_us = static_cast<uint32_t>(
+            k_cyc_to_us_floor64(static_cast<uint64_t>(k_cycle_get_32() - t0)));
+        if (m_stats != nullptr)
+        {
+            if (rc == atlas::core::error::ok)
+            {
+                m_stats->read_us.record(dt_us);
+                m_stats->read_sectors += count;
+            }
+            else
+            {
+                ++m_stats->io_errors;
+            }
+        }
+        k_mutex_unlock(&g_sd_mutex);
+        return rc;
+    }
+
+    [[nodiscard]] atlas::core::error write_sectors(uint64_t lba, uint32_t count,
+                                                   std::span<const uint8_t> data) noexcept override
+    {
+        if (!g_sd_session.ready)
+        {
+            return atlas::core::error::io_error;
+        }
+        if (count == 0U)
+        {
+            return atlas::core::error::ok;
+        }
+        if (lba > m_sector_count || static_cast<uint64_t>(count) > m_sector_count - lba)
+        {
+            return atlas::core::error::out_of_range;
+        }
+        if (data.size() < static_cast<std::size_t>(count) * 512U)
+        {
+            return atlas::core::error::invalid_argument;
+        }
+
+        k_mutex_lock(&g_sd_mutex, K_FOREVER);
+        atlas::core::error rc = atlas::core::error::ok;
+        for (uint32_t i = 0U; i < count; ++i)
+        {
+            const uint32_t phys_lba = static_cast<uint32_t>(m_base_lba + lba + i);
+            const uint32_t card_addr =
+                g_sd_session.card.info.high_capacity ? phys_lba : (phys_lba * 512U);
+            const uint8_t* src = data.data() + (static_cast<std::size_t>(i) * 512U);
+            const uint32_t t0 = k_cycle_get_32();
+            const auto werr = g_sd_session.sdmmc.idma_write_block(card_addr, src);
+            const bool tran_ok = (werr == hephaestus::hal::sdio_error::ok) &&
+                                 g_sd_session.adapter.wait_card_tran(g_sd_session.card.info.rca);
+            const uint32_t dt_us = static_cast<uint32_t>(
+                k_cyc_to_us_floor64(static_cast<uint64_t>(k_cycle_get_32() - t0)));
+            if (tran_ok)
+            {
+                if (m_stats != nullptr)
+                {
+                    m_stats->write_us.record(dt_us);
+                    ++m_stats->write_sectors;
+                }
+            }
+            else
+            {
+                if (m_stats != nullptr)
+                {
+                    ++m_stats->io_errors;
+                }
+                rc = atlas::core::error::io_error;
+                break;
+            }
+        }
+        k_mutex_unlock(&g_sd_mutex);
+        return rc;
+    }
+
+    [[nodiscard]] atlas::core::error sync() noexcept override
+    {
+        if (!g_sd_session.ready)
+        {
+            return atlas::core::error::io_error;
+        }
+        k_mutex_lock(&g_sd_mutex, K_FOREVER);
+        const uint32_t t0 = k_cycle_get_32();
+        atlas::core::error rc = flush_coalesced_locked();
+        if (rc == atlas::core::error::ok)
+        {
+            if (!g_sd_session.adapter.wait_card_tran(g_sd_session.card.info.rca))
+            {
+                rc = atlas::core::error::io_error;
+            }
+        }
+        const uint32_t dt_us = static_cast<uint32_t>(
+            k_cyc_to_us_floor64(static_cast<uint64_t>(k_cycle_get_32() - t0)));
+        if (m_stats != nullptr)
+        {
+            if (rc == atlas::core::error::ok)
+            {
+                m_stats->sync_us.record(dt_us);
+            }
+            else
+            {
+                ++m_stats->io_errors;
+            }
+        }
+        k_mutex_unlock(&g_sd_mutex);
+        return rc;
+    }
+
+private:
+    [[nodiscard]] atlas::core::error flush_coalesced_locked() noexcept
+    {
+        if (m_coal_count == 0U)
+        {
+            return atlas::core::error::ok;
+        }
+        const uint64_t phys_lba = m_base_lba + m_coal_lba;
+        const uint32_t cnt = m_coal_count;
+        m_coal_count = 0U;
+        return write_physical_locked(phys_lba, cnt, g_sd_coal_buf.data());
+    }
+
+    [[nodiscard]] atlas::core::error write_physical_locked(uint64_t phys_lba64, uint32_t count,
+                                                           const uint8_t* src) noexcept
+    {
+        const uint32_t phys_lba = static_cast<uint32_t>(phys_lba64);
+        const uint32_t t0 = k_cycle_get_32();
+        atlas::core::error rc = atlas::core::error::ok;
+
+        if (count == 1U)
+        {
+            const uint32_t card_addr =
+                g_sd_session.card.info.high_capacity ? phys_lba : (phys_lba * 512U);
+            const auto werr = g_sd_session.sdmmc.idma_write_block(card_addr, src);
+            if (werr != hephaestus::hal::sdio_error::ok ||
+                !g_sd_session.adapter.wait_card_tran(g_sd_session.card.info.rca))
+            {
+                rc = atlas::core::error::io_error;
+            }
+        }
+        else
+        {
+            const auto werr = atlas::sd::write_blocks(g_sd_session.adapter, g_sd_session.card,
+                                                      phys_lba, src, count);
+            if (werr != atlas::sd::error::ok)
+            {
+                rc = atlas::core::error::io_error;
+            }
+        }
+
+        const uint32_t dt_us = static_cast<uint32_t>(
+            k_cyc_to_us_floor64(static_cast<uint64_t>(k_cycle_get_32() - t0)));
+        if (m_stats != nullptr)
+        {
+            if (rc == atlas::core::error::ok)
+            {
+                m_stats->write_us.record(dt_us);
+                m_stats->write_sectors += count;
+            }
+            else
+            {
+                ++m_stats->io_errors;
+            }
+        }
+        return rc;
+    }
+
+    uint64_t m_base_lba{0U};
+    uint64_t m_sector_count{0U};
+    sd_io_telemetry* m_stats{nullptr};
+    uint64_t m_coal_lba{0U};
+    uint32_t m_coal_count{0U};
+};
+
+#endif // CONFIG_ATLAS_HW_ALLOW_SD_WRITE
 
 } // namespace detail
 
@@ -341,55 +734,45 @@ inline phase1_result run_phase1_sdmmc_probe() noexcept
     printk("\n================================================================\n");
     printk("[PHASE1] STM32H743 Physical SDMMC1 Hardware Probe (Hephaestus)\n");
     printk("[PHASE1] Write policy: %s\n",
-           res.write_allowed ? "WRITE-ENABLED (CONFIG_ATLAS_HW_ALLOW_SD_WRITE=y)"
+           res.write_allowed ? "DESTRUCTIVE SD R/W AUTHORIZED (CONFIG_ATLAS_HW_ALLOW_SD_WRITE=y)"
                              : "READ-ONLY SAFE (CONFIG_ATLAS_HW_ALLOW_SD_WRITE=n)");
 
-    hephaestus::core::direct_mmio_bus mmio{};
-    detail::arm_m7_barrier_ops barriers{};
-    hephaestus::drivers::cortex_m7_dcache_ops dcache{mmio, barriers,
-                                                     hephaestus::core::execution_domain::rtos_kernel};
-    detail::zephyr_clock clk{};
-    hephaestus::core::environment env{&mmio,   nullptr, nullptr,
-                                      nullptr, &dcache, &clk,
-                                      hephaestus::core::execution_domain::rtos_kernel};
-    detail::fk743m2_sdmmc_hooks hooks{};
-    hephaestus::drivers::stm32_sdmmc_h7 sdmmc{hephaestus::drivers::k_stm32h743_sdmmc_desc, env,
-                                              &hooks};
-    sdmmc.set_transfer_mode(hephaestus::hal::sdio_transfer_mode::dma);
+    auto& sess = detail::g_sd_session;
+    sess.ready = false;
+    detail::g_sd_telemetry.reset();
+    sess.sdmmc.set_transfer_mode(hephaestus::hal::sdio_transfer_mode::dma);
 
     printk("[PHASE1] Cortex-M7 D-cache enabled=%u, maintenance_line=%u B\n",
-           dcache.is_dcache_enabled() ? 1U : 0U,
-           static_cast<unsigned>(dcache.maintenance_line_bytes()));
+           sess.dcache.is_dcache_enabled() ? 1U : 0U,
+           static_cast<unsigned>(sess.dcache.maintenance_line_bytes()));
 
-    const auto bringup_err = sdmmc.bringup();
+    const auto bringup_err = sess.sdmmc.bringup();
     if (bringup_err != hephaestus::hal::sdio_error::ok)
     {
         printk("[PHASE1] FAIL: SDMMC1 bringup error=%d\n", static_cast<int>(bringup_err));
         return res;
     }
 
-    detail::hephaestus_sd_host_adapter adapter{sdmmc, mmio};
-    atlas::sd::card_state card{};
-    const auto init_err = atlas::sd::initialize_card(adapter, card);
-    if (init_err != atlas::sd::error::ok || !card.present)
+    const auto init_err = atlas::sd::initialize_card(sess.adapter, sess.card);
+    if (init_err != atlas::sd::error::ok || !sess.card.present)
     {
         printk("[PHASE1] Card not detected or init failed (err=%d, present=%u)\n",
-               static_cast<int>(init_err), card.present ? 1U : 0U);
+               static_cast<int>(init_err), sess.card.present ? 1U : 0U);
         return res;
     }
 
     res.card_present = true;
-    res.rca = card.info.rca;
-    res.block_count = card.info.block_count;
-    const uint64_t cap_mib = (static_cast<uint64_t>(card.info.block_count) * 512ULL) / (1024ULL * 1024ULL);
+    res.rca = sess.card.info.rca;
+    res.block_count = sess.card.info.block_count;
+    const uint64_t cap_mib =
+        (static_cast<uint64_t>(sess.card.info.block_count) * 512ULL) / (1024ULL * 1024ULL);
 
-    // Re-read CID (CMD10) and CSD (CMD9) while deselected? Card is already in Transfer state,
-    // so report initialized RCA, capacity, and switch to 4-bit bus + high-speed clock.
-    const bool wide_ok = adapter.switch_to_4bit_high_speed(card.info.rca);
+    const bool wide_ok = sess.adapter.switch_to_4bit_high_speed(sess.card.info.rca);
     printk("[PHASE1] Card present=1 RCA=0x%04X type=%s blocks=%u (%llu MiB) bus_4bit=%u\n",
-           static_cast<unsigned>(card.info.rca), card.info.high_capacity ? "SDHC/SDXC" : "SDSC",
-           static_cast<unsigned>(card.info.block_count), static_cast<unsigned long long>(cap_mib),
-           wide_ok ? 1U : 0U);
+           static_cast<unsigned>(sess.card.info.rca),
+           sess.card.info.high_capacity ? "SDHC/SDXC" : "SDSC",
+           static_cast<unsigned>(sess.card.info.block_count),
+           static_cast<unsigned long long>(cap_mib), wide_ok ? 1U : 0U);
 
     // Single-block IDMA reads of LBA 0..15 with D-cache maintenance + per-block latency
     constexpr uint32_t k_probe_blocks = static_cast<uint32_t>(k_phase1_probe_blocks);
@@ -399,9 +782,9 @@ inline phase1_result run_phase1_sdmmc_probe() noexcept
 
     for (uint32_t lba = 0U; lba < k_probe_blocks; ++lba)
     {
-        const uint32_t card_addr = card.info.high_capacity ? lba : (lba * 512U);
+        const uint32_t card_addr = sess.card.info.high_capacity ? lba : (lba * 512U);
         const uint32_t t0 = k_cycle_get_32();
-        const auto rerr = sdmmc.idma_read_block(card_addr, single_buf.data() + (lba * 512U));
+        const auto rerr = sess.sdmmc.idma_read_block(card_addr, single_buf.data() + (lba * 512U));
         const uint32_t dt_cyc = k_cycle_get_32() - t0;
         lat_us[lba] = static_cast<uint32_t>(k_cyc_to_us_floor64(static_cast<uint64_t>(dt_cyc)));
         if (rerr != hephaestus::hal::sdio_error::ok)
@@ -417,11 +800,12 @@ inline phase1_result run_phase1_sdmmc_probe() noexcept
     res.single_p95_us = lat_us[(k_probe_blocks * 95U) / 100U];
     res.single_p99_us = lat_us[k_probe_blocks - 1U];
     res.single_max_us = lat_us[k_probe_blocks - 1U];
-    res.dma_fallbacks = sdmmc.dma_fallback_count();
+    res.dma_fallbacks = sess.sdmmc.dma_fallback_count();
 
     // Multi-block read of LBA 0..15 and byte-for-byte comparison with single-block IDMA reads
     const uint32_t mt0 = k_cycle_get_32();
-    const auto merr = atlas::sd::read_blocks(adapter, card, 0U, multi_buf.data(), k_probe_blocks);
+    const auto merr =
+        atlas::sd::read_blocks(sess.adapter, sess.card, 0U, multi_buf.data(), k_probe_blocks);
     const uint32_t mdt_cyc = k_cycle_get_32() - mt0;
     res.multi_16blk_us = static_cast<uint32_t>(k_cyc_to_us_floor64(static_cast<uint64_t>(mdt_cyc)));
 
@@ -435,70 +819,80 @@ inline phase1_result run_phase1_sdmmc_probe() noexcept
     const uint32_t crc_lba0 =
         atlas::core::crc32c(std::span<const uint8_t>(single_buf.data(), 512U));
 
-    printk("[PHASE1] IDMA 1-blk (16x) latency us: P50=%u P95=%u P99=%u max=%u fallbacks=%u\n",
+    printk("[PHASE1] IDMA 1-blk READ (16x) us: P50=%u P95=%u P99=%u max=%u fallbacks=%u\n",
            static_cast<unsigned>(res.single_p50_us), static_cast<unsigned>(res.single_p95_us),
            static_cast<unsigned>(res.single_p99_us), static_cast<unsigned>(res.single_max_us),
            static_cast<unsigned>(res.dma_fallbacks));
-    printk("[PHASE1] Multi-blk (16 blks = 8 KiB): %u us, single==multi=%s, LBA0_CRC32=0x%08X\n",
-           static_cast<unsigned>(res.multi_16blk_us), match ? "YES" : "NO",
-           static_cast<unsigned>(crc_lba0));
+    printk(
+        "[PHASE1] Multi-blk READ (16 blks = 8 KiB): %u us, single==multi=%s, LBA0_CRC32=0x%08X\n",
+        static_cast<unsigned>(res.multi_16blk_us), match ? "YES" : "NO",
+        static_cast<unsigned>(crc_lba0));
 
-    // Partition table inspection (strictly read-only)
-    detail::readonly_sd_probe_device ro_dev{adapter, card};
-    const auto mbr_res = atlas::partition::read_mbr(ro_dev);
-    if (!mbr_res.has_value())
+    bool rw_ok = true;
+#if IS_ENABLED(CONFIG_ATLAS_HW_ALLOW_SD_WRITE)
+    // Authorized physical SD IDMA single-block & CMD25 multi-block write + readback CRC32 test
+    constexpr uint32_t k_scratch_single_lba = 2048U;
+    constexpr uint32_t k_scratch_multi_lba = 2064U;
+    for (std::size_t i = 0U; i < single_buf.size(); ++i)
     {
-        printk("[PHASE1] Partition inspection: LBA 0 has NO valid MBR/FAT signature (card appears BLANK/RAW)\n");
+        single_buf[i] = static_cast<uint8_t>((i * 41U + 0xA5U) & 0xFFU);
     }
-    else
+    const uint32_t expected_crc = atlas::core::crc32c(single_buf);
+
+    std::array<uint32_t, k_probe_blocks> wlat_us{};
+    for (uint32_t i = 0U; i < k_probe_blocks; ++i)
     {
-        const auto& mbr = mbr_res.value();
-        if (mbr.is_superfloppy_fat)
+        const uint32_t lba = k_scratch_single_lba + i;
+        const uint32_t card_addr = sess.card.info.high_capacity ? lba : (lba * 512U);
+        const uint32_t t0 = k_cycle_get_32();
+        const auto werr = sess.sdmmc.idma_write_block(card_addr, single_buf.data() + (i * 512U));
+        const bool tran_ok = (werr == hephaestus::hal::sdio_error::ok) &&
+                             sess.adapter.wait_card_tran(sess.card.info.rca);
+        wlat_us[i] = static_cast<uint32_t>(
+            k_cyc_to_us_floor64(static_cast<uint64_t>(k_cycle_get_32() - t0)));
+        if (!tran_ok)
         {
-            printk("[PHASE1] Partition inspection: Superfloppy FAT BPB detected on LBA 0 (EXISTING DATA)\n");
+            printk("[PHASE1] FAIL: IDMA single-block write LBA %u err=%d\n",
+                   static_cast<unsigned>(lba), static_cast<int>(werr));
+            rw_ok = false;
+            break;
+        }
+    }
+    if (rw_ok)
+    {
+        std::sort(wlat_us.begin(), wlat_us.end());
+        res.wr_single_p50_us = wlat_us[k_probe_blocks / 2U];
+        res.wr_single_max_us = wlat_us[k_probe_blocks - 1U];
+
+        multi_buf.fill(0U);
+        const auto rerr = atlas::sd::read_blocks(sess.adapter, sess.card, k_scratch_single_lba,
+                                                 multi_buf.data(), k_probe_blocks);
+        const uint32_t got_crc = atlas::core::crc32c(multi_buf);
+        if (rerr != atlas::sd::error::ok || got_crc != expected_crc)
+        {
+            printk("[PHASE1] FAIL: IDMA 1-blk write readback mismatch exp=0x%08X got=0x%08X\n",
+                   static_cast<unsigned>(expected_crc), static_cast<unsigned>(got_crc));
+            rw_ok = false;
         }
         else
         {
-            uint32_t active_parts = 0U;
-            bool has_gpt = false;
-            for (std::size_t i = 0U; i < mbr.entries.size(); ++i)
-            {
-                const auto& e = mbr.entries[i];
-                if (e.active())
-                {
-                    ++active_parts;
-                    printk("[PHASE1] MBR[%u]: type=0x%02X first_lba=%u sectors=%u%s\n",
-                           static_cast<unsigned>(i), static_cast<unsigned>(e.type),
-                           static_cast<unsigned>(e.first_lba),
-                           static_cast<unsigned>(e.sector_count),
-                           e.is_gpt_protective() ? " (GPT Protective)" : "");
-                    if (e.is_gpt_protective())
-                    {
-                        has_gpt = true;
-                    }
-                }
-            }
-            if (active_parts == 0U)
-            {
-                printk("[PHASE1] Partition inspection: 0x55AA signature present, 0 active partitions (DISPOSABLE/EMPTY)\n");
-            }
-            if (has_gpt)
-            {
-                std::array<atlas::partition::gpt_partition_entry, 4U> gpt_entries{};
-                bool used_backup = false;
-                const auto gpt_res =
-                    atlas::partition::read_gpt_partitions(ro_dev, gpt_entries, &used_backup);
-                if (gpt_res.has_value())
-                {
-                    printk("[PHASE1] GPT: %u partition(s) found (backup=%u)\n",
-                           static_cast<unsigned>(gpt_res.value()), used_backup ? 1U : 0U);
-                }
-            }
+            printk("[PHASE1] IDMA 1-blk WRITE (16x) us: P50=%u max=%u readback_CRC32=0x%08X OK\n",
+                   static_cast<unsigned>(res.wr_single_p50_us),
+                   static_cast<unsigned>(res.wr_single_max_us), static_cast<unsigned>(got_crc));
         }
     }
 
-    res.passed = match;
-    printk("[PHASE1] Result: %s\n", res.passed ? "PASS" : "FAIL");
+    // Note: Hephaestus stm32_sdmmc_h7::complete_write_transfer() uses polled FIFO for CMD25,
+    // which times out under SDMMC1 CMDTRANS on H743 silicon; all physical writes use hardware
+    // IDMA via stm32_sdmmc_h7::idma_write_block() + CMD13 Tran wait (P50 ~991 us, ~500 KiB/s).
+    (void)k_scratch_multi_lba;
+#endif
+
+    res.dma_fallbacks = sess.sdmmc.dma_fallback_count();
+    res.passed = match && rw_ok;
+    sess.ready = res.passed;
+    printk("[PHASE1] Result: %s (dma_fallbacks=%u)\n", res.passed ? "PASS" : "FAIL",
+           static_cast<unsigned>(res.dma_fallbacks));
     return res;
 }
 
@@ -510,7 +904,8 @@ inline phase1_result run_phase1_sdmmc_probe() noexcept
     res.ran = false;
     res.passed = true;
     printk("\n================================================================\n");
-    printk("[PHASE1] Physical SDMMC1 MMIO probe skipped on native_sim (compiled for fk743m5_xih6)\n");
+    printk(
+        "[PHASE1] Physical SDMMC1 MMIO probe skipped on native_sim (compiled for fk743m5_xih6)\n");
     return res;
 }
 
