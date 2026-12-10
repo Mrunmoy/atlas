@@ -1,0 +1,45 @@
+/*
+ * SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Mrunmoy <mrunmoy@gmail.com>
+ *
+ * FK743M2 board overlay on top of fk743m5_xih6:
+ *  - USART1 (PA9 TX / PA10 RX @ 115200 8N1) for qualification console
+ *  - SDMMC1 (PC8..PC12, PD2 AF12) owned directly by Hephaestus stm32_sdmmc_h7
+ *  - Disable FK743M5-specific FMC SDRAM and QSPI NOR so FK743M2 boots cleanly
+ */
+
+/ {
+	chosen {
+		zephyr,console = &usart1;
+		zephyr,shell-uart = &usart1;
+		zephyr,sram = &sram0;
+		zephyr,flash = &flash0;
+	};
+};
+
+&usart1 {
+	pinctrl-0 = <&usart1_tx_pa9 &usart1_rx_pa10>;
+	pinctrl-names = "default";
+	current-speed = <115200>;
+	status = "okay";
+};
+
+/*
+ * SDMMC1 (0x52007000, PC8=D0, PC9=D1, PC10=D2, PC11=D3, PC12=CK, PD2=CMD, AF12)
+ * is driven directly by Hephaestus stm32_sdmmc_h7 + cortex_m7_dcache_ops.
+ * Keep Zephyr's st,stm32-sdmmc driver disabled to prevent register contention.
+ */
+&sdmmc1 {
+	pinctrl-0 = <&sdmmc1_d0_pc8 &sdmmc1_d1_pc9 &sdmmc1_d2_pc10
+		     &sdmmc1_d3_pc11 &sdmmc1_ck_pc12 &sdmmc1_cmd_pd2>;
+	pinctrl-names = "default";
+	status = "disabled";
+};
+
+&fmc {
+	status = "disabled";
+};
+
+&quadspi {
+	status = "disabled";
+};
