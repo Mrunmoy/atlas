@@ -28,7 +28,6 @@
 #include "atlas/partition/mbr.hpp"
 #include "atlas/sim/ram_block_device.hpp"
 #include "atlas/vfs/async_file_io.hpp"
-
 #include "hephaestus/hal/cache_a9.hpp"
 #include "hephaestus/hal/clock_us.hpp"
 #include "hephaestus/hal/platform_clock.hpp"
@@ -339,7 +338,8 @@ void print_latency_summary(std::string_view label, const latency_summary& s) noe
 
 // ── Static DDR arenas in .bss (zero heap!) ───────────────────────────────────
 
-// 264 MiB shared DDR ramdisk (covers FAT32 >= 65525 clusters at spc=8 per FATGEN103, plus all other FS & DAQ)
+// 264 MiB shared DDR ramdisk (covers FAT32 >= 65525 clusters at spc=8 per FATGEN103, plus all other
+// FS & DAQ)
 constexpr std::size_t k_ddr_disk_bytes = 264U * 1024U * 1024U;
 alignas(64) std::array<std::uint8_t, k_ddr_disk_bytes> g_ddr_disk{};
 
@@ -356,7 +356,8 @@ atlas::ext::ext_arena g_ext_arena{};
 // Static DAQ recorders (512-frame = 512 KiB primary ring + 8-frame undersized backpressure ring)
 constexpr std::size_t k_daq_frame_bytes = 1024U;
 constexpr std::size_t k_daq_ring_frames = 512U;
-using primary_daq_t = atlas::vfs::async_bare_metal_daq_recorder<k_daq_ring_frames, k_daq_frame_bytes>;
+using primary_daq_t =
+    atlas::vfs::async_bare_metal_daq_recorder<k_daq_ring_frames, k_daq_frame_bytes>;
 using small_daq_t = atlas::vfs::async_bare_metal_daq_recorder<8U, k_daq_frame_bytes>;
 std::optional<primary_daq_t> g_daq_recorder_opt{};
 std::optional<small_daq_t> g_small_daq_recorder_opt{};
@@ -486,8 +487,9 @@ public:
         return atlas::core::error::ok;
     }
 
-    [[nodiscard]] atlas::core::error write_sectors(std::uint64_t /*lba*/, std::uint32_t /*count*/,
-                                                   std::span<const std::uint8_t> /*data*/) noexcept override
+    [[nodiscard]] atlas::core::error
+    write_sectors(std::uint64_t /*lba*/, std::uint32_t /*count*/,
+                  std::span<const std::uint8_t> /*data*/) noexcept override
     {
         // Strictly read-only hardware probe adapter.
         return atlas::core::error::read_only;
@@ -519,8 +521,7 @@ void print_cid(const std::array<std::uint32_t, 4U>& cid) noexcept
         }
     }
     const std::uint8_t prv = static_cast<std::uint8_t>((cid[2U] >> 24U) & 0xFFU);
-    const std::uint32_t psn =
-        ((cid[2U] & 0x00FFFFFFU) << 8U) | ((cid[3U] >> 24U) & 0xFFU);
+    const std::uint32_t psn = ((cid[2U] & 0x00FFFFFFU) << 8U) | ((cid[3U] >> 24U) & 0xFFU);
 
     u_str("[PHASE1] CID: MID=0x");
     u_hex(mid, 2U);
@@ -544,9 +545,8 @@ void print_cid(const std::array<std::uint32_t, 4U>& cid) noexcept
     if (csd_ver == 1U)
     {
         // CSD v2.0 (SDHC/SDXC): C_SIZE in bits [69:48]
-        const std::uint64_t c_size =
-            (static_cast<std::uint64_t>(csd[1U] & 0x3FU) << 16U) |
-            static_cast<std::uint64_t>((csd[2U] >> 16U) & 0xFFFFU);
+        const std::uint64_t c_size = (static_cast<std::uint64_t>(csd[1U] & 0x3FU) << 16U) |
+                                     static_cast<std::uint64_t>((csd[2U] >> 16U) & 0xFFFFU);
         return (c_size + 1ULL) * 1024ULL;
     }
     if (csd_ver == 0U)
@@ -555,8 +555,8 @@ void print_cid(const std::array<std::uint32_t, 4U>& cid) noexcept
         const std::uint32_t read_bl_len = (csd[1U] >> 16U) & 0xFU;
         const std::uint32_t c_size = ((csd[1U] & 0x3FFU) << 2U) | ((csd[2U] >> 30U) & 0x3U);
         const std::uint32_t c_size_mult = (csd[2U] >> 15U) & 0x7U;
-        const std::uint64_t bytes =
-            static_cast<std::uint64_t>(c_size + 1U) << (c_size_mult + 2U + read_bl_len);
+        const std::uint64_t bytes = static_cast<std::uint64_t>(c_size + 1U)
+                                    << (c_size_mult + 2U + read_bl_len);
         return bytes / k_sector_size;
     }
     return 0U;
@@ -565,11 +565,15 @@ void print_cid(const std::array<std::uint32_t, 4U>& cid) noexcept
 bool run_phase1_physical_sd() noexcept
 {
     u_ln("============================================================");
+#if ATLAS_HW_ALLOW_SD_WRITE
+    u_ln("[PHASE1] Physical Zynq SD0 SDHCI Hardware Probe (R/W AUTHORIZED)");
+#else
     u_ln("[PHASE1] Physical Zynq SD0 SDHCI Hardware Probe (READ-ONLY)");
+#endif
     u_ln("============================================================");
 
 #if ATLAS_HW_ALLOW_SD_WRITE
-    u_ln("[PHASE1] WARNING: ATLAS_HW_ALLOW_SD_WRITE=1 compiled in (not used by probe)");
+    u_ln("[PHASE1] Policy: DESTRUCTIVE SD WRITE AUTHORIZED (scratch LBA >= 8388608)");
 #else
     u_ln("[PHASE1] Policy: READ-ONLY SAFE (ATLAS_HW_ALLOW_SD_WRITE=0)");
 #endif
@@ -604,7 +608,8 @@ bool run_phase1_physical_sd() noexcept
     }
 
     // CMD8: SEND_IF_COND (2.7-3.6V, check pattern 0xAA)
-    const hal::sdio_error cmd8_rc = host.send_command(8U, 0x000001AAU, hal::sd_response_type::short_r);
+    const hal::sdio_error cmd8_rc =
+        host.send_command(8U, 0x000001AAU, hal::sd_response_type::short_r);
     const bool v2_card = (cmd8_rc == hal::sdio_error::ok) && ((host.response(0U) & 0xFFU) == 0xAAU);
     u_str("[PHASE1] CMD8 v2.0+: ");
     u_ln(v2_card ? "YES" : "NO (v1.x)");
@@ -640,9 +645,8 @@ bool run_phase1_physical_sd() noexcept
         u_ln("[PHASE1] CMD2 (CID) failed");
         return false;
     }
-    const std::array<std::uint32_t, 4U> cid = {
-        host.response(0U), host.response(1U), host.response(2U), host.response(3U)
-    };
+    const std::array<std::uint32_t, 4U> cid = {host.response(0U), host.response(1U),
+                                               host.response(2U), host.response(3U)};
     print_cid(cid);
 
     // CMD3: SEND_RELATIVE_ADDR
@@ -660,9 +664,8 @@ bool run_phase1_physical_sd() noexcept
         u_ln("[PHASE1] CMD9 (CSD) failed");
         return false;
     }
-    const std::array<std::uint32_t, 4U> csd = {
-        host.response(0U), host.response(1U), host.response(2U), host.response(3U)
-    };
+    const std::array<std::uint32_t, 4U> csd = {host.response(0U), host.response(1U),
+                                               host.response(2U), host.response(3U)};
     g_sd_state.block_count = decode_csd_blocks(csd);
 
     u_str("[PHASE1] Card: type=");
@@ -765,8 +768,8 @@ bool run_phase1_physical_sd() noexcept
         const std::uint64_t t_multi_start = now_us64();
         for (std::uint32_t b = 0U; b < bursts; ++b)
         {
-            const std::uint64_t lba = (static_cast<std::uint64_t>(b) * k_sd_multi_blocks) %
-                                      (max_start + 1ULL);
+            const std::uint64_t lba =
+                (static_cast<std::uint64_t>(b) * k_sd_multi_blocks) % (max_start + 1ULL);
             const auto pa = reinterpret_cast<std::uintptr_t>(g_sd_multi_buf.data());
             const std::uint32_t bytes = k_sd_multi_blocks * k_sector_size;
             hal::cache_invalidate_data(static_cast<std::uint32_t>(pa), bytes);
@@ -811,9 +814,9 @@ bool run_phase1_physical_sd() noexcept
         u_ln("[PHASE1] Failed to re-read LBA 0");
         return false;
     }
-    const std::uint16_t sig = static_cast<std::uint16_t>(
-        static_cast<std::uint16_t>(g_sd_single_buf[510U]) |
-        (static_cast<std::uint16_t>(g_sd_single_buf[511U]) << 8U));
+    const std::uint16_t sig =
+        static_cast<std::uint16_t>(static_cast<std::uint16_t>(g_sd_single_buf[510U]) |
+                                   (static_cast<std::uint16_t>(g_sd_single_buf[511U]) << 8U));
     u_str("[PHASE1] LBA 0 signature: 0x");
     u_hex(sig, 4U);
     u_ln(sig == 0xAA55U ? " (valid 0x55AA)" : " (no MBR/BPB signature)");
@@ -973,9 +976,8 @@ bool exercise_fs_crud(atlas::fs::filesystem_backend& fs, std::string_view label)
     std::size_t total_read = 0U;
     while (total_read < rx_buf.size())
     {
-        const auto rd = fs.read(
-            hr.value(),
-            std::span<std::uint8_t>(rx_buf.data() + total_read, rx_buf.size() - total_read));
+        const auto rd = fs.read(hr.value(), std::span<std::uint8_t>(rx_buf.data() + total_read,
+                                                                    rx_buf.size() - total_read));
         if (!rd.has_value() || rd.value() == 0U)
         {
             break;
@@ -997,8 +999,7 @@ bool exercise_fs_crud(atlas::fs::filesystem_backend& fs, std::string_view label)
 
     // Unlink, sync_volume, unmount
     if (fs.unlink("/daq/verified.bin") != atlas::core::error::ok ||
-        fs.sync_volume() != atlas::core::error::ok ||
-        fs.unmount() != atlas::core::error::ok)
+        fs.sync_volume() != atlas::core::error::ok || fs.unmount() != atlas::core::error::ok)
     {
         u_str("[PHASE2] ");
         u_str(label);
@@ -1060,8 +1061,9 @@ public:
         return m_inner.read_sectors(lba, count, out);
     }
 
-    [[nodiscard]] atlas::core::error write_sectors(std::uint64_t lba, std::uint32_t count,
-                                                   std::span<const std::uint8_t> data) noexcept override
+    [[nodiscard]] atlas::core::error
+    write_sectors(std::uint64_t lba, std::uint32_t count,
+                  std::span<const std::uint8_t> data) noexcept override
     {
         if (m_power_cut)
         {
@@ -1163,10 +1165,10 @@ bool test_ext4_jbd2_recovery() noexcept
 
         // Arm power cut immediately after JBD2 commit block sync, before home checkpoint.
         pcdev.arm_after_jbd2_commit();
-        const auto wc = vol.write(
-            hc.value(),
-            std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(k_commit.data()),
-                                          k_commit.size()));
+        const auto wc =
+            vol.write(hc.value(),
+                      std::span<const std::uint8_t>(
+                          reinterpret_cast<const std::uint8_t*>(k_commit.data()), k_commit.size()));
         if (wc.has_value() || wc.err() != core::error::io_error || !pcdev.power_was_cut() ||
             pcdev.commit_blocks_written() == 0U)
         {
@@ -1336,8 +1338,8 @@ bool run_phase2_seven_filesystems() noexcept
             std::span<std::uint8_t>(g_ddr_disk.data(), 4U * 1024U * 1024U));
         dev.zero_all();
         ext::ext_volume vol(dev, g_ext_arena);
-        const bool crud_ok = (vol.format_ext4(auth, true) == core::error::ok) &&
-                             exercise_fs_crud(vol, "ext4+JBD2");
+        const bool crud_ok =
+            (vol.format_ext4(auth, true) == core::error::ok) && exercise_fs_crud(vol, "ext4+JBD2");
         const bool jbd2_ok = test_ext4_jbd2_recovery();
         const bool ok = crud_ok && jbd2_ok;
         record_result("Phase2/ext4+JBD2", ok);
@@ -1346,6 +1348,255 @@ bool run_phase2_seven_filesystems() noexcept
 
     return all_ok;
 }
+
+#if ATLAS_HW_ALLOW_SD_WRITE
+
+// Bounded R/W slice on physical Zynq SDHCI SDMA at LBA >= 8,388,608 (4 GiB offset, outside MBR).
+class zynq_sd_rw_slice_block_device final : public atlas::block::block_device
+{
+public:
+    zynq_sd_rw_slice_block_device(std::uint64_t base_lba, std::uint64_t sector_count) noexcept
+        : m_base_lba(base_lba)
+        , m_sector_count(sector_count)
+    {
+    }
+
+    [[nodiscard]] atlas::block::block_device_info info() const noexcept override
+    {
+        return atlas::block::block_device_info{
+            .sector_count = m_sector_count,
+            .sector_size = k_sector_size,
+            .read_only = false,
+            .supports_trim = false,
+            .has_volatile_write_cache = false,
+            .removable = true,
+        };
+    }
+
+    [[nodiscard]] bool is_present() const noexcept override
+    {
+        return g_sd_state.initialized && hal::sdio_hw_card_inserted();
+    }
+
+    [[nodiscard]] atlas::core::error read_sectors(std::uint64_t lba, std::uint32_t count,
+                                                  std::span<std::uint8_t> out) noexcept override
+    {
+        if (!g_sd_state.initialized)
+        {
+            return atlas::core::error::io_error;
+        }
+        if (lba > m_sector_count || static_cast<std::uint64_t>(count) > m_sector_count - lba)
+        {
+            return atlas::core::error::out_of_range;
+        }
+        if (out.size() < static_cast<std::size_t>(count) * k_sector_size)
+        {
+            return atlas::core::error::invalid_argument;
+        }
+        for (std::uint32_t i = 0U; i < count; ++i)
+        {
+            const auto pa = reinterpret_cast<std::uintptr_t>(g_sd_single_buf.data());
+            hal::cache_invalidate_data(static_cast<std::uint32_t>(pa), k_sector_size);
+            const hal::sdio_error rc = hal::sdio_hw_idma_read_block(
+                sd_card_arg(m_base_lba + lba + i), g_sd_single_buf.data());
+            if (rc != hal::sdio_error::ok)
+            {
+                return atlas::core::error::io_error;
+            }
+            hal::cache_invalidate_data(static_cast<std::uint32_t>(pa), k_sector_size);
+            std::memcpy(out.data() + (static_cast<std::size_t>(i) * k_sector_size),
+                        g_sd_single_buf.data(), k_sector_size);
+        }
+        return atlas::core::error::ok;
+    }
+
+    [[nodiscard]] atlas::core::error
+    write_sectors(std::uint64_t lba, std::uint32_t count,
+                  std::span<const std::uint8_t> data) noexcept override
+    {
+        if (!g_sd_state.initialized)
+        {
+            return atlas::core::error::io_error;
+        }
+        if (lba > m_sector_count || static_cast<std::uint64_t>(count) > m_sector_count - lba)
+        {
+            return atlas::core::error::out_of_range;
+        }
+        if (data.size() < static_cast<std::size_t>(count) * k_sector_size)
+        {
+            return atlas::core::error::invalid_argument;
+        }
+        for (std::uint32_t i = 0U; i < count; ++i)
+        {
+            std::memcpy(g_sd_single_buf.data(),
+                        data.data() + (static_cast<std::size_t>(i) * k_sector_size), k_sector_size);
+            const auto pa = reinterpret_cast<std::uintptr_t>(g_sd_single_buf.data());
+            hal::cache_clean_data(static_cast<std::uint32_t>(pa), k_sector_size);
+            const hal::sdio_error rc = hal::sdio_hw_idma_write_block(
+                sd_card_arg(m_base_lba + lba + i), g_sd_single_buf.data());
+            if (rc != hal::sdio_error::ok)
+            {
+                return atlas::core::error::io_error;
+            }
+            if (!wait_card_tran())
+            {
+                return atlas::core::error::io_error;
+            }
+        }
+        return atlas::core::error::ok;
+    }
+
+    [[nodiscard]] atlas::core::error sync() noexcept override
+    {
+        return wait_card_tran() ? atlas::core::error::ok : atlas::core::error::io_error;
+    }
+
+private:
+    static bool wait_card_tran() noexcept
+    {
+        hal::sd_host& host = hal::sdio_hw_host();
+        for (std::uint32_t tries = 0U; tries < 50000U; ++tries)
+        {
+            if (host.send_command(13U, g_sd_state.rca << 16U, hal::sd_response_type::short_r) ==
+                hal::sdio_error::ok)
+            {
+                const std::uint32_t st = host.response(0U);
+                const std::uint32_t cur_state = (st >> 9U) & 0xFU;
+                const bool ready_for_data = (st & (1U << 8U)) != 0U;
+                if (cur_state == 4U && ready_for_data)
+                {
+                    return true;
+                }
+            }
+            if ((tries & 0x3FFU) == 0U)
+            {
+                hal::watchdog_feed();
+            }
+        }
+        return false;
+    }
+
+    std::uint64_t m_base_lba{0U};
+    std::uint64_t m_sector_count{0U};
+};
+
+bool run_phase1b_physical_sd_rw() noexcept
+{
+    using namespace atlas;
+    constexpr std::uint64_t k_sd_rw_base_lba = 8ULL * 1024ULL * 1024ULL; // 4 GiB offset
+    constexpr std::uint64_t k_sd_rw_sectors = 16384ULL;                  // 8 MiB scratch window
+
+    u_ln("============================================================");
+    u_ln("[PHASE1B] Physical SD SDMA Write + Native Atlas FS on Silicon");
+    u_ln("============================================================");
+
+    if (!g_sd_state.initialized || g_sd_state.block_count < (k_sd_rw_base_lba + k_sd_rw_sectors))
+    {
+        u_ln("[PHASE1B] SD not initialized or capacity < 4 GiB + 8 MiB");
+        return false;
+    }
+
+    // 1. 64-sector physical SDMA write latency benchmark + CRC32 readback
+    {
+        zynq_sd_rw_slice_block_device raw_dev(k_sd_rw_base_lba, k_sd_rw_sectors);
+        alignas(4) static std::array<std::uint8_t, k_sector_size> wbuf{};
+        alignas(4) static std::array<std::uint8_t, k_sector_size> rbuf{};
+        constexpr std::uint32_t k_iters = 64U;
+
+        g_sd_lat.reset();
+        const std::uint64_t t_wr_start = now_us64();
+        for (std::uint32_t i = 0U; i < k_iters; ++i)
+        {
+            for (std::size_t b = 0U; b < k_sector_size; ++b)
+            {
+                wbuf[b] = static_cast<std::uint8_t>((i * 53U + b * 17U + 0xA5U) & 0xFFU);
+            }
+            const std::uint64_t t0 = now_us64();
+            const core::error err = raw_dev.write_sectors(i, 1U, wbuf);
+            const std::uint64_t t1 = now_us64();
+            if (err != core::error::ok)
+            {
+                u_str("[PHASE1B] SDMA write failed at sector=");
+                u_u64(i);
+                u_ln();
+                return false;
+            }
+            g_sd_lat.record(static_cast<std::uint32_t>(t1 - t0));
+        }
+        const std::uint64_t t_wr_elapsed = now_us64() - t_wr_start;
+        print_latency_summary("[PHASE1B] SDMA 1-block WRITE (512B)", g_sd_lat.summarize());
+        u_str("[PHASE1B] SDMA 1-block WRITE throughput: ");
+        u_mib_per_sec(static_cast<std::uint64_t>(k_iters) * k_sector_size, t_wr_elapsed);
+        u_ln(" MiB/s");
+
+        for (std::uint32_t i = 0U; i < k_iters; ++i)
+        {
+            for (std::size_t b = 0U; b < k_sector_size; ++b)
+            {
+                wbuf[b] = static_cast<std::uint8_t>((i * 53U + b * 17U + 0xA5U) & 0xFFU);
+            }
+            rbuf.fill(0U);
+            if (raw_dev.read_sectors(i, 1U, rbuf) != core::error::ok ||
+                std::memcmp(wbuf.data(), rbuf.data(), k_sector_size) != 0)
+            {
+                u_str("[PHASE1B] SDMA write/readback mismatch at sector=");
+                u_u64(i);
+                u_ln();
+                ++g_integrity_violations;
+                return false;
+            }
+        }
+        u_ln("[PHASE1B] 64-sector physical SDMA write + readback verify OK");
+    }
+
+    // 2. Native Atlas filesystems directly on physical SD card via Zynq SDHCI SDMA
+    const auto auth = partition::destructive_authorization::authorize();
+    bool all_ok = true;
+
+    // 2a. LittleFS (512 KiB = 1024 sectors)
+    {
+        zynq_sd_rw_slice_block_device dev(k_sd_rw_base_lba, 1024ULL);
+        littlefs::littlefs_volume vol(dev);
+        const bool ok =
+            (vol.format(auth) == core::error::ok) && exercise_fs_crud(vol, "PhysicalSD/LittleFS");
+        record_result("Phase1b/PhysicalSD_LittleFS", ok);
+        all_ok = all_ok && ok;
+    }
+
+    // 2b. FAT16 (8 MiB = 16384 sectors)
+    {
+        zynq_sd_rw_slice_block_device dev(k_sd_rw_base_lba, 16384ULL);
+        fat::fat_volume vol(dev);
+        const bool ok =
+            (vol.format(auth) == core::error::ok) && exercise_fs_crud(vol, "PhysicalSD/FAT16");
+        record_result("Phase1b/PhysicalSD_FAT16", ok);
+        all_ok = all_ok && ok;
+    }
+
+    // 2c. exFAT (8 MiB = 16384 sectors)
+    {
+        zynq_sd_rw_slice_block_device dev(k_sd_rw_base_lba, 16384ULL);
+        exfat::exfat_volume vol(dev, get_exfat_arena());
+        const bool ok =
+            (vol.format(auth) == core::error::ok) && exercise_fs_crud(vol, "PhysicalSD/exFAT");
+        record_result("Phase1b/PhysicalSD_exFAT", ok);
+        all_ok = all_ok && ok;
+    }
+
+    // 2d. ext4 + JBD2 (4 MiB = 8192 sectors)
+    {
+        zynq_sd_rw_slice_block_device dev(k_sd_rw_base_lba, 8192ULL);
+        ext::ext_volume vol(dev, g_ext_arena);
+        const bool ok = (vol.format_ext4(auth, true) == core::error::ok) &&
+                        exercise_fs_crud(vol, "PhysicalSD/ext4+JBD2");
+        record_result("Phase1b/PhysicalSD_ext4_JBD2", ok);
+        all_ok = all_ok && ok;
+    }
+
+    return all_ok;
+}
+
+#endif // ATLAS_HW_ALLOW_SD_WRITE
 
 // ── Phase 3: Bare-Metal Async DAQ + Stall Resilience + Endurance Loop ────────
 
@@ -1401,9 +1652,9 @@ public:
         };
     }
 
-    [[nodiscard]] atlas::core::error submit_read(std::uint64_t lba, std::uint32_t count,
-                                                 std::span<std::uint8_t> out,
-                                                 atlas::block::async_io_token& out_token) noexcept override
+    [[nodiscard]] atlas::core::error
+    submit_read(std::uint64_t lba, std::uint32_t count, std::span<std::uint8_t> out,
+                atlas::block::async_io_token& out_token) noexcept override
     {
         if (m_active)
         {
@@ -1431,9 +1682,9 @@ public:
         return atlas::core::error::ok;
     }
 
-    [[nodiscard]] atlas::core::error submit_write(std::uint64_t lba, std::uint32_t count,
-                                                  std::span<const std::uint8_t> data,
-                                                  atlas::block::async_io_token& out_token) noexcept override
+    [[nodiscard]] atlas::core::error
+    submit_write(std::uint64_t lba, std::uint32_t count, std::span<const std::uint8_t> data,
+                 atlas::block::async_io_token& out_token) noexcept override
     {
         if (m_active)
         {
@@ -1461,7 +1712,8 @@ public:
         return atlas::core::error::ok;
     }
 
-    [[nodiscard]] atlas::core::error submit_sync(atlas::block::async_io_token& out_token) noexcept override
+    [[nodiscard]] atlas::core::error
+    submit_sync(atlas::block::async_io_token& out_token) noexcept override
     {
         if (m_active)
         {
@@ -1479,7 +1731,8 @@ public:
         return atlas::core::error::ok;
     }
 
-    [[nodiscard]] atlas::core::async_result poll(atlas::block::async_io_token token) noexcept override
+    [[nodiscard]] atlas::core::async_result
+    poll(atlas::block::async_io_token token) noexcept override
     {
         if (!m_active || token.id != m_token_id)
         {
@@ -1990,8 +2243,8 @@ bool run_endurance_soak(ddr_async_block_device& adev) noexcept
         {
             for (const std::uint32_t idx : {0U, 15U})
             {
-                if (reader.start_read(batch_offset + (static_cast<std::uint64_t>(idx) *
-                                                      k_daq_frame_bytes),
+                if (reader.start_read(batch_offset +
+                                          (static_cast<std::uint64_t>(idx) * k_daq_frame_bytes),
                                       verify_buf) == atlas::core::error::ok)
                 {
                     atlas::core::async_result r{};
@@ -2013,10 +2266,9 @@ bool run_endurance_soak(ddr_async_block_device& adev) noexcept
         {
             fs_payload[i] = static_cast<std::uint8_t>((ops + i * 29U) & 0xFFU);
         }
-        auto h = ext4_vol.open("/soak.dat", atlas::fs::open_flags::read |
-                                                atlas::fs::open_flags::write |
-                                                atlas::fs::open_flags::create |
-                                                atlas::fs::open_flags::truncate);
+        auto h = ext4_vol.open("/soak.dat",
+                               atlas::fs::open_flags::read | atlas::fs::open_flags::write |
+                                   atlas::fs::open_flags::create | atlas::fs::open_flags::truncate);
         if (h.has_value())
         {
             const auto wr = ext4_vol.write(h.value(), fs_payload);
@@ -2157,6 +2409,13 @@ int main()
     const bool p1 = run_phase1_physical_sd();
     record_result("Phase1/Zynq_SDHCI_RO_Probe", p1);
 
+#if ATLAS_HW_ALLOW_SD_WRITE
+    const bool p1b = p1 && run_phase1b_physical_sd_rw();
+    record_result("Phase1b/Physical_SD_RW_Summary", p1b);
+#else
+    const bool p1b = true;
+#endif
+
     const bool p2 = run_phase2_seven_filesystems();
     const bool p3 = run_phase3_async_daq_and_soak();
 
@@ -2168,7 +2427,7 @@ int main()
     u_str(" integrity_violations=");
     u_u64(g_integrity_violations);
     u_ln();
-    if (p1 && p2 && p3 && g_failed == 0U && g_integrity_violations == 0U)
+    if (p1 && p1b && p2 && p3 && g_failed == 0U && g_integrity_violations == 0U)
     {
         u_ln("[PYNQ-QUAL] ALL PASSED");
     }
