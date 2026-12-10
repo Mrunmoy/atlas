@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <cstring>
 #include <span>
+#include <string_view>
 
 namespace atlas::ext
 {
@@ -196,6 +197,28 @@ inline constexpr uint16_t k_extent_max_init_len = 32768U;
 inline constexpr std::size_t k_dir_entry_tail_size = 12U;
 inline constexpr std::size_t k_extent_tail_size = 4U;
 
+namespace sb_flags
+{
+inline constexpr uint32_t signed_dir_hash = 0x0001U;
+inline constexpr uint32_t unsigned_dir_hash = 0x0002U;
+} // namespace sb_flags
+
+namespace dx_hash_version
+{
+inline constexpr uint8_t legacy = 0U;
+inline constexpr uint8_t half_md4 = 1U;
+inline constexpr uint8_t tea = 2U;
+inline constexpr uint8_t legacy_unsigned = 3U;
+inline constexpr uint8_t half_md4_unsigned = 4U;
+inline constexpr uint8_t tea_unsigned = 5U;
+} // namespace dx_hash_version
+
+inline constexpr std::size_t k_dx_root_info_offset = 0x18U;
+inline constexpr std::size_t k_dx_root_entries_offset = 0x20U;
+inline constexpr std::size_t k_dx_node_entries_offset = 0x08U;
+inline constexpr std::size_t k_dx_entry_size = 8U;
+inline constexpr std::size_t k_dx_tail_size = 8U;
+
 // ── Parsed structures ────────────────────────────────────────────────────────
 
 struct superblock
@@ -234,9 +257,12 @@ struct superblock
     std::array<uint8_t, 16U> uuid{};
     std::array<char, 16U> volume_name{};
     uint32_t journal_inum{0U};
+    std::array<uint32_t, 4U> hash_seed{};
+    uint8_t def_hash_version{0U};
     uint16_t desc_size{k_bgd_size_32};
     uint16_t min_extra_isize{0U};
     uint16_t want_extra_isize{0U};
+    uint32_t flags{0U};
     uint8_t checksum_type{0U};
     uint32_t checksum_seed{0U};
     uint32_t checksum{0U};
@@ -274,6 +300,11 @@ struct superblock
     [[nodiscard]] constexpr bool has_journal() const noexcept
     {
         return (feature_compat & compat_flags::has_journal) != 0U;
+    }
+
+    [[nodiscard]] constexpr bool has_dir_index() const noexcept
+    {
+        return (feature_compat & compat_flags::dir_index) != 0U;
     }
 };
 
@@ -736,6 +767,11 @@ inline void update_dir_block_checksum(uint32_t csum_seed, uint32_t dir_ino_num, 
         std::memcpy(out.uuid.data(), p + 0x68U, out.uuid.size());
         std::memcpy(out.volume_name.data(), p + 0x78U, out.volume_name.size());
         out.journal_inum = core::read_le32_unchecked(p + 0xE0U);
+        for (std::size_t i = 0U; i < 4U; ++i)
+        {
+            out.hash_seed[i] = core::read_le32_unchecked(p + 0xECU + i * 4U);
+        }
+        out.def_hash_version = p[0xFCU];
         out.desc_size = core::read_le16_unchecked(p + 0xFEU);
         if (out.desc_size < k_bgd_size_32)
         {
@@ -743,6 +779,7 @@ inline void update_dir_block_checksum(uint32_t csum_seed, uint32_t dir_ino_num, 
         }
         out.min_extra_isize = core::read_le16_unchecked(p + 0x15CU);
         out.want_extra_isize = core::read_le16_unchecked(p + 0x15EU);
+        out.flags = core::read_le32_unchecked(p + 0x160U);
         out.checksum_type = p[0x175U];
         out.checksum_seed = core::read_le32_unchecked(p + 0x270U);
         out.checksum = core::read_le32_unchecked(p + 0x3FCU);
@@ -817,6 +854,14 @@ inline void serialize_superblock(const superblock& sb, std::span<uint8_t> raw) n
         {
             (void)core::store_le32(raw, 0xE0U, sb.journal_inum);
         }
+        if (sb.has_dir_index() || sb.def_hash_version != 0U)
+        {
+            for (std::size_t i = 0U; i < 4U; ++i)
+            {
+                (void)core::store_le32(raw, 0xECU + i * 4U, sb.hash_seed[i]);
+            }
+            raw[0xFCU] = sb.def_hash_version;
+        }
         if ((sb.feature_incompat & incompat_flags::bit64) != 0U)
         {
             (void)core::store_le16(raw, 0xFEU, sb.desc_size);
@@ -831,6 +876,10 @@ inline void serialize_superblock(const superblock& sb, std::span<uint8_t> raw) n
         if (sb.want_extra_isize != 0U)
         {
             (void)core::store_le16(raw, 0x15EU, sb.want_extra_isize);
+        }
+        if (sb.flags != 0U)
+        {
+            (void)core::store_le32(raw, 0x160U, sb.flags);
         }
         if (sb.has_metadata_csum())
         {
@@ -1194,6 +1243,225 @@ compute_jbd2_superblock_checksum(std::span<const uint8_t> jsb_raw) noexcept
 {
     const uint32_t raw_len = 8U + static_cast<uint32_t>(name_len);
     return static_cast<uint16_t>((raw_len + 3U) & ~uint32_t{3U});
+}
+
+// ── HTree (DX) indexed directory structures, Half-MD4 hash & CRC32c ──────────
+
+struct dx_root_info
+{
+    uint32_t reserved_zero{0U};
+    uint8_t hash_version{dx_hash_version::half_md4};
+    uint8_t info_length{8U};
+    uint8_t indirect_levels{0U};
+    uint8_t unused_flags{0U};
+};
+
+struct dx_entry
+{
+    uint32_t hash{0U};
+    uint32_t block{0U};
+};
+
+struct dx_hash_result
+{
+    uint32_t major{0U};
+    uint32_t minor{0U};
+};
+
+namespace detail
+{
+
+[[nodiscard]] constexpr uint32_t dx_rotl32(uint32_t v, unsigned int s) noexcept
+{
+    return (v << s) | (v >> (32U - s));
+}
+
+inline void half_md4_transform(std::array<uint32_t, 4U>& buf,
+                               const std::array<uint32_t, 8U>& in) noexcept
+{
+    uint32_t a = buf[0];
+    uint32_t b = buf[1];
+    uint32_t c = buf[2];
+    uint32_t d = buf[3];
+
+    auto f = [](uint32_t x, uint32_t y, uint32_t z) constexpr noexcept -> uint32_t
+    { return z ^ (x & (y ^ z)); };
+    auto g = [](uint32_t x, uint32_t y, uint32_t z) constexpr noexcept -> uint32_t
+    { return (x & y) + ((x ^ y) & z); };
+    auto h = [](uint32_t x, uint32_t y, uint32_t z) constexpr noexcept -> uint32_t
+    { return x ^ y ^ z; };
+
+    // Round 1 (K1 = 0)
+    a = dx_rotl32(a + f(b, c, d) + in[0], 3U);
+    d = dx_rotl32(d + f(a, b, c) + in[1], 7U);
+    c = dx_rotl32(c + f(d, a, b) + in[2], 11U);
+    b = dx_rotl32(b + f(c, d, a) + in[3], 19U);
+    a = dx_rotl32(a + f(b, c, d) + in[4], 3U);
+    d = dx_rotl32(d + f(a, b, c) + in[5], 7U);
+    c = dx_rotl32(c + f(d, a, b) + in[6], 11U);
+    b = dx_rotl32(b + f(c, d, a) + in[7], 19U);
+
+    // Round 2 (K2 = 0x5A827999)
+    constexpr uint32_t k2 = 0x5A827999U;
+    a = dx_rotl32(a + g(b, c, d) + in[1] + k2, 3U);
+    d = dx_rotl32(d + g(a, b, c) + in[3] + k2, 5U);
+    c = dx_rotl32(c + g(d, a, b) + in[5] + k2, 9U);
+    b = dx_rotl32(b + g(c, d, a) + in[7] + k2, 13U);
+    a = dx_rotl32(a + g(b, c, d) + in[0] + k2, 3U);
+    d = dx_rotl32(d + g(a, b, c) + in[2] + k2, 5U);
+    c = dx_rotl32(c + g(d, a, b) + in[4] + k2, 9U);
+    b = dx_rotl32(b + g(c, d, a) + in[6] + k2, 13U);
+
+    // Round 3 (K3 = 0x6ED9EBA1)
+    constexpr uint32_t k3 = 0x6ED9EBA1U;
+    a = dx_rotl32(a + h(b, c, d) + in[3] + k3, 3U);
+    d = dx_rotl32(d + h(a, b, c) + in[7] + k3, 9U);
+    c = dx_rotl32(c + h(d, a, b) + in[2] + k3, 11U);
+    b = dx_rotl32(b + h(c, d, a) + in[6] + k3, 15U);
+    a = dx_rotl32(a + h(b, c, d) + in[1] + k3, 3U);
+    d = dx_rotl32(d + h(a, b, c) + in[5] + k3, 9U);
+    c = dx_rotl32(c + h(d, a, b) + in[0] + k3, 11U);
+    b = dx_rotl32(b + h(c, d, a) + in[4] + k3, 15U);
+
+    buf[0] += a;
+    buf[1] += b;
+    buf[2] += c;
+    buf[3] += d;
+}
+
+inline void dx_str2hashbuf(const char* msg, std::size_t len, std::array<uint32_t, 8U>& out,
+                           bool is_unsigned) noexcept
+{
+    const uint32_t pad_byte = static_cast<uint32_t>(len & 0xFFU);
+    uint32_t pad = pad_byte | (pad_byte << 8U);
+    pad |= (pad << 16U);
+
+    uint32_t val = pad;
+    const std::size_t n = (len > 32U) ? 32U : len;
+    std::size_t idx = 0U;
+    for (std::size_t i = 0U; i < n; ++i)
+    {
+        if (is_unsigned)
+        {
+            const uint32_t c = static_cast<uint32_t>(static_cast<uint8_t>(msg[i]));
+            val = c + (val << 8U);
+        }
+        else
+        {
+            const int32_t c = static_cast<int32_t>(static_cast<int8_t>(msg[i]));
+            val = static_cast<uint32_t>(c) + (val << 8U);
+        }
+        if ((i & 3U) == 3U)
+        {
+            out[idx++] = val;
+            val = pad;
+        }
+    }
+    if (idx < out.size())
+    {
+        out[idx++] = val;
+    }
+    while (idx < out.size())
+    {
+        out[idx++] = pad;
+    }
+}
+
+} // namespace detail
+
+/// Compute Linux ext4 DX_HASH_HALF_MD4 / DX_HASH_HALF_MD4_UNSIGNED directory hash.
+[[nodiscard]] inline dx_hash_result dx_hash_half_md4(std::string_view name,
+                                                     const std::array<uint32_t, 4U>& seed,
+                                                     bool is_unsigned = false) noexcept
+{
+    std::array<uint32_t, 4U> buf = {0x67452301U, 0xEFCDAB89U, 0x98BADCFEU, 0x10325476U};
+    if (seed[0] != 0U || seed[1] != 0U || seed[2] != 0U || seed[3] != 0U)
+    {
+        buf = seed;
+    }
+
+    const char* p = name.data();
+    std::size_t rem = name.size();
+    while (rem > 0U)
+    {
+        std::array<uint32_t, 8U> in{};
+        detail::dx_str2hashbuf(p, rem, in, is_unsigned);
+        detail::half_md4_transform(buf, in);
+        if (rem <= 32U)
+        {
+            break;
+        }
+        rem -= 32U;
+        p += 32U;
+    }
+
+    uint32_t major = buf[1] & ~uint32_t{1U};
+    if (major == 0xFFFFFFFEU)
+    {
+        major = 0xFFFFFFFCU;
+    }
+    return dx_hash_result{.major = major, .minor = buf[2]};
+}
+
+/// Compute ext4 HTree index block (dx_root or dx_node) dx_tail CRC32c checksum.
+/// Matches Linux ext4_dx_csum(): hashes ino + gen + [0 .. entries_off + count * 8) + 8-byte tail
+/// with dt_checksum zeroed.
+[[nodiscard]] inline uint32_t compute_dx_block_checksum(uint32_t csum_seed, uint32_t dir_ino_num,
+                                                        uint32_t dir_gen,
+                                                        std::span<const uint8_t> dx_blk,
+                                                        std::size_t entries_off, uint16_t count,
+                                                        uint16_t limit) noexcept
+{
+    const std::size_t active_size = entries_off + static_cast<std::size_t>(count) * k_dx_entry_size;
+    const std::size_t tail_off = entries_off + static_cast<std::size_t>(limit) * k_dx_entry_size;
+    if (active_size > tail_off || tail_off + k_dx_tail_size > dx_blk.size())
+    {
+        return 0U;
+    }
+    uint8_t le_ino[4]{};
+    uint8_t le_gen[4]{};
+    (void)core::store_le32(le_ino, 0U, dir_ino_num);
+    (void)core::store_le32(le_gen, 0U, dir_gen);
+    uint32_t crc = crc32c_raw(csum_seed, le_ino);
+    crc = crc32c_raw(crc, le_gen);
+    crc = crc32c_raw(crc, dx_blk.subspan(0U, active_size));
+    uint8_t tail_zeroed[k_dx_tail_size]{};
+    std::memcpy(tail_zeroed, dx_blk.data() + tail_off, 4U);
+    crc = crc32c_raw(crc, tail_zeroed);
+    return crc;
+}
+
+/// Verify ext4 HTree dx_root / dx_node dx_tail CRC32c checksum.
+[[nodiscard]] inline bool verify_dx_block_checksum(uint32_t csum_seed, uint32_t dir_ino_num,
+                                                   uint32_t dir_gen,
+                                                   std::span<const uint8_t> dx_blk,
+                                                   std::size_t entries_off, uint16_t count,
+                                                   uint16_t limit) noexcept
+{
+    const std::size_t tail_off = entries_off + static_cast<std::size_t>(limit) * k_dx_entry_size;
+    if (tail_off + k_dx_tail_size > dx_blk.size())
+    {
+        return false;
+    }
+    const uint32_t stored = core::read_le32_unchecked(dx_blk.data() + tail_off + 4U);
+    return stored == compute_dx_block_checksum(csum_seed, dir_ino_num, dir_gen, dx_blk, entries_off,
+                                               count, limit);
+}
+
+/// Compute and write ext4 HTree dx_root / dx_node dx_tail CRC32c checksum.
+inline void update_dx_block_checksum(uint32_t csum_seed, uint32_t dir_ino_num, uint32_t dir_gen,
+                                     std::span<uint8_t> dx_blk, std::size_t entries_off,
+                                     uint16_t count, uint16_t limit) noexcept
+{
+    const std::size_t tail_off = entries_off + static_cast<std::size_t>(limit) * k_dx_entry_size;
+    if (tail_off + k_dx_tail_size > dx_blk.size())
+    {
+        return;
+    }
+    (void)core::store_le32(dx_blk, tail_off + 0U, 0U);
+    const uint32_t crc = compute_dx_block_checksum(csum_seed, dir_ino_num, dir_gen, dx_blk,
+                                                   entries_off, count, limit);
+    (void)core::store_le32(dx_blk, tail_off + 4U, crc);
 }
 
 } // namespace atlas::ext
