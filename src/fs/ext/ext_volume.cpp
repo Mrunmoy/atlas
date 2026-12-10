@@ -93,7 +93,7 @@ inline void bitmap_clear(std::span<uint8_t> bm, uint32_t bit) noexcept
 
 // ── Construction / Destruction ───────────────────────────────────────────────
 
-ext_volume::ext_volume(block::block_device& dev, ext_arena& arena) noexcept
+ext_volume::ext_volume(block::block_device& dev, ext_arena_view arena) noexcept
     : m_dev(dev)
     , m_arena(arena)
 {
@@ -652,7 +652,10 @@ core::error ext_volume::replay_journal() noexcept
         }
 
         // ── PASS 2: REVOKE table collection ──────────────────────────────────
-        m_arena.jbd2_revokes = {};
+        for (auto& entry : m_arena.jbd2_revokes)
+        {
+            entry = jbd2_revoke_entry{};
+        }
         if (any_committed)
         {
             uint32_t cur = m_journal.start;
@@ -924,11 +927,85 @@ core::error ext_volume::replay_journal() noexcept
     return m_dev.sync();
 }
 
-// ── JBD2 write transactions ──────────────────────────────────────────────────
+// ── JBD2 write transactions & compound batching ──────────────────────────────
+
+std::size_t ext_volume::tx_capacity() const noexcept
+{
+    return std::min(m_arena.jbd2_tx_fs_blocks.size(), m_arena.jbd2_tx_data.size());
+}
+
+std::size_t ext_volume::tx_flush_threshold() const noexcept
+{
+    const std::size_t cap = tx_capacity();
+    const std::size_t headroom = std::min<std::size_t>(6U, cap / 2U);
+    return (cap > headroom) ? (cap - headroom) : 1U;
+}
+
+core::error ext_volume::set_compound_batching(bool enabled) noexcept
+{
+    if (!m_mounted)
+    {
+        return core::error::not_mounted;
+    }
+    if (m_read_only)
+    {
+        return core::error::read_only;
+    }
+    if (enabled)
+    {
+        m_compound_batching = true;
+        return core::error::ok;
+    }
+    m_compound_batching = false;
+    if (m_tx_active)
+    {
+        return jbd2_commit_and_checkpoint();
+    }
+    return core::error::ok;
+}
+
+core::error ext_volume::begin_compound_tx() noexcept
+{
+    const core::error err = set_compound_batching(true);
+    if (err != core::error::ok)
+    {
+        return err;
+    }
+    if (jbd2_journaling_active() && !m_tx_active)
+    {
+        return jbd2_begin_tx();
+    }
+    return core::error::ok;
+}
+
+core::error ext_volume::commit_compound_tx() noexcept
+{
+    return set_compound_batching(false);
+}
 
 bool ext_volume::jbd2_journaling_active() const noexcept
 {
     return m_mounted && !m_read_only && m_sb.has_journal() && m_journal.present && m_journal.valid;
+}
+
+uint32_t ext_volume::jbd2_wrap_next(uint32_t blk) const noexcept
+{
+    return (blk + 1U >= m_journal.maxlen) ? m_journal.first : (blk + 1U);
+}
+
+bool ext_volume::jbd2_needs_flush() const noexcept
+{
+    if (!m_tx_active)
+    {
+        return false;
+    }
+    if (m_tx_count >= tx_flush_threshold())
+    {
+        return true;
+    }
+    const uint64_t end_pos =
+        static_cast<uint64_t>(m_j_head) + static_cast<uint64_t>(m_tx_count) + 2ULL;
+    return end_pos >= static_cast<uint64_t>(m_journal.maxlen);
 }
 
 core::error ext_volume::jbd2_begin_tx() noexcept
@@ -937,9 +1014,18 @@ core::error ext_volume::jbd2_begin_tx() noexcept
     {
         return core::error::unsupported;
     }
+    if (tx_capacity() < ext_arena::k_min_jbd2_tx_blocks)
+    {
+        return core::error::invalid_argument;
+    }
     if (m_tx_active)
     {
         return core::error::busy;
+    }
+    if (m_j_head < m_journal.first || m_j_head >= m_journal.maxlen)
+    {
+        m_j_head = m_journal.first;
+        m_j_tail = m_journal.first;
     }
     m_tx_active = true;
     m_tx_committed = false;
@@ -966,7 +1052,7 @@ core::error ext_volume::jbd2_journal_block(uint64_t fs_block, const uint8_t* dat
             return core::error::ok;
         }
     }
-    if (m_tx_count >= ext_arena::k_max_jbd2_tx_blocks)
+    if (m_tx_count >= tx_capacity())
     {
         return core::error::no_space;
     }
@@ -1002,10 +1088,14 @@ core::error ext_volume::jbd2_commit_tx() noexcept
         return core::error::ok;
     }
 
-    const uint32_t tx_start = m_journal.first;
+    if (m_j_head < m_journal.first || m_j_head >= m_journal.maxlen)
+    {
+        m_j_head = m_journal.first;
+    }
+    const uint32_t tx_start = m_j_head;
     const uint32_t tx_seq = m_journal.sequence;
     const uint32_t needed_jblks = static_cast<uint32_t>(m_tx_count) + 2U;
-    if (m_journal.maxlen <= tx_start || needed_jblks > (m_journal.maxlen - tx_start))
+    if (m_journal.maxlen <= m_journal.first || needed_jblks > (m_journal.maxlen - m_journal.first))
     {
         return core::error::no_space;
     }
@@ -1189,7 +1279,8 @@ core::error ext_volume::jbd2_commit_tx() noexcept
         (void)core::store_be32(desc, m_block_size - 4U, tail_csum);
     }
 
-    err = write_jblk(tx_start, desc);
+    uint32_t cur_jblk = tx_start;
+    err = write_jblk(cur_jblk, desc);
     if (err != core::error::ok)
     {
         return err;
@@ -1198,18 +1289,18 @@ core::error ext_volume::jbd2_commit_tx() noexcept
     // 3. Write all journaled metadata blocks (escaping 0xC03B3998 magic if present)
     for (std::size_t i = 0U; i < m_tx_count; ++i)
     {
-        const uint32_t jblk = tx_start + 1U + static_cast<uint32_t>(i);
+        cur_jblk = jbd2_wrap_next(cur_jblk);
         const uint8_t* blk_ptr = m_arena.jbd2_tx_data[i].data();
         if (core::read_be32_unchecked(blk_ptr) == k_jbd2_magic)
         {
             std::memcpy(m_arena.jbd2_scratch.data(), blk_ptr, m_block_size);
             std::memset(m_arena.jbd2_scratch.data(), 0, 4U);
-            err = write_jblk(jblk,
+            err = write_jblk(cur_jblk,
                              std::span<const uint8_t>(m_arena.jbd2_scratch.data(), m_block_size));
         }
         else
         {
-            err = write_jblk(jblk, std::span<const uint8_t>(blk_ptr, m_block_size));
+            err = write_jblk(cur_jblk, std::span<const uint8_t>(blk_ptr, m_block_size));
         }
         if (err != core::error::ok)
         {
@@ -1236,7 +1327,8 @@ core::error ext_volume::jbd2_commit_tx() noexcept
         (void)core::store_be32(com, 0x10U, com_csum);
     }
 
-    err = write_jblk(tx_start + 1U + static_cast<uint32_t>(m_tx_count), com);
+    cur_jblk = jbd2_wrap_next(cur_jblk);
+    err = write_jblk(cur_jblk, com);
     if (err != core::error::ok)
     {
         return err;
@@ -1249,6 +1341,7 @@ core::error ext_volume::jbd2_commit_tx() noexcept
         return err;
     }
 
+    m_j_head = jbd2_wrap_next(cur_jblk);
     m_journal.start = tx_start;
     m_journal.dirty = true;
     m_tx_committed = true;
@@ -1327,6 +1420,7 @@ core::error ext_volume::jbd2_checkpoint_and_reset() noexcept
         return err;
     }
 
+    m_j_tail = m_j_head;
     m_tx_active = false;
     m_tx_committed = false;
     m_tx_count = 0U;
@@ -1367,6 +1461,10 @@ core::error ext_volume::mount(bool read_only) noexcept
     if (m_mounted)
     {
         return core::error::already_mounted;
+    }
+    if (tx_capacity() < ext_arena::k_min_jbd2_tx_blocks)
+    {
+        return core::error::invalid_argument;
     }
     if (!m_dev.is_present())
     {
@@ -1550,7 +1648,10 @@ core::error ext_volume::mount(bool read_only) noexcept
     m_dirs = {};
     m_tx_active = false;
     m_tx_committed = false;
+    m_compound_batching = false;
     m_tx_count = 0U;
+    m_j_head = (m_journal.present && m_journal.valid) ? m_journal.first : 0U;
+    m_j_tail = m_j_head;
     m_mounted = true;
     return core::error::ok;
 }
@@ -1574,7 +1675,10 @@ core::error ext_volume::unmount() noexcept
     m_journal_ino = inode{};
     m_tx_active = false;
     m_tx_committed = false;
+    m_compound_batching = false;
     m_tx_count = 0U;
+    m_j_head = 0U;
+    m_j_tail = 0U;
     return err;
 }
 
@@ -1736,6 +1840,10 @@ core::error ext_volume::format_impl(partition::destructive_authorization auth, b
 
     if (ext4_mode)
     {
+        m_sb.feature_compat |= compat_flags::dir_index;
+        m_sb.hash_seed = {0x41544C41U, 0x53455854U, 0x34485452U, 0x45455344U};
+        m_sb.def_hash_version = dx_hash_version::half_md4;
+        m_sb.flags = sb_flags::signed_dir_hash;
         m_sb.feature_incompat =
             incompat_flags::filetype | incompat_flags::extents | incompat_flags::bit64;
         m_sb.feature_ro_compat = ro_compat_flags::sparse_super | ro_compat_flags::large_file |
@@ -4022,15 +4130,28 @@ core::error ext_volume::free_inode_blocks_from(uint32_t ino_num, inode& ino,
     return core::error::ok;
 }
 
-// ── Directory operations ─────────────────────────────────────────────────────
+// ── Directory operations (Linear + HTree / DX indexed) ───────────────────────
 
-core::error ext_volume::dir_lookup(const inode& dir_ino, std::string_view name, uint32_t& out_ino,
-                                   uint8_t* out_ft) noexcept
+bool ext_volume::dx_compute_hash(uint8_t hash_version, std::string_view name,
+                                 uint32_t& out_hash) const noexcept
 {
-    if (!dir_ino.is_dir())
+    if (hash_version == dx_hash_version::half_md4)
     {
-        return core::error::not_a_directory;
+        const bool is_unsigned = (m_sb.flags & sb_flags::unsigned_dir_hash) != 0U;
+        out_hash = dx_hash_half_md4(name, m_sb.hash_seed, is_unsigned).major;
+        return true;
     }
+    if (hash_version == dx_hash_version::half_md4_unsigned)
+    {
+        out_hash = dx_hash_half_md4(name, m_sb.hash_seed, true).major;
+        return true;
+    }
+    return false;
+}
+
+core::error ext_volume::dir_lookup_linear(const inode& dir_ino, std::string_view name,
+                                          uint32_t& out_ino, uint8_t* out_ft) noexcept
+{
     const uint32_t num_blocks = static_cast<uint32_t>(div_ceil_u64(dir_ino.size, m_block_size));
     for (uint32_t lb = 0U; lb < num_blocks; ++lb)
     {
@@ -4080,6 +4201,624 @@ core::error ext_volume::dir_lookup(const inode& dir_ino, std::string_view name, 
     return core::error::not_found;
 }
 
+core::error ext_volume::dir_lookup_htree(const inode& dir_ino, std::string_view name,
+                                         uint32_t& out_ino, uint8_t* out_ft,
+                                         bool* out_fallback) noexcept
+{
+    if (out_fallback != nullptr)
+    {
+        *out_fallback = false;
+    }
+
+    auto scan_leaf_block = [&](uint32_t leaf_lb, bool& found) noexcept -> core::error
+    {
+        found = false;
+        uint64_t phys = 0U;
+        core::error err = map_block(dir_ino, leaf_lb, phys);
+        if (err != core::error::ok)
+        {
+            return err;
+        }
+        if (phys == 0U)
+        {
+            return core::error::ok;
+        }
+        err = read_block(phys, m_arena.dir_block);
+        if (err != core::error::ok)
+        {
+            return err;
+        }
+        std::size_t off = 0U;
+        while (off + 8U <= m_block_size)
+        {
+            const uint32_t entry_ino = core::read_le32_unchecked(m_arena.dir_block.data() + off);
+            const uint16_t rec_len = core::read_le16_unchecked(m_arena.dir_block.data() + off + 4U);
+            const uint8_t name_len = m_arena.dir_block[off + 6U];
+            const uint8_t ft = m_arena.dir_block[off + 7U];
+            if (rec_len < 8U || (rec_len & 3U) != 0U || off + rec_len > m_block_size)
+            {
+                return core::error::corrupt_metadata;
+            }
+            if (entry_ino != 0U && name_len == name.size() && off + 8U + name_len <= m_block_size)
+            {
+                const std::string_view entry_name(
+                    reinterpret_cast<const char*>(m_arena.dir_block.data() + off + 8U), name_len);
+                if (entry_name == name)
+                {
+                    out_ino = entry_ino;
+                    if (out_ft != nullptr)
+                    {
+                        *out_ft = ft;
+                    }
+                    found = true;
+                    return core::error::ok;
+                }
+            }
+            off += rec_len;
+        }
+        return core::error::ok;
+    };
+
+    if (name == "." || name == "..")
+    {
+        bool found = false;
+        const core::error err = scan_leaf_block(0U, found);
+        if (err != core::error::ok)
+        {
+            return err;
+        }
+        return found ? core::error::ok : core::error::not_found;
+    }
+
+    uint64_t blk0_phys = 0U;
+    core::error err = map_block(dir_ino, 0U, blk0_phys);
+    if (err != core::error::ok)
+    {
+        return err;
+    }
+    if (blk0_phys == 0U)
+    {
+        return core::error::corrupt_metadata;
+    }
+    err = read_block(blk0_phys, m_arena.htree_block);
+    if (err != core::error::ok)
+    {
+        return err;
+    }
+
+    const uint8_t* root = m_arena.htree_block.data();
+    const uint32_t reserved_zero = core::read_le32_unchecked(root + k_dx_root_info_offset);
+    const uint8_t hash_version = root[k_dx_root_info_offset + 4U];
+    const uint8_t info_length = root[k_dx_root_info_offset + 5U];
+    const uint8_t indirect_levels = root[k_dx_root_info_offset + 6U];
+    std::size_t entries_off = k_dx_root_info_offset + static_cast<std::size_t>(info_length);
+    if (reserved_zero != 0U || info_length < 8U || indirect_levels > 2U ||
+        entries_off + k_dx_entry_size > m_block_size)
+    {
+        if (out_fallback != nullptr)
+        {
+            *out_fallback = true;
+        }
+        return core::error::not_found;
+    }
+
+    uint32_t target_hash = 0U;
+    if (!dx_compute_hash(hash_version, name, target_hash))
+    {
+        if (out_fallback != nullptr)
+        {
+            *out_fallback = true;
+        }
+        return core::error::not_found;
+    }
+
+    uint16_t slot = 0U;
+    uint16_t count = 0U;
+    for (uint8_t lvl = 0U; lvl <= indirect_levels; ++lvl)
+    {
+        const uint8_t* node = m_arena.htree_block.data();
+        const uint16_t limit = core::read_le16_unchecked(node + entries_off);
+        count = core::read_le16_unchecked(node + entries_off + 2U);
+        if (count == 0U || count > limit ||
+            entries_off + static_cast<std::size_t>(limit) * k_dx_entry_size > m_block_size)
+        {
+            return core::error::corrupt_metadata;
+        }
+
+        // Binary search dx_entries[1 .. count - 1]
+        slot = 0U;
+        if (count > 1U)
+        {
+            uint16_t lo = 1U;
+            uint16_t hi = static_cast<uint16_t>(count - 1U);
+            while (lo <= hi)
+            {
+                const uint16_t mid = static_cast<uint16_t>(lo + (hi - lo) / 2U);
+                const uint32_t mid_hash = core::read_le32_unchecked(
+                    node + entries_off + static_cast<std::size_t>(mid) * k_dx_entry_size);
+                if (mid_hash <= target_hash)
+                {
+                    slot = mid;
+                    lo = static_cast<uint16_t>(mid + 1U);
+                }
+                else
+                {
+                    if (mid == 0U)
+                    {
+                        break;
+                    }
+                    hi = static_cast<uint16_t>(mid - 1U);
+                }
+            }
+        }
+
+        if (lvl < indirect_levels)
+        {
+            const uint32_t child_lb =
+                core::read_le32_unchecked(node + entries_off +
+                                          static_cast<std::size_t>(slot) * k_dx_entry_size + 4U) &
+                0x00FFFFFFU;
+            uint64_t child_phys = 0U;
+            err = map_block(dir_ino, child_lb, child_phys);
+            if (err != core::error::ok || child_phys == 0U)
+            {
+                return (err != core::error::ok) ? err : core::error::corrupt_metadata;
+            }
+            err = read_block(child_phys, m_arena.htree_block);
+            if (err != core::error::ok)
+            {
+                return err;
+            }
+            entries_off = k_dx_node_entries_offset;
+        }
+    }
+
+    // Scan selected leaf block and any hash-collision continuation blocks (LSB == 1)
+    const uint8_t* leaf_idx_node = m_arena.htree_block.data();
+    for (;;)
+    {
+        const uint32_t leaf_lb =
+            core::read_le32_unchecked(leaf_idx_node + entries_off +
+                                      static_cast<std::size_t>(slot) * k_dx_entry_size + 4U) &
+            0x00FFFFFFU;
+        bool found = false;
+        err = scan_leaf_block(leaf_lb, found);
+        if (err != core::error::ok)
+        {
+            return err;
+        }
+        if (found)
+        {
+            return core::error::ok;
+        }
+        if (static_cast<uint32_t>(slot) + 1U >= count)
+        {
+            break;
+        }
+        const uint32_t next_hash = core::read_le32_unchecked(
+            leaf_idx_node + entries_off +
+            static_cast<std::size_t>(static_cast<uint32_t>(slot) + 1U) * k_dx_entry_size);
+        if ((next_hash & 1U) == 0U)
+        {
+            break;
+        }
+        ++slot;
+    }
+    return core::error::not_found;
+}
+
+core::error ext_volume::dir_lookup(const inode& dir_ino, std::string_view name, uint32_t& out_ino,
+                                   uint8_t* out_ft) noexcept
+{
+    if (!dir_ino.is_dir())
+    {
+        return core::error::not_a_directory;
+    }
+    if ((dir_ino.flags & inode_flags::dir_index) != 0U && dir_ino.size >= m_block_size)
+    {
+        bool fallback = false;
+        const core::error err = dir_lookup_htree(dir_ino, name, out_ino, out_ft, &fallback);
+        if (!fallback)
+        {
+            return err;
+        }
+    }
+    return dir_lookup_linear(dir_ino, name, out_ino, out_ft);
+}
+
+core::error ext_volume::dx_promote_dir(uint32_t dir_ino_num, inode& dir_ino) noexcept
+{
+    uint64_t blk0_phys = 0U;
+    core::error err = map_block(dir_ino, 0U, blk0_phys);
+    if (err != core::error::ok || blk0_phys == 0U)
+    {
+        return (err != core::error::ok) ? err : core::error::corrupt_metadata;
+    }
+    err = read_block(blk0_phys, m_arena.htree_block);
+    if (err != core::error::ok)
+    {
+        return err;
+    }
+
+    const uint8_t* old0 = m_arena.htree_block.data();
+    const uint32_t dot_ino = core::read_le32_unchecked(old0 + 0U);
+    const uint16_t dot_rec_len = core::read_le16_unchecked(old0 + 4U);
+    if (dot_ino == 0U || dot_rec_len < 12U || dot_rec_len >= m_block_size)
+    {
+        return core::error::corrupt_metadata;
+    }
+    const uint32_t dotdot_ino = core::read_le32_unchecked(old0 + dot_rec_len);
+    const uint16_t dotdot_rec_len = core::read_le16_unchecked(old0 + dot_rec_len + 4U);
+    const std::size_t entries_start =
+        static_cast<std::size_t>(dot_rec_len) + static_cast<std::size_t>(dotdot_rec_len);
+    if (dotdot_ino == 0U || dotdot_rec_len < 12U || entries_start > m_block_size)
+    {
+        return core::error::corrupt_metadata;
+    }
+
+    // Allocate logical block 1 as the first HTree leaf block
+    uint32_t leaf_phys = 0U;
+    err = get_or_alloc_block(dir_ino_num, dir_ino, 1U, leaf_phys);
+    if (err != core::error::ok)
+    {
+        return err;
+    }
+
+    const bool has_csum = m_sb.has_metadata_csum();
+    const std::size_t usable_size =
+        has_csum ? (m_block_size - k_dir_entry_tail_size) : m_block_size;
+
+    // Pack all live entries after ".." from old block 0 into leaf block 1
+    std::memset(m_arena.dir_block.data(), 0, m_block_size);
+    const std::span<uint8_t> leaf(m_arena.dir_block.data(), m_block_size);
+    std::size_t dst_off = 0U;
+    std::size_t last_off = SIZE_MAX;
+    std::size_t src_off = entries_start;
+    while (src_off + 8U <= usable_size)
+    {
+        const uint32_t e_ino = core::read_le32_unchecked(old0 + src_off);
+        const uint16_t e_rec_len = core::read_le16_unchecked(old0 + src_off + 4U);
+        const uint8_t e_name_len = old0[src_off + 6U];
+        const uint8_t e_ft = old0[src_off + 7U];
+        if (e_rec_len < 8U || (e_rec_len & 3U) != 0U || src_off + e_rec_len > m_block_size)
+        {
+            return core::error::corrupt_metadata;
+        }
+        if (e_ino != 0U && e_name_len > 0U && src_off + 8U + e_name_len <= m_block_size)
+        {
+            const uint16_t min_len = dir_entry_min_len(e_name_len);
+            if (dst_off + min_len > usable_size)
+            {
+                return core::error::corrupt_metadata;
+            }
+            (void)core::store_le32(leaf, dst_off + 0U, e_ino);
+            (void)core::store_le16(leaf, dst_off + 4U, min_len);
+            leaf[dst_off + 6U] = e_name_len;
+            leaf[dst_off + 7U] = e_ft;
+            std::memcpy(leaf.data() + dst_off + 8U, old0 + src_off + 8U, e_name_len);
+            last_off = dst_off;
+            dst_off += min_len;
+        }
+        src_off += e_rec_len;
+    }
+
+    if (last_off != SIZE_MAX)
+    {
+        (void)core::store_le16(leaf, last_off + 4U, static_cast<uint16_t>(usable_size - last_off));
+    }
+    else
+    {
+        (void)core::store_le32(leaf, 0U, 0U);
+        (void)core::store_le16(leaf, 4U, static_cast<uint16_t>(usable_size));
+    }
+
+    if (has_csum)
+    {
+        update_dir_block_checksum(m_csum_seed, dir_ino_num, dir_ino.generation, leaf);
+    }
+    err = write_block(leaf_phys, leaf);
+    if (err != core::error::ok)
+    {
+        return err;
+    }
+
+    // Rebuild logical block 0 as dx_root
+    std::memset(m_arena.htree_block.data(), 0, m_block_size);
+    const std::span<uint8_t> root(m_arena.htree_block.data(), m_block_size);
+    const uint8_t dir_file_type = m_sb.has_filetype() ? dir_ft::dir : dir_ft::unknown;
+
+    // "." entry (12 bytes)
+    (void)core::store_le32(root, 0x00U, dot_ino);
+    (void)core::store_le16(root, 0x04U, 12U);
+    root[0x06U] = 1U;
+    root[0x07U] = dir_file_type;
+    root[0x08U] = '.';
+
+    // ".." entry spanning remainder of block 0
+    (void)core::store_le32(root, 0x0CU, dotdot_ino);
+    (void)core::store_le16(root, 0x10U, static_cast<uint16_t>(m_block_size - 12U));
+    root[0x12U] = 2U;
+    root[0x13U] = dir_file_type;
+    root[0x14U] = '.';
+    root[0x15U] = '.';
+
+    // dx_root_info at 0x18
+    const uint8_t h_ver = (m_sb.def_hash_version == dx_hash_version::half_md4 ||
+                           m_sb.def_hash_version == dx_hash_version::half_md4_unsigned)
+                              ? m_sb.def_hash_version
+                              : dx_hash_version::half_md4;
+    (void)core::store_le32(root, k_dx_root_info_offset + 0U, 0U);
+    root[k_dx_root_info_offset + 4U] = h_ver;
+    root[k_dx_root_info_offset + 5U] = 8U;
+    root[k_dx_root_info_offset + 6U] = 0U;
+    root[k_dx_root_info_offset + 7U] = 0U;
+
+    // dx_countlimit + entries[0] at 0x20
+    const std::size_t dx_space =
+        m_block_size - k_dx_root_entries_offset - (has_csum ? k_dx_tail_size : 0U);
+    const uint16_t limit = static_cast<uint16_t>(dx_space / k_dx_entry_size);
+    (void)core::store_le16(root, k_dx_root_entries_offset + 0U, limit);
+    (void)core::store_le16(root, k_dx_root_entries_offset + 2U, 1U);
+    (void)core::store_le32(root, k_dx_root_entries_offset + 4U, 1U);
+
+    if (has_csum)
+    {
+        update_dx_block_checksum(m_csum_seed, dir_ino_num, dir_ino.generation, root,
+                                 k_dx_root_entries_offset, 1U, limit);
+    }
+
+    err = write_block(blk0_phys, root);
+    if (err != core::error::ok)
+    {
+        return err;
+    }
+
+    dir_ino.size = static_cast<uint64_t>(m_block_size) * 2U;
+    dir_ino.flags |= inode_flags::dir_index;
+    return write_inode(dir_ino_num, dir_ino);
+}
+
+core::error ext_volume::dx_split_leaf(uint32_t dir_ino_num, inode& dir_ino, uint64_t blk0_phys,
+                                      uint64_t leaf_phys, uint16_t slot, uint16_t count,
+                                      uint16_t limit, std::size_t entries_off, uint8_t hash_version,
+                                      std::string_view name, uint32_t target_ino, uint8_t stored_ft,
+                                      uint32_t new_hash) noexcept
+{
+    if (count >= limit)
+    {
+        return core::error::no_space;
+    }
+
+    // Allocate new leaf block first (get_or_alloc_block may use indirect_1/indirect_2)
+    const uint32_t new_lb = static_cast<uint32_t>(div_ceil_u64(dir_ino.size, m_block_size));
+    uint32_t new_phys = 0U;
+    core::error err = get_or_alloc_block(dir_ino_num, dir_ino, new_lb, new_phys);
+    if (err != core::error::ok)
+    {
+        return err;
+    }
+
+    // Ensure original leaf is in m_arena.dir_block
+    err = read_block(leaf_phys, m_arena.dir_block);
+    if (err != core::error::ok)
+    {
+        return err;
+    }
+
+    struct dx_map_entry
+    {
+        uint32_t hash{0U};
+        uint16_t off{0U};
+        uint16_t size{0U};
+    };
+
+    // Max entries in a 4 KiB block is 4096 / 12 = 341
+    constexpr std::size_t k_max_entries_per_block = 342U;
+    std::array<dx_map_entry, k_max_entries_per_block> map{};
+    std::size_t n_entries = 0U;
+
+    const bool has_csum = m_sb.has_metadata_csum();
+    const std::size_t usable_size =
+        has_csum ? (m_block_size - k_dir_entry_tail_size) : m_block_size;
+    const uint8_t* src = m_arena.dir_block.data();
+
+    std::size_t off = 0U;
+    while (off + 8U <= usable_size)
+    {
+        const uint32_t e_ino = core::read_le32_unchecked(src + off);
+        const uint16_t e_rec_len = core::read_le16_unchecked(src + off + 4U);
+        const uint8_t e_name_len = src[off + 6U];
+        if (e_rec_len < 8U || (e_rec_len & 3U) != 0U || off + e_rec_len > m_block_size)
+        {
+            return core::error::corrupt_metadata;
+        }
+        if (e_ino != 0U && e_name_len > 0U && off + 8U + e_name_len <= m_block_size)
+        {
+            if (n_entries >= k_max_entries_per_block)
+            {
+                return core::error::corrupt_metadata;
+            }
+            const std::string_view ename(reinterpret_cast<const char*>(src + off + 8U), e_name_len);
+            uint32_t eh = 0U;
+            if (!dx_compute_hash(hash_version, ename, eh))
+            {
+                return core::error::unsupported;
+            }
+            map[n_entries++] = dx_map_entry{
+                .hash = eh,
+                .off = static_cast<uint16_t>(off),
+                .size = dir_entry_min_len(e_name_len),
+            };
+        }
+        off += e_rec_len;
+    }
+
+    if (n_entries < 2U)
+    {
+        return core::error::corrupt_metadata;
+    }
+
+    std::sort(map.begin(), map.begin() + static_cast<std::ptrdiff_t>(n_entries),
+              [](const dx_map_entry& a, const dx_map_entry& b) noexcept -> bool
+              {
+                  if (a.hash != b.hash)
+                  {
+                      return a.hash < b.hash;
+                  }
+                  return a.off < b.off;
+              });
+
+    // Find median split point by byte size
+    const std::size_t half_bytes = usable_size / 2U;
+    std::size_t acc = 0U;
+    std::size_t split = 1U;
+    for (std::size_t i = 0U; i + 1U < n_entries; ++i)
+    {
+        acc += map[i].size;
+        split = i + 1U;
+        if (acc >= half_bytes)
+        {
+            break;
+        }
+    }
+
+    const uint32_t split_hash = map[split].hash;
+    const bool continued = (map[split - 1U].hash == split_hash);
+    const uint32_t entry_hash = continued ? (split_hash | 1U) : (split_hash & ~uint32_t{1U});
+
+    // Pack left half [0 .. split) into m_arena.indirect_2 and right half [split .. n) into
+    // m_arena.indirect_3
+    auto pack_half = [&](std::span<uint8_t> dst, std::size_t begin_idx, std::size_t end_idx,
+                         bool insert_new, bool& inserted) noexcept -> core::error
+    {
+        inserted = false;
+        std::memset(dst.data(), 0, m_block_size);
+        std::size_t d_off = 0U;
+        std::size_t last_off = SIZE_MAX;
+        for (std::size_t i = begin_idx; i < end_idx; ++i)
+        {
+            const std::size_t s_off = map[i].off;
+            const uint32_t e_ino = core::read_le32_unchecked(src + s_off);
+            const uint8_t e_name_len = src[s_off + 6U];
+            const uint8_t e_ft = src[s_off + 7U];
+            const uint16_t min_len = map[i].size;
+            if (d_off + min_len > usable_size)
+            {
+                return core::error::no_space;
+            }
+            (void)core::store_le32(dst, d_off + 0U, e_ino);
+            (void)core::store_le16(dst, d_off + 4U, min_len);
+            dst[d_off + 6U] = e_name_len;
+            dst[d_off + 7U] = e_ft;
+            std::memcpy(dst.data() + d_off + 8U, src + s_off + 8U, e_name_len);
+            last_off = d_off;
+            d_off += min_len;
+        }
+        if (insert_new)
+        {
+            const uint16_t needed = dir_entry_min_len(static_cast<uint8_t>(name.size()));
+            if (d_off + needed <= usable_size)
+            {
+                (void)core::store_le32(dst, d_off + 0U, target_ino);
+                (void)core::store_le16(dst, d_off + 4U, needed);
+                dst[d_off + 6U] = static_cast<uint8_t>(name.size());
+                dst[d_off + 7U] = stored_ft;
+                std::memcpy(dst.data() + d_off + 8U, name.data(), name.size());
+                last_off = d_off;
+                d_off += needed;
+                inserted = true;
+            }
+        }
+        if (last_off != SIZE_MAX)
+        {
+            (void)core::store_le16(dst, last_off + 4U,
+                                   static_cast<uint16_t>(usable_size - last_off));
+        }
+        else
+        {
+            (void)core::store_le32(dst, 0U, 0U);
+            (void)core::store_le16(dst, 4U, static_cast<uint16_t>(usable_size));
+        }
+        if (has_csum)
+        {
+            update_dir_block_checksum(m_csum_seed, dir_ino_num, dir_ino.generation, dst);
+        }
+        return core::error::ok;
+    };
+
+    const bool goes_right = (new_hash >= split_hash);
+    bool inserted_left = false;
+    bool inserted_right = false;
+    const std::span<uint8_t> left_blk(m_arena.indirect_2.data(), m_block_size);
+    const std::span<uint8_t> right_blk(m_arena.indirect_3.data(), m_block_size);
+
+    err = pack_half(left_blk, 0U, split, !goes_right, inserted_left);
+    if (err != core::error::ok)
+    {
+        return err;
+    }
+    err = pack_half(right_blk, split, n_entries, goes_right, inserted_right);
+    if (err != core::error::ok)
+    {
+        return err;
+    }
+    if (!inserted_left && !inserted_right)
+    {
+        return core::error::no_space;
+    }
+
+    err = write_block(leaf_phys, left_blk);
+    if (err != core::error::ok)
+    {
+        return err;
+    }
+    err = write_block(new_phys, right_blk);
+    if (err != core::error::ok)
+    {
+        return err;
+    }
+
+    // Re-read dx_root into m_arena.htree_block and insert {entry_hash, new_lb} at slot + 1
+    err = read_block(blk0_phys, m_arena.htree_block);
+    if (err != core::error::ok)
+    {
+        return err;
+    }
+    const std::span<uint8_t> root(m_arena.htree_block.data(), m_block_size);
+    const uint16_t insert_pos = static_cast<uint16_t>(slot + 1U);
+    if (insert_pos < count)
+    {
+        const std::size_t move_src =
+            entries_off + static_cast<std::size_t>(insert_pos) * k_dx_entry_size;
+        const std::size_t move_dst =
+            entries_off + static_cast<std::size_t>(insert_pos + 1U) * k_dx_entry_size;
+        const std::size_t move_bytes =
+            static_cast<std::size_t>(count - insert_pos) * k_dx_entry_size;
+        std::memmove(root.data() + move_dst, root.data() + move_src, move_bytes);
+    }
+    const std::size_t ins_off =
+        entries_off + static_cast<std::size_t>(insert_pos) * k_dx_entry_size;
+    (void)core::store_le32(root, ins_off + 0U, entry_hash);
+    (void)core::store_le32(root, ins_off + 4U, new_lb);
+
+    const uint16_t new_count = static_cast<uint16_t>(count + 1U);
+    (void)core::store_le16(root, entries_off + 2U, new_count);
+    if (has_csum)
+    {
+        update_dx_block_checksum(m_csum_seed, dir_ino_num, dir_ino.generation, root, entries_off,
+                                 new_count, limit);
+    }
+
+    err = write_block(blk0_phys, root);
+    if (err != core::error::ok)
+    {
+        return err;
+    }
+
+    dir_ino.size = static_cast<uint64_t>(new_lb + 1U) * m_block_size;
+    return write_inode(dir_ino_num, dir_ino);
+}
+
 core::error ext_volume::dir_add_entry(uint32_t dir_ino_num, inode& dir_ino, std::string_view name,
                                       uint32_t target_ino, uint8_t file_type) noexcept
 {
@@ -4093,39 +4832,17 @@ core::error ext_volume::dir_add_entry(uint32_t dir_ino_num, inode& dir_ino, std:
     }
     const uint16_t needed = dir_entry_min_len(static_cast<uint8_t>(name.size()));
     const uint8_t stored_ft = m_sb.has_filetype() ? file_type : dir_ft::unknown;
+    const bool has_csum = m_sb.has_metadata_csum();
 
-    // Clear HTree index flag if present since we maintain linear directory entries
-    if ((dir_ino.flags & inode_flags::dir_index) != 0U)
+    auto try_insert_in_block = [&](uint64_t phys, bool& inserted) noexcept -> core::error
     {
-        dir_ino.flags &= ~inode_flags::dir_index;
-        const core::error werr = write_inode(dir_ino_num, dir_ino);
-        if (werr != core::error::ok)
-        {
-            return werr;
-        }
-    }
-
-    const uint32_t num_blocks = static_cast<uint32_t>(div_ceil_u64(dir_ino.size, m_block_size));
-    for (uint32_t lb = 0U; lb < num_blocks; ++lb)
-    {
-        uint64_t phys = 0U;
-        core::error err = map_block(dir_ino, lb, phys);
+        inserted = false;
+        core::error err = read_block(phys, m_arena.dir_block);
         if (err != core::error::ok)
         {
             return err;
         }
-        if (phys == 0U)
-        {
-            continue;
-        }
-        err = read_block(phys, m_arena.dir_block);
-        if (err != core::error::ok)
-        {
-            return err;
-        }
-
         const std::span<uint8_t> db(m_arena.dir_block.data(), m_block_size);
-        const bool has_csum = m_sb.has_metadata_csum();
         const std::size_t tail_pos =
             has_csum ? (m_block_size - k_dir_entry_tail_size) : m_block_size;
         std::size_t off = 0U;
@@ -4138,13 +4855,11 @@ core::error ext_volume::dir_add_entry(uint32_t dir_ino_num, inode& dir_ino, std:
             {
                 return core::error::corrupt_metadata;
             }
-            // Do not overwrite the 12-byte ext4_dir_entry_tail
             if (has_csum && off == tail_pos && entry_ino == 0U &&
                 rec_len == k_dir_entry_tail_size && db[off + 7U] == dir_ft::dir_csum)
             {
                 break;
             }
-
             if (entry_ino == 0U && rec_len >= needed)
             {
                 (void)core::store_le32(db, off, target_ino);
@@ -4156,9 +4871,9 @@ core::error ext_volume::dir_add_entry(uint32_t dir_ino_num, inode& dir_ino, std:
                 {
                     update_dir_block_checksum(m_csum_seed, dir_ino_num, dir_ino.generation, db);
                 }
+                inserted = true;
                 return write_block(phys, db);
             }
-
             if (entry_ino != 0U)
             {
                 const uint16_t actual_len = dir_entry_min_len(name_len);
@@ -4176,14 +4891,149 @@ core::error ext_volume::dir_add_entry(uint32_t dir_ino_num, inode& dir_ino, std:
                     {
                         update_dir_block_checksum(m_csum_seed, dir_ino_num, dir_ino.generation, db);
                     }
+                    inserted = true;
                     return write_block(phys, db);
                 }
             }
             off += rec_len;
         }
+        return core::error::ok;
+    };
+
+    // HTree indexed directory insertion path
+    if ((dir_ino.flags & inode_flags::dir_index) != 0U)
+    {
+        uint64_t blk0_phys = 0U;
+        core::error err = map_block(dir_ino, 0U, blk0_phys);
+        if (err != core::error::ok || blk0_phys == 0U)
+        {
+            return (err != core::error::ok) ? err : core::error::corrupt_metadata;
+        }
+        err = read_block(blk0_phys, m_arena.htree_block);
+        if (err != core::error::ok)
+        {
+            return err;
+        }
+        const uint8_t* root = m_arena.htree_block.data();
+        const uint32_t reserved_zero = core::read_le32_unchecked(root + k_dx_root_info_offset);
+        const uint8_t hash_version = root[k_dx_root_info_offset + 4U];
+        const uint8_t info_length = root[k_dx_root_info_offset + 5U];
+        const uint8_t indirect_levels = root[k_dx_root_info_offset + 6U];
+        const std::size_t entries_off =
+            k_dx_root_info_offset + static_cast<std::size_t>(info_length);
+
+        uint32_t new_hash = 0U;
+        if (reserved_zero == 0U && info_length >= 8U && indirect_levels == 0U &&
+            entries_off + k_dx_entry_size <= m_block_size &&
+            dx_compute_hash(hash_version, name, new_hash))
+        {
+            const uint16_t limit = core::read_le16_unchecked(root + entries_off);
+            const uint16_t count = core::read_le16_unchecked(root + entries_off + 2U);
+            if (count == 0U || count > limit ||
+                entries_off + static_cast<std::size_t>(limit) * k_dx_entry_size > m_block_size)
+            {
+                return core::error::corrupt_metadata;
+            }
+
+            // Binary search dx_root entries[1 .. count - 1]
+            uint16_t slot = 0U;
+            if (count > 1U)
+            {
+                uint16_t lo = 1U;
+                uint16_t hi = static_cast<uint16_t>(count - 1U);
+                while (lo <= hi)
+                {
+                    const uint16_t mid = static_cast<uint16_t>(lo + (hi - lo) / 2U);
+                    const uint32_t mid_hash = core::read_le32_unchecked(
+                        root + entries_off + static_cast<std::size_t>(mid) * k_dx_entry_size);
+                    if (mid_hash <= new_hash)
+                    {
+                        slot = mid;
+                        lo = static_cast<uint16_t>(mid + 1U);
+                    }
+                    else
+                    {
+                        if (mid == 0U)
+                        {
+                            break;
+                        }
+                        hi = static_cast<uint16_t>(mid - 1U);
+                    }
+                }
+            }
+
+            const uint32_t leaf_lb =
+                core::read_le32_unchecked(root + entries_off +
+                                          static_cast<std::size_t>(slot) * k_dx_entry_size + 4U) &
+                0x00FFFFFFU;
+            uint64_t leaf_phys = 0U;
+            err = map_block(dir_ino, leaf_lb, leaf_phys);
+            if (err != core::error::ok || leaf_phys == 0U)
+            {
+                return (err != core::error::ok) ? err : core::error::corrupt_metadata;
+            }
+            bool inserted = false;
+            err = try_insert_in_block(leaf_phys, inserted);
+            if (err != core::error::ok)
+            {
+                return err;
+            }
+            if (inserted)
+            {
+                return core::error::ok;
+            }
+            return dx_split_leaf(dir_ino_num, dir_ino, blk0_phys, leaf_phys, slot, count, limit,
+                                 entries_off, hash_version, name, target_ino, stored_ft, new_hash);
+        }
+
+        // Unsupported HTree layout (e.g. indirect_levels > 0 or legacy/TEA hash): degrade cleanly
+        dir_ino.flags &= ~inode_flags::dir_index;
+        err = write_inode(dir_ino_num, dir_ino);
+        if (err != core::error::ok)
+        {
+            return err;
+        }
     }
 
-    // Allocate a new directory block
+    // Linear directory insertion path
+    const uint32_t num_blocks = static_cast<uint32_t>(div_ceil_u64(dir_ino.size, m_block_size));
+    for (uint32_t lb = 0U; lb < num_blocks; ++lb)
+    {
+        uint64_t phys = 0U;
+        core::error err = map_block(dir_ino, lb, phys);
+        if (err != core::error::ok)
+        {
+            return err;
+        }
+        if (phys == 0U)
+        {
+            continue;
+        }
+        bool inserted = false;
+        err = try_insert_in_block(phys, inserted);
+        if (err != core::error::ok)
+        {
+            return err;
+        }
+        if (inserted)
+        {
+            return core::error::ok;
+        }
+    }
+
+    // Promote single-block linear directory to HTree on overflow when compat_flags::dir_index is
+    // enabled
+    if (m_sb.has_dir_index() && num_blocks == 1U && dir_ino.size == m_block_size)
+    {
+        const core::error perr = dx_promote_dir(dir_ino_num, dir_ino);
+        if (perr != core::error::ok)
+        {
+            return perr;
+        }
+        return dir_add_entry(dir_ino_num, dir_ino, name, target_ino, file_type);
+    }
+
+    // Allocate a new linear directory block
     uint32_t new_phys = 0U;
     core::error err = get_or_alloc_block(dir_ino_num, dir_ino, num_blocks, new_phys);
     if (err != core::error::ok)
@@ -4192,14 +5042,14 @@ core::error ext_volume::dir_add_entry(uint32_t dir_ino_num, inode& dir_ino, std:
     }
     std::memset(m_arena.dir_block.data(), 0, m_block_size);
     const std::span<uint8_t> db(m_arena.dir_block.data(), m_block_size);
-    const uint16_t first_rec_len = static_cast<uint16_t>(
-        m_block_size - (m_sb.has_metadata_csum() ? k_dir_entry_tail_size : 0U));
+    const uint16_t first_rec_len =
+        static_cast<uint16_t>(m_block_size - (has_csum ? k_dir_entry_tail_size : 0U));
     (void)core::store_le32(db, 0U, target_ino);
     (void)core::store_le16(db, 4U, first_rec_len);
     db[6U] = static_cast<uint8_t>(name.size());
     db[7U] = stored_ft;
     std::memcpy(db.data() + 8U, name.data(), name.size());
-    if (m_sb.has_metadata_csum())
+    if (has_csum)
     {
         update_dir_block_checksum(m_csum_seed, dir_ino_num, dir_ino.generation, db);
     }
@@ -4220,35 +5070,25 @@ core::error ext_volume::dir_remove_entry(uint32_t dir_ino_num, inode& dir_ino,
     {
         return core::error::read_only;
     }
-    if ((dir_ino.flags & inode_flags::dir_index) != 0U)
-    {
-        dir_ino.flags &= ~inode_flags::dir_index;
-        const core::error werr = write_inode(dir_ino_num, dir_ino);
-        if (werr != core::error::ok)
-        {
-            return werr;
-        }
-    }
 
-    const uint32_t num_blocks = static_cast<uint32_t>(div_ceil_u64(dir_ino.size, m_block_size));
-    for (uint32_t lb = 0U; lb < num_blocks; ++lb)
+    auto remove_from_leaf = [&](uint32_t leaf_lb, bool& removed) noexcept -> core::error
     {
+        removed = false;
         uint64_t phys = 0U;
-        core::error err = map_block(dir_ino, lb, phys);
+        core::error err = map_block(dir_ino, leaf_lb, phys);
         if (err != core::error::ok)
         {
             return err;
         }
         if (phys == 0U)
         {
-            continue;
+            return core::error::ok;
         }
         err = read_block(phys, m_arena.dir_block);
         if (err != core::error::ok)
         {
             return err;
         }
-
         const std::span<uint8_t> db(m_arena.dir_block.data(), m_block_size);
         std::size_t off = 0U;
         std::size_t prev_off = SIZE_MAX;
@@ -4261,7 +5101,6 @@ core::error ext_volume::dir_remove_entry(uint32_t dir_ino_num, inode& dir_ino,
             {
                 return core::error::corrupt_metadata;
             }
-
             if (entry_ino != 0U && name_len == name.size() && off + 8U + name_len <= m_block_size)
             {
                 const std::string_view entry_name(
@@ -4287,11 +5126,154 @@ core::error ext_volume::dir_remove_entry(uint32_t dir_ino_num, inode& dir_ino,
                     {
                         update_dir_block_checksum(m_csum_seed, dir_ino_num, dir_ino.generation, db);
                     }
+                    removed = true;
                     return write_block(phys, db);
                 }
             }
             prev_off = off;
             off += rec_len;
+        }
+        return core::error::ok;
+    };
+
+    // Preserve inode_flags::dir_index when removing entries from HTree directories
+    if ((dir_ino.flags & inode_flags::dir_index) != 0U && dir_ino.size >= m_block_size)
+    {
+        uint64_t blk0_phys = 0U;
+        core::error err = map_block(dir_ino, 0U, blk0_phys);
+        if (err != core::error::ok)
+        {
+            return err;
+        }
+        if (blk0_phys != 0U)
+        {
+            err = read_block(blk0_phys, m_arena.htree_block);
+            if (err != core::error::ok)
+            {
+                return err;
+            }
+            const uint8_t* root = m_arena.htree_block.data();
+            const uint32_t reserved_zero = core::read_le32_unchecked(root + k_dx_root_info_offset);
+            const uint8_t hash_version = root[k_dx_root_info_offset + 4U];
+            const uint8_t info_length = root[k_dx_root_info_offset + 5U];
+            const uint8_t indirect_levels = root[k_dx_root_info_offset + 6U];
+            std::size_t entries_off = k_dx_root_info_offset + static_cast<std::size_t>(info_length);
+            uint32_t target_hash = 0U;
+            if (reserved_zero == 0U && info_length >= 8U && indirect_levels <= 2U &&
+                entries_off + k_dx_entry_size <= m_block_size &&
+                dx_compute_hash(hash_version, name, target_hash))
+            {
+                uint16_t slot = 0U;
+                uint16_t count = 0U;
+                for (uint8_t lvl = 0U; lvl <= indirect_levels; ++lvl)
+                {
+                    const uint8_t* node = m_arena.htree_block.data();
+                    const uint16_t limit = core::read_le16_unchecked(node + entries_off);
+                    count = core::read_le16_unchecked(node + entries_off + 2U);
+                    if (count == 0U || count > limit ||
+                        entries_off + static_cast<std::size_t>(limit) * k_dx_entry_size >
+                            m_block_size)
+                    {
+                        return core::error::corrupt_metadata;
+                    }
+                    slot = 0U;
+                    if (count > 1U)
+                    {
+                        uint16_t lo = 1U;
+                        uint16_t hi = static_cast<uint16_t>(count - 1U);
+                        while (lo <= hi)
+                        {
+                            const uint16_t mid = static_cast<uint16_t>(lo + (hi - lo) / 2U);
+                            const uint32_t mid_hash = core::read_le32_unchecked(
+                                node + entries_off +
+                                static_cast<std::size_t>(mid) * k_dx_entry_size);
+                            if (mid_hash <= target_hash)
+                            {
+                                slot = mid;
+                                lo = static_cast<uint16_t>(mid + 1U);
+                            }
+                            else
+                            {
+                                if (mid == 0U)
+                                {
+                                    break;
+                                }
+                                hi = static_cast<uint16_t>(mid - 1U);
+                            }
+                        }
+                    }
+                    if (lvl < indirect_levels)
+                    {
+                        const uint32_t child_lb =
+                            core::read_le32_unchecked(
+                                node + entries_off +
+                                static_cast<std::size_t>(slot) * k_dx_entry_size + 4U) &
+                            0x00FFFFFFU;
+                        uint64_t child_phys = 0U;
+                        err = map_block(dir_ino, child_lb, child_phys);
+                        if (err != core::error::ok || child_phys == 0U)
+                        {
+                            return (err != core::error::ok) ? err : core::error::corrupt_metadata;
+                        }
+                        err = read_block(child_phys, m_arena.htree_block);
+                        if (err != core::error::ok)
+                        {
+                            return err;
+                        }
+                        entries_off = k_dx_node_entries_offset;
+                    }
+                }
+
+                const uint8_t* leaf_idx_node = m_arena.htree_block.data();
+                for (;;)
+                {
+                    const uint32_t leaf_lb =
+                        core::read_le32_unchecked(leaf_idx_node + entries_off +
+                                                  static_cast<std::size_t>(slot) * k_dx_entry_size +
+                                                  4U) &
+                        0x00FFFFFFU;
+                    bool removed = false;
+                    err = remove_from_leaf(leaf_lb, removed);
+                    if (err != core::error::ok)
+                    {
+                        return err;
+                    }
+                    if (removed)
+                    {
+                        return core::error::ok;
+                    }
+                    if (static_cast<uint32_t>(slot) + 1U >= count)
+                    {
+                        break;
+                    }
+                    const uint32_t next_hash = core::read_le32_unchecked(
+                        leaf_idx_node + entries_off +
+                        static_cast<std::size_t>(static_cast<uint32_t>(slot) + 1U) *
+                            k_dx_entry_size);
+                    if ((next_hash & 1U) == 0U)
+                    {
+                        break;
+                    }
+                    ++slot;
+                }
+                return core::error::not_found;
+            }
+        }
+    }
+
+    const uint32_t num_blocks = static_cast<uint32_t>(div_ceil_u64(dir_ino.size, m_block_size));
+    const uint32_t start_lb = ((dir_ino.flags & inode_flags::dir_index) != 0U) ? 1U : 0U;
+    for (uint32_t lb = start_lb; lb < num_blocks; ++lb)
+    {
+        bool removed = false;
+        const core::error err = remove_from_leaf(lb, removed);
+        if (err != core::error::ok)
+        {
+            return err;
+        }
+        if (removed)
+        {
+            return core::error::ok;
         }
     }
     return core::error::not_found;
@@ -4343,7 +5325,27 @@ core::error ext_volume::dir_update_entry_inode(uint32_t dir_ino_num, const inode
                     }
                     if (m_sb.has_metadata_csum())
                     {
-                        update_dir_block_checksum(m_csum_seed, dir_ino_num, dir_ino.generation, db);
+                        if (lb == 0U && (dir_ino.flags & inode_flags::dir_index) != 0U)
+                        {
+                            const uint8_t info_length = db[k_dx_root_info_offset + 5U];
+                            const std::size_t entries_off =
+                                k_dx_root_info_offset + static_cast<std::size_t>(info_length);
+                            if (entries_off + k_dx_entry_size <= m_block_size)
+                            {
+                                const uint16_t limit =
+                                    core::read_le16_unchecked(db.data() + entries_off);
+                                const uint16_t count =
+                                    core::read_le16_unchecked(db.data() + entries_off + 2U);
+                                update_dx_block_checksum(m_csum_seed, dir_ino_num,
+                                                         dir_ino.generation, db, entries_off, count,
+                                                         limit);
+                            }
+                        }
+                        else
+                        {
+                            update_dir_block_checksum(m_csum_seed, dir_ino_num, dir_ino.generation,
+                                                      db);
+                        }
                     }
                     return write_block(phys, db);
                 }
@@ -5075,8 +6077,8 @@ core::result<std::size_t> ext_volume::write(fs::backend_handle h,
     std::size_t done = 0U;
     while (done < data.size())
     {
-        // Flush batch before staging buffer approaches capacity on large multi-group writes
-        if (tx.active && m_tx_count >= (ext_arena::k_max_jbd2_tx_blocks - 6U))
+        // Flush batch before staging buffer approaches capacity or journal ring wraps
+        if (tx.active && jbd2_needs_flush())
         {
             if (fh.position + done > ino.size)
             {
@@ -5087,7 +6089,7 @@ core::result<std::size_t> ext_volume::write(fs::backend_handle h,
                     return err;
                 }
             }
-            err = tx.commit();
+            err = tx.commit(true);
             if (err != core::error::ok)
             {
                 return err;
@@ -5256,7 +6258,7 @@ core::error ext_volume::truncate(fs::backend_handle h, uint64_t new_size) noexce
     {
         return err;
     }
-    return tx.commit();
+    return tx.commit(true);
 }
 
 core::error ext_volume::sync_file(fs::backend_handle h) noexcept
