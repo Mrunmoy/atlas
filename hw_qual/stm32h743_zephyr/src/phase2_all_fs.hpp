@@ -245,7 +245,7 @@ inline phase2_result run_phase2_all_filesystems() noexcept
             ++res.passed_count;
         }
         vol->~ext_volume();
-        arena->~ext_arena();
+        std::destroy_at(arena);
     }
 
     // 7. ext4 + JBD2 (2 MiB = 4096 sectors -> format_ext4(auth, true))
@@ -265,7 +265,7 @@ inline phase2_result run_phase2_all_filesystems() noexcept
             ++res.passed_count;
         }
         vol->~ext_volume();
-        arena->~ext_arena();
+        std::destroy_at(arena);
     }
 
     printk("[PHASE2] Summary: %u/%u native Atlas filesystems PASSED\n",
