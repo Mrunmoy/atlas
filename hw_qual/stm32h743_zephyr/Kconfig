@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Mrunmoy <mrunmoy@gmail.com>
+
+source "Kconfig.zephyr"
+
+menu "Atlas STM32H743 Qualification Firmware"
+
+config ATLAS_HW_ALLOW_SD_WRITE
+    bool "Allow destructive writes to physical SD card (DANGEROUS)"
+    default n
+    help
+      When disabled (default), Phase 1 physical SDMMC1 qualification is strictly
+      read-only (CMD0..CMD18 only, zero write commands issued).
+
+config ATLAS_DAQ_RING_KIB
+    int "Phase 3 DAQ ring buffer size in KiB"
+    default 416
+    range 64 448
+    help
+      Size of the static caller-owned DAQ ring buffer in AXI SRAM.
+      416 KiB buffers >= 160 KiB/s across a 2.5 s storage stall (400 KiB)
+      without packet loss while leaving headroom in STM32H743 512 KiB AXI SRAM.
+
+config ATLAS_STALL_MS
+    int "Phase 3 controlled storage stall duration (ms)"
+    default 2500
+    range 100 10000
+    help
+      Duration of the controlled storage stall injected in Phase 3 to prove
+      independent RTOS task progress and lossless ring buffering.
+
+config ATLAS_ENDURANCE_SECONDS
+    int "Phase 3 continuous endurance run duration (seconds)"
+    default 15
+    range 5 28800
+    help
+      Total duration of the Phase 3 multi-task DAQ soak test (default 15 s
+      for smoke validation; configurable up to 28800 s = 8 hours).
+
+endmenu
