@@ -764,3 +764,35 @@ TEST_F(journal_test, replay_apple_rejects_wrapping_sector_target)
               atlas::hfsplus::k_fs_ok);
     EXPECT_EQ(std::memcmp(read_back.data(), sentinel.data(), read_back.size()), 0);
 }
+
+TEST_F(journal_test, commit_calls_device_sync_barriers)
+{
+    // JNL2 commit must invoke at least two device sync() barriers (after writing journal+info,
+    // and after home-block checkpoint before marking clean).
+    std::array<std::uint8_t, atlas::hfsplus::k_default_block_size> payload{};
+    payload.fill(0x5Au);
+
+    const std::uint64_t before_jnl2 = atlas::hfsplus::test_support::g_test_disk.sync_count;
+    ASSERT_EQ(m_journal.begin(), atlas::hfsplus::k_fs_ok);
+    ASSERT_EQ(m_journal.log_block(k_target_abn, payload.data(),
+                                  static_cast<std::uint32_t>(payload.size())),
+              atlas::hfsplus::k_fs_ok);
+    ASSERT_EQ(m_journal.commit(), atlas::hfsplus::k_fs_ok);
+    EXPECT_GE(atlas::hfsplus::test_support::g_test_disk.sync_count - before_jnl2, 2u);
+
+    // Apple journal commit must likewise invoke at least two device sync() barriers.
+    atlas::hfsplus::journal apple{};
+    const std::uint64_t j_off =
+        static_cast<std::uint64_t>(k_journal_start_abn) * atlas::hfsplus::k_default_block_size;
+    const std::uint64_t j_size = 16u * atlas::hfsplus::k_default_block_size;
+    apple.bind_apple(&m_io, k_info_abn, m_staging.data(), j_off, j_size);
+    ASSERT_EQ(apple.create_empty(), atlas::hfsplus::k_fs_ok);
+
+    const std::uint64_t before_apple = atlas::hfsplus::test_support::g_test_disk.sync_count;
+    ASSERT_EQ(apple.begin(), atlas::hfsplus::k_fs_ok);
+    ASSERT_EQ(
+        apple.log_block(k_target_abn, payload.data(), static_cast<std::uint32_t>(payload.size())),
+        atlas::hfsplus::k_fs_ok);
+    ASSERT_EQ(apple.commit(), atlas::hfsplus::k_fs_ok);
+    EXPECT_GE(atlas::hfsplus::test_support::g_test_disk.sync_count - before_apple, 2u);
+}

@@ -24,8 +24,9 @@ namespace atlas::hfsplus
 {
 /// @brief Kept for tests / callers that size small fixtures; not a mount limit.
 static constexpr std::uint32_t k_max_bitmap_blocks = 65536;
-/// @brief Bitmap window bytes.
-static constexpr std::uint32_t k_bitmap_window_bytes = k_default_block_size;
+/// @brief Bitmap window bytes (sized to k_max_allocation_block_size so every valid block_size
+/// divides it).
+static constexpr std::uint32_t k_bitmap_window_bytes = k_max_allocation_block_size;
 
 /// @brief Bitmap of free and allocated blocks.
 class allocation_bitmap
@@ -68,6 +69,15 @@ public:
     // ── bits ─────────────────────────────────────────────────
     [[nodiscard]] std::int32_t find_free(std::uint32_t count, std::uint32_t hint,
                                          std::uint32_t& out_start);
+    /// @brief Find the first contiguous run of 1..max_count free blocks starting from hint.
+    /// @param max_count Maximum blocks desired.
+    /// @param hint Search hint.
+    /// @param out_start First free block written on success.
+    /// @param out_count Contiguous free block count written on success (1..max_count).
+    /// @return k_fs_ok on success, or k_fs_err_disk_full if no free blocks exist.
+    [[nodiscard]] std::int32_t find_free_partial(std::uint32_t max_count, std::uint32_t hint,
+                                                 std::uint32_t& out_start,
+                                                 std::uint32_t& out_count);
     /// @brief Mark a run of blocks allocated.
     /// @param start First allocation block.
     /// @param count Number of items.

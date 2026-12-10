@@ -5,6 +5,7 @@
 
 #include "atlas/hfsplus/extents.hpp"
 
+#include <algorithm>
 #include <cstring>
 
 namespace atlas::hfsplus
@@ -76,11 +77,11 @@ std::int32_t allocation_bitmap::zero_all()
 
     m_fork->logical_size = static_cast<std::uint64_t>(m_fork->total_blocks) * block_size;
 
-    std::array<std::uint8_t, k_bitmap_window_bytes> zero{};
+    std::array<std::uint8_t, k_default_block_size> zero{};
     std::uint64_t off = 0;
     while (off < bytes_needed)
     {
-        std::uint32_t n = k_bitmap_window_bytes;
+        std::uint32_t n = k_default_block_size;
         if (off + n > bytes_needed)
         {
             n = static_cast<std::uint32_t>(bytes_needed - off);
@@ -148,6 +149,47 @@ std::int32_t allocation_bitmap::find_free(std::uint32_t count, std::uint32_t hin
         }
     }
 
+    return k_fs_err_disk_full;
+}
+
+std::int32_t allocation_bitmap::find_free_partial(std::uint32_t max_count, std::uint32_t hint,
+                                                  std::uint32_t& out_start,
+                                                  std::uint32_t& out_count)
+{
+    if (max_count == 0 || m_total_blocks == 0)
+    {
+        return k_fs_err_invalid;
+    }
+
+    if (hint >= m_total_blocks)
+    {
+        hint = 0;
+    }
+
+    auto scan_range = [this, max_count, &out_start, &out_count](std::uint32_t begin,
+                                                                std::uint32_t end) -> bool
+    {
+        for (std::uint32_t s = begin; s < end; ++s)
+        {
+            if (is_free(s))
+            {
+                std::uint32_t run = 1;
+                while (run < max_count && s + run < m_total_blocks && is_free(s + run))
+                {
+                    ++run;
+                }
+                out_start = s;
+                out_count = run;
+                return true;
+            }
+        }
+        return false;
+    };
+
+    if (scan_range(hint, m_total_blocks) || scan_range(0, hint))
+    {
+        return k_fs_ok;
+    }
     return k_fs_err_disk_full;
 }
 
@@ -303,18 +345,26 @@ std::int32_t allocation_bitmap::flush_window()
         return k_fs_err_invalid;
     }
 
+    const std::uint32_t block_size = m_io->block_size();
+    if (block_size == 0 || (k_bitmap_window_bytes % block_size) != 0)
+    {
+        return k_fs_err_corrupt;
+    }
+
     const std::uint64_t off = static_cast<std::uint64_t>(m_window_index) * k_bitmap_window_bytes;
+    const std::uint64_t fork_bytes = static_cast<std::uint64_t>(m_fork->total_blocks) * block_size;
+    if (off >= fork_bytes)
+    {
+        return k_fs_err_corrupt;
+    }
+    const std::uint32_t to_write = static_cast<std::uint32_t>(
+        std::min<std::uint64_t>(k_bitmap_window_bytes, fork_bytes - off));
 
     if (m_journal != nullptr && m_journal->enabled() && m_journal->in_transaction())
     {
-        const std::uint32_t block_size = m_io->block_size();
-        if (block_size == 0 || (k_bitmap_window_bytes % block_size) != 0)
-        {
-            return k_fs_err_corrupt;
-        }
-        const std::uint32_t blocks_per_window = k_bitmap_window_bytes / block_size;
+        const std::uint32_t blocks_to_log = (to_write + block_size - 1) / block_size;
         const std::uint32_t first_logical = static_cast<std::uint32_t>(off / block_size);
-        for (std::uint32_t i = 0; i < blocks_per_window; ++i)
+        for (std::uint32_t i = 0; i < blocks_to_log; ++i)
         {
             std::uint32_t phys = 0;
             const std::int32_t rr = extent_map::resolve(*m_fork, first_logical + i, phys);
@@ -335,8 +385,7 @@ std::int32_t allocation_bitmap::flush_window()
         return k_fs_ok;
     }
 
-    const std::int32_t rc =
-        extent_map::write_fork(*m_io, *m_fork, off, m_window.data(), k_bitmap_window_bytes);
+    const std::int32_t rc = extent_map::write_fork(*m_io, *m_fork, off, m_window.data(), to_write);
     if (rc != k_fs_ok)
     {
         return rc;

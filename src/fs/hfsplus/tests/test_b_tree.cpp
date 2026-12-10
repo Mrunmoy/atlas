@@ -986,3 +986,178 @@ TEST(b_tree, delete_emptying_intermediate_index_node_stays_searchable)
         atlas::hfsplus::k_fs_ok);
     EXPECT_TRUE(found);
 }
+
+TEST_F(b_tree_test, eight_kib_node_splits_at_255_record_limit)
+{
+    constexpr std::uint16_t k_node_size = 8192;
+    constexpr std::uint32_t k_initial_nodes = 8;
+
+    atlas::hfsplus::test_support::init_test_disk(4096);
+    atlas::hfsplus::block_io io{};
+    io.bind(&atlas::hfsplus::test_support::g_test_disk, 4096, 0U,
+            &atlas::hfsplus::test_support::g_test_arena);
+
+    atlas::hfsplus::fork_data fork{};
+    fork.extents[0].start_block = 0;
+    fork.extents[0].block_count = (k_initial_nodes * k_node_size) / 4096;
+    fork.total_blocks = fork.extents[0].block_count;
+    fork.logical_size = static_cast<std::uint64_t>(k_initial_nodes) * k_node_size;
+
+    std::array<std::uint8_t, atlas::hfsplus::k_max_node_size> node_buf{};
+    atlas::hfsplus::b_tree tree{};
+    tree.bind(&io, &fork, node_buf.data());
+
+    atlas::hfsplus::bt_header hdr{};
+    hdr.depth = 1;
+    hdr.root = 1;
+    hdr.leaf_records = 0;
+    hdr.first_leaf = 1;
+    hdr.last_leaf = 1;
+    hdr.node_size = k_node_size;
+    hdr.max_key_length = 4;
+    hdr.total_nodes = k_initial_nodes;
+    hdr.free_nodes = k_initial_nodes - 2;
+    hdr.clump_size = k_node_size;
+    ASSERT_EQ(tree.write_header(hdr), atlas::hfsplus::k_fs_ok);
+
+    std::array<std::uint8_t, k_node_size> empty_leaf{};
+    empty_leaf[8] = atlas::hfsplus::k_node_leaf;
+    empty_leaf[9] = 1;
+    atlas::hfsplus::store_be16(empty_leaf.data() + k_node_size - 2,
+                               atlas::hfsplus::k_bt_node_desc_size);
+    ASSERT_EQ(atlas::hfsplus::extent_map::write_fork(io, fork, k_node_size, empty_leaf.data(),
+                                                     k_node_size),
+              atlas::hfsplus::k_fs_ok);
+
+    // Insert 300 small (4-byte key, 4-byte data) records into an 8 KiB node.
+    // Pre-fix: free_space() ignored the 255-record cap and failed at record 256 with
+    // k_fs_err_no_space.
+    constexpr std::uint32_t k_total = 300;
+    for (std::uint32_t i = 0; i < k_total; ++i)
+    {
+        std::array<std::uint8_t, 4> key{};
+        atlas::hfsplus::store_be32(key.data(), i);
+        ASSERT_EQ(tree.insert(key.data(), 4, key.data(), 4, compare_u32_be_keys, nullptr),
+                  atlas::hfsplus::k_fs_ok)
+            << "i=" << i;
+    }
+
+    atlas::hfsplus::bt_header after{};
+    ASSERT_EQ(tree.read_header(after), atlas::hfsplus::k_fs_ok);
+    EXPECT_EQ(after.leaf_records, k_total);
+    EXPECT_GE(after.depth, 2u);
+
+    for (std::uint32_t i = 0; i < k_total; ++i)
+    {
+        std::array<std::uint8_t, 4> key{};
+        atlas::hfsplus::store_be32(key.data(), i);
+        std::uint32_t node_num = 0;
+        std::uint16_t rec_idx = 0;
+        bool found = false;
+        ASSERT_EQ(
+            tree.search(key.data(), 4, compare_u32_be_keys, nullptr, node_num, rec_idx, found),
+            atlas::hfsplus::k_fs_ok);
+        EXPECT_TRUE(found) << "i=" << i;
+    }
+}
+
+TEST_F(b_tree_test, delete_record_zero_updates_parent_index_key)
+{
+    constexpr std::uint16_t k_node_size = 512;
+    constexpr std::uint32_t k_initial_nodes = 32;
+
+    atlas::hfsplus::test_support::init_test_disk(4096);
+    atlas::hfsplus::block_io io{};
+    io.bind(&atlas::hfsplus::test_support::g_test_disk, 4096, 0U,
+            &atlas::hfsplus::test_support::g_test_arena);
+
+    atlas::hfsplus::fork_data fork{};
+    fork.extents[0].start_block = 0;
+    fork.extents[0].block_count = (k_initial_nodes * k_node_size + 4095) / 4096;
+    fork.total_blocks = fork.extents[0].block_count;
+    fork.logical_size = static_cast<std::uint64_t>(k_initial_nodes) * k_node_size;
+
+    std::array<std::uint8_t, atlas::hfsplus::k_max_node_size> node_buf{};
+    atlas::hfsplus::b_tree tree{};
+    tree.bind(&io, &fork, node_buf.data());
+
+    atlas::hfsplus::bt_header hdr{};
+    hdr.depth = 1;
+    hdr.root = 1;
+    hdr.leaf_records = 0;
+    hdr.first_leaf = 1;
+    hdr.last_leaf = 1;
+    hdr.node_size = k_node_size;
+    hdr.max_key_length = 4;
+    hdr.total_nodes = k_initial_nodes;
+    hdr.free_nodes = k_initial_nodes - 2;
+    hdr.clump_size = k_node_size;
+    ASSERT_EQ(tree.write_header(hdr), atlas::hfsplus::k_fs_ok);
+
+    std::array<std::uint8_t, k_node_size> empty_leaf{};
+    empty_leaf[8] = atlas::hfsplus::k_node_leaf;
+    empty_leaf[9] = 1;
+    atlas::hfsplus::store_be16(empty_leaf.data() + k_node_size - 2,
+                               atlas::hfsplus::k_bt_node_desc_size);
+    ASSERT_EQ(atlas::hfsplus::extent_map::write_fork(io, fork, k_node_size, empty_leaf.data(),
+                                                     k_node_size),
+              atlas::hfsplus::k_fs_ok);
+
+    // Insert even keys 2, 4, 6, ..., 160 to force multiple leaf splits.
+    for (std::uint32_t i = 1; i <= 80; ++i)
+    {
+        std::array<std::uint8_t, 4> key{};
+        atlas::hfsplus::store_be32(key.data(), i * 2u);
+        ASSERT_EQ(tree.insert(key.data(), 4, key.data(), 4, compare_u32_be_keys, nullptr),
+                  atlas::hfsplus::k_fs_ok);
+    }
+
+    atlas::hfsplus::bt_header split_hdr{};
+    ASSERT_EQ(tree.read_header(split_hdr), atlas::hfsplus::k_fs_ok);
+    ASSERT_GE(split_hdr.depth, 2u);
+
+    // Read root index and grab record 1's key (first key of second child).
+    ASSERT_EQ(tree.read_node(split_hdr.root), atlas::hfsplus::k_fs_ok);
+    ASSERT_GE(tree.current_node_record_count(), 2u);
+    std::uint16_t klen = 0;
+    const std::uint8_t* kptr = tree.record_key(1, klen);
+    ASSERT_NE(kptr, nullptr);
+    ASSERT_EQ(klen, 4u);
+    const std::uint32_t second_child_first_key = atlas::hfsplus::load_be32(kptr);
+
+    // Delete that exact record 0 from the second child leaf.
+    std::array<std::uint8_t, 4> del_key{};
+    atlas::hfsplus::store_be32(del_key.data(), second_child_first_key);
+    ASSERT_EQ(tree.remove(del_key.data(), 4, compare_u32_be_keys, nullptr),
+              atlas::hfsplus::k_fs_ok);
+
+    // Root index record 1's separator key must now be updated to second_child_first_key + 2.
+    ASSERT_EQ(tree.read_node(split_hdr.root), atlas::hfsplus::k_fs_ok);
+    kptr = tree.record_key(1, klen);
+    ASSERT_NE(kptr, nullptr);
+    EXPECT_EQ(atlas::hfsplus::load_be32(kptr), second_child_first_key + 2u);
+
+    // Searching for the deleted key must return not found, and all other keys must remain found.
+    std::uint32_t node_num = 0;
+    std::uint16_t rec_idx = 0;
+    bool found = false;
+    ASSERT_EQ(
+        tree.search(del_key.data(), 4, compare_u32_be_keys, nullptr, node_num, rec_idx, found),
+        atlas::hfsplus::k_fs_ok);
+    EXPECT_FALSE(found);
+
+    for (std::uint32_t i = 1; i <= 80; ++i)
+    {
+        const std::uint32_t v = i * 2u;
+        if (v == second_child_first_key)
+        {
+            continue;
+        }
+        std::array<std::uint8_t, 4> key{};
+        atlas::hfsplus::store_be32(key.data(), v);
+        ASSERT_EQ(
+            tree.search(key.data(), 4, compare_u32_be_keys, nullptr, node_num, rec_idx, found),
+            atlas::hfsplus::k_fs_ok);
+        EXPECT_TRUE(found) << "v=" << v;
+    }
+}

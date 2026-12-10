@@ -431,10 +431,34 @@ std::int32_t b_tree::remove(const std::uint8_t* key, std::uint16_t key_len, key_
     }
 
     parse_desc(m_node_buf, d);
+    std::array<std::uint8_t, k_catalog_key_max_length> new_first_key{};
+    std::uint16_t new_first_key_len = 0;
+    const bool need_parent_key_update = (rec_idx == 0 && d.num_records > 0 && m_header.depth >= 2);
+    if (need_parent_key_update)
+    {
+        std::uint16_t k_len = 0;
+        const std::uint8_t* k = record_key(0, k_len);
+        if (k != nullptr && k_len <= new_first_key.size())
+        {
+            new_first_key_len = k_len;
+            std::memcpy(new_first_key.data(), k, k_len);
+        }
+    }
+
     const std::int32_t wn = write_node(node_num);
     if (wn != k_fs_ok)
     {
         return wn;
+    }
+
+    if (need_parent_key_update && new_first_key_len > 0)
+    {
+        const std::int32_t uk =
+            update_parent_key(node_num, new_first_key.data(), new_first_key_len, cmp, ctx);
+        if (uk != k_fs_ok)
+        {
+            return uk;
+        }
     }
 
     // Reclaim empty leaves when the tree has an index (depth >= 2) and this
@@ -1945,15 +1969,25 @@ std::int32_t b_tree::find_parent(std::uint32_t child, std::uint32_t& parent_out,
         }
     }
 
-    // Fallback: scan allocated index nodes (clobbers m_nodeBuf).
+    // Fallback: scan allocated index nodes (clobbers m_node_buf).
     if (read_node_internal(0, m_io->arena()->split_source().data()) != k_fs_ok)
     {
         return k_fs_err_corrupt;
     }
+    const std::uint32_t header_cap = map_record_capacity(m_header.node_size);
     const std::uint8_t* map = m_io->arena()->split_source().data() + k_bt_map_rec_offset;
     for (std::uint32_t n = 1; n < m_header.total_nodes; ++n)
     {
-        if (!map_bit_get(map, n))
+        bool used = false;
+        if (n < header_cap)
+        {
+            used = map_bit_get(map, n);
+        }
+        else if (!get_node_map_bit(n, used))
+        {
+            break;
+        }
+        if (!used)
         {
             continue;
         }
@@ -1985,6 +2019,114 @@ std::int32_t b_tree::find_parent(std::uint32_t child, std::uint32_t& parent_out,
         }
     }
     return k_fs_err_not_found;
+}
+
+std::int32_t b_tree::update_parent_key(std::uint32_t child, const std::uint8_t* new_key,
+                                       std::uint16_t new_key_len, key_compare cmp, void* ctx)
+{
+    if (new_key == nullptr || new_key_len == 0)
+    {
+        return k_fs_ok;
+    }
+
+    std::uint32_t cur_child = child;
+    for (std::uint8_t hops = 0; hops < k_max_search_depth; ++hops)
+    {
+        if (cur_child == m_header.root)
+        {
+            break;
+        }
+        std::uint32_t parent = 0;
+        std::uint16_t child_idx = 0;
+        const std::int32_t fp = find_parent(cur_child, parent, child_idx);
+        if (fp == k_fs_err_not_found)
+        {
+            break;
+        }
+        if (fp != k_fs_ok)
+        {
+            return fp;
+        }
+
+        const std::int32_t pr = read_node(parent);
+        if (pr != k_fs_ok)
+        {
+            return pr;
+        }
+
+        node_desc pd{};
+        parse_desc(m_node_buf, pd);
+        if (pd.kind != k_node_index || child_idx >= pd.num_records)
+        {
+            return k_fs_err_corrupt;
+        }
+
+        const std::uint16_t old_off = record_offset(m_node_buf, child_idx);
+        const std::uint16_t next_off =
+            record_offset(m_node_buf, static_cast<std::uint16_t>(child_idx + 1));
+        const std::uint16_t old_rec_size = static_cast<std::uint16_t>(next_off - old_off);
+        const std::uint16_t new_rec_size = record_bytes(new_key_len, 4);
+
+        std::uint8_t child_ptr[4];
+        store_be32(child_ptr, cur_child);
+
+        if (new_rec_size <= old_rec_size ||
+            static_cast<std::uint32_t>(free_space(m_node_buf)) + old_rec_size >= new_rec_size)
+        {
+            const std::int32_t dr = delete_record(m_node_buf, child_idx);
+            if (dr != k_fs_ok)
+            {
+                return dr;
+            }
+            const std::int32_t ir =
+                insert_record(m_node_buf, child_idx, new_key, new_key_len, child_ptr, 4);
+            if (ir != k_fs_ok)
+            {
+                return ir;
+            }
+            const std::int32_t wn = write_node(parent);
+            if (wn != k_fs_ok)
+            {
+                return wn;
+            }
+        }
+        else
+        {
+            // Parent index node is completely full and the replacement key is longer.
+            // Try splitting via delete + insert_into_index if free nodes are available;
+            // if the volume is completely full, keeping the smaller old separator key
+            // remains search-valid (old_key < new_key).
+            const std::uint32_t need = (parent == m_header.root) ? 2u : 1u;
+            if (m_header.free_nodes < need && ensure_free_nodes(need) != k_fs_ok)
+            {
+                break;
+            }
+            const std::int32_t dr = delete_record(m_node_buf, child_idx);
+            if (dr != k_fs_ok)
+            {
+                return dr;
+            }
+            const std::int32_t wn = write_node(parent);
+            if (wn != k_fs_ok)
+            {
+                return wn;
+            }
+            const std::int32_t ii =
+                insert_into_index(parent, new_key, new_key_len, cur_child, cmp, ctx);
+            if (ii != k_fs_ok)
+            {
+                return ii;
+            }
+        }
+
+        if (child_idx != 0)
+        {
+            break;
+        }
+        cur_child = parent;
+    }
+
+    return k_fs_ok;
 }
 
 std::int32_t b_tree::free_node(std::uint32_t node_num)
@@ -2311,6 +2453,10 @@ std::uint16_t b_tree::free_space(const std::uint8_t* buf) const
 {
     node_desc d{};
     parse_desc(buf, d);
+    if (d.num_records >= k_max_records_per_node)
+    {
+        return 0;
+    }
     const std::uint16_t table_start =
         static_cast<std::uint16_t>(m_header.node_size - 2 * (d.num_records + 1));
     const std::uint16_t last_rec_end = (d.num_records == 0)
