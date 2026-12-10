@@ -61,16 +61,17 @@ collect_cpp_files() {
 
 cmd_format() {
     echo "=== [build] Checking clang-format, script syntax, and static hygiene ==="
+    local cf="${CLANG_FORMAT:-clang-format}"
     bash -n tools/build.sh tools/release.sh
     for s in scripts/*.sh; do
         [[ -f "$s" ]] && bash -n "$s"
     done
-    if command -v clang-format >/dev/null 2>&1; then
-        collect_cpp_files | xargs clang-format --dry-run --Werror
+    if command -v "${cf}" >/dev/null 2>&1; then
+        collect_cpp_files | xargs "${cf}" --dry-run --Werror
     elif [[ "${ATLAS_IN_NIX:-0}" != "1" ]] && command -v nix >/dev/null 2>&1; then
         exec env ATLAS_IN_NIX=1 nix develop --command "$0" format
     else
-        echo "Error: clang-format not found and nix is unavailable." >&2
+        echo "Error: ${cf} not found and nix is unavailable." >&2
         exit 1
     fi
     local dirs=("src/")
@@ -86,12 +87,13 @@ cmd_format() {
 
 cmd_format_fix() {
     echo "=== [build] Formatting C++ sources in place ==="
-    if command -v clang-format >/dev/null 2>&1; then
-        collect_cpp_files | xargs clang-format -i
+    local cf="${CLANG_FORMAT:-clang-format}"
+    if command -v "${cf}" >/dev/null 2>&1; then
+        collect_cpp_files | xargs "${cf}" -i
     elif [[ "${ATLAS_IN_NIX:-0}" != "1" ]] && command -v nix >/dev/null 2>&1; then
         exec env ATLAS_IN_NIX=1 nix develop --command "$0" format-fix
     else
-        echo "Error: clang-format not found and nix is unavailable." >&2
+        echo "Error: ${cf} not found and nix is unavailable." >&2
         exit 1
     fi
     echo "[build] Formatting complete."

@@ -16,10 +16,10 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install host tools
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ninja-build dosfstools e2fsprogs exfatprogs gdisk clang-format
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ninja-build dosfstools e2fsprogs exfatprogs gdisk clang-format-17
 
       - name: Static Hygiene & Formatting Check
-        run: ./tools/build.sh format
+        run: CLANG_FORMAT=clang-format-17 ./tools/build.sh format
 
       - name: Host Debug (Strict) + Instantiated-Template Zero-Alloc Check
         run: ./tools/build.sh debug
@@ -97,7 +97,7 @@ jobs:
       - name: Install ARM and AArch64 toolchains
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ninja-build gcc-arm-none-eabi libnewlib-arm-none-eabi g++-aarch64-linux-gnu
+          sudo apt-get install -y --no-install-recommends ninja-build gcc-arm-none-eabi libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib g++-aarch64-linux-gnu
 
       - name: Cross-Compile ARM Cortex-M0+/M4F/M7/A9 + Zero-Alloc
         run: ./tools/build.sh arm

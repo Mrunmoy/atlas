@@ -153,7 +153,9 @@ int op_readdir(const char* path, void* buf, fuse_fill_dir_t filler, off_t /*offs
         {
             break;
         }
-        struct stat st{};
+        struct stat st
+        {
+        };
         const bool is_dir = (ent.type == fs::file_type::directory);
         st.st_mode = is_dir ? (S_IFDIR | 0755U) : (S_IFREG | 0644U);
         st.st_size = static_cast<off_t>(ent.size);

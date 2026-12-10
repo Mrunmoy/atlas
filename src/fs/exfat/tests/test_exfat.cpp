@@ -422,7 +422,7 @@ TEST(ExfatVolume, LongFilenamesUnicodeUpCaseAndDirectoryGrowth)
         {"/caf\xC3\xA9.txt", "/CAF\xC3\x89.TXT"},                           // café <-> CAFÉ
         {"/\xCE\xB1\xCE\xB2\xCE\xB3.dat", "/\xCE\x91\xCE\x92\xCE\x93.DAT"}, // αβγ <-> ΑΒΓ
         {"/\xD0\xBF\xD1\x80\xD0\xB8\xD0\xB2\xD0\xB5\xD1\x82.bin",
-         "/\xD0\x9F\xD0\xA0\xD0\x98\xD0\x92\xD0\x95\xD0\xA2.BIN"},        // привет <-> ПРИВЕТ
+         "/\xD0\x9F\xD0\xA0\xD0\x98\xD0\x92\xD0\x95\xD0\xA2.BIN"}, // привет <-> ПРИВЕТ
         {"/rocket_\xF0\x9F\x9A\x80.txt", "/ROCKET_\xF0\x9F\x9A\x80.TXT"}, // 🚀 surrogate pair
     };
 

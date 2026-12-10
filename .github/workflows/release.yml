@@ -100,7 +100,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            ninja-build gcc-arm-none-eabi libnewlib-arm-none-eabi g++-aarch64-linux-gnu \
+            ninja-build gcc-arm-none-eabi libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib g++-aarch64-linux-gnu \
             dosfstools e2fsprogs exfatprogs gdisk
 
       - name: Determine release version

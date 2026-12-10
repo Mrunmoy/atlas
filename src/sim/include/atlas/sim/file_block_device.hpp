@@ -61,7 +61,9 @@ public:
         }
         else if (sector_count == 0U)
         {
-            struct stat st{};
+            struct stat st
+            {
+            };
             if (::fstat(fd, &st) != 0)
             {
                 ::close(fd);

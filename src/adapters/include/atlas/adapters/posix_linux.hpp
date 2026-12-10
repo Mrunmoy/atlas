@@ -78,7 +78,9 @@ class posix_monotonic_clock final : public core::monotonic_clock
 public:
     [[nodiscard]] uint64_t now_us() const noexcept override
     {
-        struct timespec ts{};
+        struct timespec ts
+        {
+        };
         if (::clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
         {
             return 0U;
@@ -94,7 +96,9 @@ class posix_wall_clock final : public core::wall_clock
 public:
     [[nodiscard]] uint64_t unix_time_s() const noexcept override
     {
-        struct timespec ts{};
+        struct timespec ts
+        {
+        };
         if (::clock_gettime(CLOCK_REALTIME, &ts) != 0)
         {
             return 0U;

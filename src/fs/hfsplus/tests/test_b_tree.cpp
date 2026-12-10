@@ -422,8 +422,7 @@ TEST_F(b_tree_test, sustained_churn_at_deep_index_reuses_reclaimed_nodes)
     // inserts, to confirm reclaimed-node reuse and search correctness
     // survive that combination -- precisely the access pattern where
     // free-node-map/bitmap drift or stale-key bugs tend to hide.
-    auto path_for = [](char* buf, std::size_t buf_size, int i)
-    {
+    auto path_for = [](char* buf, std::size_t buf_size, int i) {
         std::snprintf(buf, buf_size, "/L%03d_XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX",
                       i);
     };

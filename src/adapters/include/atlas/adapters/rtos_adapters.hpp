@@ -275,7 +275,9 @@ public:
     }
 
 private:
-    struct k_mutex m_mtx{};
+    struct k_mutex m_mtx
+    {
+    };
 };
 
 /// Zephyr RTOS quiescence waiter adapter.
@@ -302,7 +304,9 @@ public:
     }
 
 private:
-    struct k_sem m_sem{};
+    struct k_sem m_sem
+    {
+    };
 };
 
 /// Zephyr Disk Access block_device bridge (integrates with Zephyr's existing Disk Access API).
