@@ -246,7 +246,8 @@ inline phase2_result run_phase2_all_filesystems() noexcept
     {
         res.physical_sd_backed = true;
         printk("[PHASE2] All 7 Native Atlas Filesystems on PHYSICAL 32 GB SD CARD\n");
-        printk("[PHASE2] Driver: Hephaestus stm32_sdmmc_h7 (4-bit IDMA + CMD18 + M7 D-cache)\n");
+        printk(
+            "[PHASE2] Driver: Hephaestus stm32_sdmmc_h7 (4-bit multi-block IDMA + M7 D-cache)\n");
 
         // 1. LittleFS on Physical SD
         {
