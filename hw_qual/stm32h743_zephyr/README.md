@@ -21,7 +21,7 @@ Integrated single-firmware qualification suite for Atlas (`ATLAS_PROFILE_STRICT=
 | Region | Used | Capacity | Utilization | Notes |
 |---|---:|---:|---:|---|
 | Flash (`flash0`) | 204,984 B | 2,097,152 B (2 MiB) | 9.77% | All 7 native Atlas FSes + Hephaestus SDMMC1 + Zephyr kernel |
-| AXI SRAM (`sram0`) | 482,240 B | 524,288 B (512 KiB) | 91.98% | Includes 416 KiB lossless DAQ ring buffer (shared sequentially with Phase 1/2 pool); 42 KiB headroom |
+| AXI SRAM (`sram0`) | 510,208 B on the eight-hour ELF | 524,288 B (512 KiB) | 97.3% | `_image_ram_end - _image_ram_start = 0x7c900`. 14,080 B remain and Zephyr assigns that tail to the libc arena (`CONFIG_HEAP_MEM_POOL_SIZE=0`). `g_idma_bounce` is at `0x24000400`. `g_axi_pool` is at `0x24004400` |
 | D2 SRAM (`sram1`..`sram3`) | 0 B | 294,912 B (288 KiB) | 0.00% | Untouched / available for expansion |
 
 ## Build Commands

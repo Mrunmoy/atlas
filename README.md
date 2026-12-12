@@ -52,10 +52,10 @@ See [examples/README.md](examples/README.md) for the complete example catalog an
 ### Packaging & Releases
 
 ```bash
-./tools/release.sh next-version        # Print next SemVer tag (v0.1.0 if none)
-./tools/release.sh package v0.1.0      # Build & verify source + multi-arch tarballs + SHA256SUMS.txt in dist/
+./tools/release.sh next-version        # Print the next tag (the CMake project version when no tag exists)
+./tools/release.sh package v0.2.0      # Build & verify source + multi-arch tarballs + SHA256SUMS.txt in dist/
 ./tools/release.sh source HEAD         # Generate deterministic commit-pinned source archives
-./tools/release.sh trigger v0.1.0      # Dispatch GitHub Release workflow on main (requires passing CI)
+./tools/release.sh trigger v0.2.0      # Dispatch GitHub Release workflow on main (requires passing CI)
 ```
 
 ## Documentation
@@ -69,4 +69,5 @@ See [examples/README.md](examples/README.md) for the complete example catalog an
 - [docs/REMOTE_VALIDATION.md](docs/REMOTE_VALIDATION.md) — Reusable remote ARM endurance validation workflow
 - [docs/PERFORMANCE_REPORT.md](docs/PERFORMANCE_REPORT.md) — Throughput, caller-owned RAM budgets, and ARM footprint tables
 - [docs/KNOWN_LIMITATIONS.md](docs/KNOWN_LIMITATIONS.md) — Explicit scope boundaries and remaining limitations
+- [docs/QUALIFICATION_H743_8H.md](docs/QUALIFICATION_H743_8H.md) — Accepted STM32H743 eight-hour acquisition record
 - [examples/README.md](examples/README.md) — Compilable user examples and validation tiers
