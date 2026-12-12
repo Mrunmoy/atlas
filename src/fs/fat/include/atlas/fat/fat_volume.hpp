@@ -83,6 +83,8 @@ private:
         uint32_t cluster_offset{0U};
         uint32_t position{0U};
         uint32_t size{0U};
+        uint32_t persisted_start_cluster{0U};
+        uint32_t persisted_size{0U};
         uint32_t dir_sector{0U};
         uint32_t dir_offset{0U};
         bool dirty{false};
@@ -147,9 +149,36 @@ private:
         uint32_t data_start_sector{0U};
         uint32_t data_clusters{0U};
         uint32_t cluster_size{0U};
+        uint32_t next_free_cluster{2U};
+        uint32_t max_transfer_sectors{0U};
+        uint32_t free_cluster_count{0U};
+        uint32_t fat_cache_seq{0U};
+        uint32_t data_cache_seq{0U};
+        uint16_t fsinfo_sector{0U};
+        bool free_count_valid{false};
+        bool fsinfo_free_unknown{true};
 
         std::array<file_handle, k_max_open_files> files{};
         std::array<dir_handle, k_max_open_dirs> dirs{};
+    };
+
+    static constexpr std::size_t k_fat_cache_slots = 10U;
+    static constexpr std::size_t k_data_cache_slots = 2U;
+
+    struct fat_cache_meta
+    {
+        uint32_t sec_offset{0U};
+        uint32_t last_use{0U};
+        bool valid{false};
+        bool dirty{false};
+    };
+
+    struct data_cache_meta
+    {
+        uint32_t lba{0U};
+        uint32_t last_use{0U};
+        bool valid{false};
+        bool dirty{false};
     };
 
     // Internal FAT helpers (instance methods — zero globals)
@@ -157,8 +186,33 @@ private:
     [[nodiscard]] uint32_t cluster_to_sector(uint32_t cluster) const noexcept;
     [[nodiscard]] bool is_eoc(uint32_t value) const noexcept;
     [[nodiscard]] bool is_free_cluster(uint32_t value) const noexcept;
+    [[nodiscard]] uint32_t read_fat_entry_at(const uint8_t* sec_buf,
+                                             uint32_t idx_in_sec) const noexcept;
+    void write_fat_entry_at(uint8_t* sec_buf, uint32_t idx_in_sec, uint32_t value) const noexcept;
     [[nodiscard]] core::error read_sector(uint32_t sector, uint8_t* buf) noexcept;
     [[nodiscard]] core::error write_sector(uint32_t sector, const uint8_t* buf) noexcept;
+
+    [[nodiscard]] uint8_t* fat_slot_ptr(std::size_t idx) noexcept;
+    [[nodiscard]] const uint8_t* fat_slot_ptr(std::size_t idx) const noexcept;
+    [[nodiscard]] std::size_t find_fat_cache_slot(uint32_t sec_offset) const noexcept;
+    [[nodiscard]] core::error flush_fat_slot(std::size_t idx) noexcept;
+    [[nodiscard]] core::error fat_cache_get(uint32_t sec_offset, std::size_t& out_idx) noexcept;
+    [[nodiscard]] core::error flush_fat_cache() noexcept;
+    [[nodiscard]] bool has_dirty_fat_cache() const noexcept;
+    [[nodiscard]] core::error invalidate_fsinfo_free_count() noexcept;
+
+    [[nodiscard]] uint8_t* data_slot_ptr(std::size_t idx) noexcept;
+    [[nodiscard]] std::size_t find_data_cache_slot(uint32_t lba) const noexcept;
+    [[nodiscard]] core::error flush_data_slot(std::size_t idx) noexcept;
+    [[nodiscard]] core::error flush_data_cache() noexcept;
+    [[nodiscard]] core::error flush_data_cache_range(uint32_t lba_start, uint32_t count) noexcept;
+    void invalidate_data_cache_range(uint32_t lba_start, uint32_t count) noexcept;
+    [[nodiscard]] core::error data_cache_get_for_read(uint32_t lba, std::size_t& out_idx) noexcept;
+    [[nodiscard]] core::error data_cache_get_for_write(uint32_t lba, bool need_read,
+                                                       std::size_t& out_idx) noexcept;
+    [[nodiscard]] bool has_dirty_data_cache() const noexcept;
+    void invalidate_caches() noexcept;
+
     [[nodiscard]] core::error fat_read(uint32_t cluster, uint32_t& value) noexcept;
     [[nodiscard]] core::error fat_write(uint32_t cluster, uint32_t value) noexcept;
     [[nodiscard]] core::error alloc_cluster(uint32_t& out_cluster) noexcept;
@@ -184,7 +238,7 @@ private:
                                               const uint8_t* entry) noexcept;
     [[nodiscard]] core::error resolve_path(std::string_view path, uint32_t& parent_cluster,
                                            std::string_view& leaf_name) noexcept;
-    [[nodiscard]] core::error update_dir_entry_size(const file_handle& fh) noexcept;
+    [[nodiscard]] core::error update_dir_entry_size(file_handle& fh) noexcept;
     [[nodiscard]] core::error follow_chain(uint32_t start_cluster, uint32_t target_offset,
                                            uint32_t& out_cluster,
                                            uint32_t& out_cluster_offset) noexcept;
@@ -192,7 +246,11 @@ private:
 
     block::block_device& m_dev;
     state m_fs{};
-    alignas(4) std::array<uint8_t, k_sector_size> m_sector_buf{};
+    alignas(8) std::array<uint8_t, k_sector_size> m_sector_buf{};
+    alignas(8) std::array<uint8_t, k_fat_cache_slots * k_sector_size> m_fat_cache_data{};
+    std::array<fat_cache_meta, k_fat_cache_slots> m_fat_cache_meta{};
+    alignas(8) std::array<uint8_t, k_data_cache_slots * k_sector_size> m_data_cache_data{};
+    std::array<data_cache_meta, k_data_cache_slots> m_data_cache_meta{};
 };
 
 } // namespace atlas::fat

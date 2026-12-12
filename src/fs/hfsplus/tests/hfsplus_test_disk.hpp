@@ -23,12 +23,14 @@ public:
     std::vector<std::uint8_t> storage;
     std::int64_t write_error_at{-1};
     std::int64_t write_count{0};
+    std::uint64_t sync_count{0};
 
     void reset(std::uint32_t sector_count)
     {
         storage.assign(static_cast<std::size_t>(sector_count) * 512U, 0U);
         write_error_at = -1;
         write_count = 0;
+        sync_count = 0;
     }
 
     [[nodiscard]] block::block_device_info info() const noexcept override
@@ -82,6 +84,7 @@ public:
 
     [[nodiscard]] core::error sync() noexcept override
     {
+        ++sync_count;
         return core::error::ok;
     }
 };

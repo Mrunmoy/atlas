@@ -46,11 +46,36 @@ Examples:
 EOF
 }
 
+project_version() {
+    sed -n 's/^[[:space:]]*VERSION[[:space:]]\{1,\}\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' \
+        CMakeLists.txt | head -n 1
+}
+
+semver_greater() {
+    local a1 a2 a3 b1 b2 b3
+    IFS='.' read -r a1 a2 a3 <<< "$1"
+    IFS='.' read -r b1 b2 b3 <<< "$2"
+    if ((10#${a1} > 10#${b1})); then return 0; fi
+    if ((10#${a1} < 10#${b1})); then return 1; fi
+    if ((10#${a2} > 10#${b2})); then return 0; fi
+    if ((10#${a2} < 10#${b2})); then return 1; fi
+    ((10#${a3} > 10#${b3}))
+}
+
 resolve_next_version() {
-    local latest
+    local latest declared
     latest="$(git tag --list 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)"
+    declared="$(project_version || true)"
     if [[ -z "${latest}" ]]; then
-        echo "v0.1.0"
+        if [[ "${declared}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "v${declared}"
+        else
+            echo "v0.1.0"
+        fi
+        return
+    fi
+    if [[ "${declared}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && semver_greater "${declared}" "${latest#v}"; then
+        echo "v${declared}"
         return
     fi
     local base="${latest#v}"

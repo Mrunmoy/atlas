@@ -339,6 +339,37 @@ bool fat_volume::is_free_cluster(uint32_t value) const noexcept
     return (m_fs.type == fat_type::fat16) ? (value == 0U) : ((value & k_fat32_mask) == 0U);
 }
 
+uint32_t fat_volume::read_fat_entry_at(const uint8_t* sec_buf, uint32_t idx_in_sec) const noexcept
+{
+    if (m_fs.type == fat_type::fat16)
+    {
+        return static_cast<uint32_t>(core::read_le16_unchecked(sec_buf + (idx_in_sec * 2U)));
+    }
+    return core::read_le32_unchecked(sec_buf + (idx_in_sec * 4U)) & k_fat32_mask;
+}
+
+void fat_volume::write_fat_entry_at(uint8_t* sec_buf, uint32_t idx_in_sec,
+                                    uint32_t value) const noexcept
+{
+    if (m_fs.type == fat_type::fat16)
+    {
+        const uint32_t off = idx_in_sec * 2U;
+        sec_buf[off] = static_cast<uint8_t>(value & 0xFFU);
+        sec_buf[off + 1U] = static_cast<uint8_t>((value >> 8U) & 0xFFU);
+    }
+    else
+    {
+        // Preserve upper 4 reserved bits of FAT32 entry (FATGEN103 §4)
+        const uint32_t off = idx_in_sec * 4U;
+        const uint32_t existing = core::read_le32_unchecked(sec_buf + off);
+        const uint32_t merged = (existing & 0xF0000000U) | (value & k_fat32_mask);
+        sec_buf[off] = static_cast<uint8_t>(merged & 0xFFU);
+        sec_buf[off + 1U] = static_cast<uint8_t>((merged >> 8U) & 0xFFU);
+        sec_buf[off + 2U] = static_cast<uint8_t>((merged >> 16U) & 0xFFU);
+        sec_buf[off + 3U] = static_cast<uint8_t>((merged >> 24U) & 0xFFU);
+    }
+}
+
 core::error fat_volume::read_sector(uint32_t sector, uint8_t* buf) noexcept
 {
     return m_dev.read_sectors(sector, 1U, std::span<uint8_t>(buf, k_sector_size));
@@ -349,6 +380,545 @@ core::error fat_volume::write_sector(uint32_t sector, const uint8_t* buf) noexce
     return m_dev.write_sectors(sector, 1U, std::span<const uint8_t>(buf, k_sector_size));
 }
 
+uint8_t* fat_volume::fat_slot_ptr(std::size_t idx) noexcept
+{
+    return m_fat_cache_data.data() + (idx * k_sector_size);
+}
+
+const uint8_t* fat_volume::fat_slot_ptr(std::size_t idx) const noexcept
+{
+    return m_fat_cache_data.data() + (idx * k_sector_size);
+}
+
+std::size_t fat_volume::find_fat_cache_slot(uint32_t sec_offset) const noexcept
+{
+    for (std::size_t i = 0U; i < k_fat_cache_slots; ++i)
+    {
+        if (m_fat_cache_meta[i].valid && m_fat_cache_meta[i].sec_offset == sec_offset)
+        {
+            return i;
+        }
+    }
+    return k_fat_cache_slots;
+}
+
+core::error fat_volume::invalidate_fsinfo_free_count() noexcept
+{
+    if (m_fs.type == fat_type::fat32 && !m_fs.read_only && !m_fs.fsinfo_free_unknown &&
+        m_fs.fsinfo_sector > 0U && m_fs.fsinfo_sector < m_fs.resvd_sec_cnt)
+    {
+        const core::error rerr = read_sector(m_fs.fsinfo_sector, m_sector_buf.data());
+        if (rerr != core::error::ok)
+        {
+            return rerr;
+        }
+        if (core::read_le32_unchecked(m_sector_buf.data()) == 0x41615252U &&
+            core::read_le32_unchecked(m_sector_buf.data() + 484U) == 0x61417272U)
+        {
+            (void)core::store_le32(m_sector_buf, 488U, 0xFFFFFFFFU);
+            const core::error werr = write_sector(m_fs.fsinfo_sector, m_sector_buf.data());
+            if (werr != core::error::ok)
+            {
+                return werr;
+            }
+        }
+        m_fs.fsinfo_free_unknown = true;
+    }
+    return core::error::ok;
+}
+
+core::error fat_volume::flush_fat_slot(std::size_t idx) noexcept
+{
+    if (!m_fat_cache_meta[idx].valid || !m_fat_cache_meta[idx].dirty)
+    {
+        return core::error::ok;
+    }
+    const core::error ierr = invalidate_fsinfo_free_count();
+    if (ierr != core::error::ok)
+    {
+        return ierr;
+    }
+    const uint8_t* buf = fat_slot_ptr(idx);
+    const uint32_t sec_off = m_fat_cache_meta[idx].sec_offset;
+    for (uint8_t f = 0U; f < m_fs.num_fats; ++f)
+    {
+        const uint32_t fat_sec =
+            m_fs.fat_start_sector + (static_cast<uint32_t>(f) * m_fs.fat_size) + sec_off;
+        const core::error werr = write_sector(fat_sec, buf);
+        if (werr != core::error::ok)
+        {
+            return werr;
+        }
+    }
+    m_fat_cache_meta[idx].dirty = false;
+    return core::error::ok;
+}
+
+core::error fat_volume::fat_cache_get(uint32_t sec_offset, std::size_t& out_idx) noexcept
+{
+    if (sec_offset >= m_fs.fat_size)
+    {
+        return core::error::corrupt_metadata;
+    }
+
+    auto next_seq = [&]() noexcept -> uint32_t
+    {
+        if (m_fs.fat_cache_seq >= 0xF0000000U)
+        {
+            for (std::size_t i = 0U; i < k_fat_cache_slots; ++i)
+            {
+                if (m_fat_cache_meta[i].valid)
+                {
+                    m_fat_cache_meta[i].last_use = 1U;
+                }
+            }
+            m_fs.fat_cache_seq = 1U;
+        }
+        return ++m_fs.fat_cache_seq;
+    };
+
+    const std::size_t hit = find_fat_cache_slot(sec_offset);
+    if (hit < k_fat_cache_slots)
+    {
+        m_fat_cache_meta[hit].last_use = next_seq();
+        out_idx = hit;
+        return core::error::ok;
+    }
+
+    std::size_t victim = k_fat_cache_slots;
+    for (std::size_t i = 0U; i < k_fat_cache_slots; ++i)
+    {
+        if (!m_fat_cache_meta[i].valid)
+        {
+            victim = i;
+            break;
+        }
+    }
+    if (victim == k_fat_cache_slots)
+    {
+        victim = 0U;
+        for (std::size_t i = 1U; i < k_fat_cache_slots; ++i)
+        {
+            if (m_fat_cache_meta[i].last_use < m_fat_cache_meta[victim].last_use)
+            {
+                victim = i;
+            }
+        }
+        if (m_fat_cache_meta[victim].dirty)
+        {
+            const core::error ferr = flush_fat_slot(victim);
+            if (ferr != core::error::ok)
+            {
+                return ferr;
+            }
+        }
+    }
+
+    const core::error rerr = read_sector(m_fs.fat_start_sector + sec_offset, fat_slot_ptr(victim));
+    if (rerr != core::error::ok)
+    {
+        m_fat_cache_meta[victim].valid = false;
+        m_fat_cache_meta[victim].dirty = false;
+        return rerr;
+    }
+
+    m_fat_cache_meta[victim].sec_offset = sec_offset;
+    m_fat_cache_meta[victim].valid = true;
+    m_fat_cache_meta[victim].dirty = false;
+    m_fat_cache_meta[victim].last_use = next_seq();
+    out_idx = victim;
+    return core::error::ok;
+}
+
+core::error fat_volume::flush_fat_cache() noexcept
+{
+    auto swap_fat_slots = [&](std::size_t a, std::size_t b) noexcept
+    {
+        if (a == b)
+        {
+            return;
+        }
+        const fat_cache_meta tmp_meta = m_fat_cache_meta[a];
+        m_fat_cache_meta[a] = m_fat_cache_meta[b];
+        m_fat_cache_meta[b] = tmp_meta;
+
+        uint8_t* pa = fat_slot_ptr(a);
+        uint8_t* pb = fat_slot_ptr(b);
+        std::memcpy(m_sector_buf.data(), pa, k_sector_size);
+        std::memcpy(pa, pb, k_sector_size);
+        std::memcpy(pb, m_sector_buf.data(), k_sector_size);
+    };
+
+    // Partition dirty slots to [0 .. dirty_cnt)
+    std::size_t dirty_cnt = 0U;
+    for (std::size_t i = 0U; i < k_fat_cache_slots; ++i)
+    {
+        if (m_fat_cache_meta[i].valid && m_fat_cache_meta[i].dirty)
+        {
+            swap_fat_slots(i, dirty_cnt);
+            ++dirty_cnt;
+        }
+    }
+    if (dirty_cnt == 0U)
+    {
+        return core::error::ok;
+    }
+
+    const core::error ierr = invalidate_fsinfo_free_count();
+    if (ierr != core::error::ok)
+    {
+        return ierr;
+    }
+
+    // Sort dirty slots by ascending sec_offset so contiguous FAT sectors coalesce into one write
+    for (std::size_t i = 0U; i < dirty_cnt; ++i)
+    {
+        std::size_t min_idx = i;
+        for (std::size_t j = i + 1U; j < dirty_cnt; ++j)
+        {
+            if (m_fat_cache_meta[j].sec_offset < m_fat_cache_meta[min_idx].sec_offset)
+            {
+                min_idx = j;
+            }
+        }
+        swap_fat_slots(i, min_idx);
+    }
+
+    std::size_t idx = 0U;
+    while (idx < dirty_cnt)
+    {
+        std::size_t end = idx + 1U;
+        while (end < dirty_cnt &&
+               m_fat_cache_meta[end].sec_offset == m_fat_cache_meta[end - 1U].sec_offset + 1U)
+        {
+            if (m_fs.max_transfer_sectors > 0U &&
+                static_cast<uint32_t>(end - idx) >= m_fs.max_transfer_sectors)
+            {
+                break;
+            }
+            ++end;
+        }
+        const uint32_t run_len = static_cast<uint32_t>(end - idx);
+        const uint32_t base_off = m_fat_cache_meta[idx].sec_offset;
+        const std::span<const uint8_t> payload(fat_slot_ptr(idx),
+                                               static_cast<std::size_t>(run_len) * k_sector_size);
+
+        for (uint8_t f = 0U; f < m_fs.num_fats; ++f)
+        {
+            const uint32_t fat_sec =
+                m_fs.fat_start_sector + (static_cast<uint32_t>(f) * m_fs.fat_size) + base_off;
+            const core::error werr = m_dev.write_sectors(fat_sec, run_len, payload);
+            if (werr != core::error::ok)
+            {
+                return werr;
+            }
+        }
+        for (std::size_t k = idx; k < end; ++k)
+        {
+            m_fat_cache_meta[k].dirty = false;
+        }
+        idx = end;
+    }
+    return core::error::ok;
+}
+
+bool fat_volume::has_dirty_fat_cache() const noexcept
+{
+    for (std::size_t i = 0U; i < k_fat_cache_slots; ++i)
+    {
+        if (m_fat_cache_meta[i].valid && m_fat_cache_meta[i].dirty)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+uint8_t* fat_volume::data_slot_ptr(std::size_t idx) noexcept
+{
+    return m_data_cache_data.data() + (idx * k_sector_size);
+}
+
+std::size_t fat_volume::find_data_cache_slot(uint32_t lba) const noexcept
+{
+    for (std::size_t i = 0U; i < k_data_cache_slots; ++i)
+    {
+        if (m_data_cache_meta[i].valid && m_data_cache_meta[i].lba == lba)
+        {
+            return i;
+        }
+    }
+    return k_data_cache_slots;
+}
+
+core::error fat_volume::flush_data_slot(std::size_t idx) noexcept
+{
+    if (!m_data_cache_meta[idx].valid || !m_data_cache_meta[idx].dirty)
+    {
+        return core::error::ok;
+    }
+    const core::error werr = write_sector(m_data_cache_meta[idx].lba, data_slot_ptr(idx));
+    if (werr != core::error::ok)
+    {
+        return werr;
+    }
+    m_data_cache_meta[idx].dirty = false;
+    return core::error::ok;
+}
+
+core::error fat_volume::flush_data_cache() noexcept
+{
+    if constexpr (k_data_cache_slots == 2U)
+    {
+        if (m_data_cache_meta[0].valid && m_data_cache_meta[0].dirty &&
+            m_data_cache_meta[1].valid && m_data_cache_meta[1].dirty &&
+            (m_fs.max_transfer_sectors == 0U || m_fs.max_transfer_sectors >= 2U))
+        {
+            const uint32_t lba0 = m_data_cache_meta[0].lba;
+            const uint32_t lba1 = m_data_cache_meta[1].lba;
+            if (lba0 + 1U == lba1 || lba1 + 1U == lba0)
+            {
+                if (lba1 < lba0)
+                {
+                    const data_cache_meta tmp = m_data_cache_meta[0];
+                    m_data_cache_meta[0] = m_data_cache_meta[1];
+                    m_data_cache_meta[1] = tmp;
+
+                    std::memcpy(m_sector_buf.data(), data_slot_ptr(0U), k_sector_size);
+                    std::memcpy(data_slot_ptr(0U), data_slot_ptr(1U), k_sector_size);
+                    std::memcpy(data_slot_ptr(1U), m_sector_buf.data(), k_sector_size);
+                }
+                const core::error werr = m_dev.write_sectors(
+                    m_data_cache_meta[0].lba, 2U,
+                    std::span<const uint8_t>(m_data_cache_data.data(), 2U * k_sector_size));
+                if (werr != core::error::ok)
+                {
+                    return werr;
+                }
+                m_data_cache_meta[0].dirty = false;
+                m_data_cache_meta[1].dirty = false;
+                return core::error::ok;
+            }
+        }
+    }
+    for (std::size_t i = 0U; i < k_data_cache_slots; ++i)
+    {
+        const core::error ferr = flush_data_slot(i);
+        if (ferr != core::error::ok)
+        {
+            return ferr;
+        }
+    }
+    return core::error::ok;
+}
+
+core::error fat_volume::flush_data_cache_range(uint32_t lba_start, uint32_t count) noexcept
+{
+    const uint64_t lba_end = static_cast<uint64_t>(lba_start) + count;
+    for (std::size_t i = 0U; i < k_data_cache_slots; ++i)
+    {
+        if (m_data_cache_meta[i].valid && m_data_cache_meta[i].dirty &&
+            m_data_cache_meta[i].lba >= lba_start &&
+            static_cast<uint64_t>(m_data_cache_meta[i].lba) < lba_end)
+        {
+            const core::error ferr = flush_data_slot(i);
+            if (ferr != core::error::ok)
+            {
+                return ferr;
+            }
+        }
+    }
+    return core::error::ok;
+}
+
+void fat_volume::invalidate_data_cache_range(uint32_t lba_start, uint32_t count) noexcept
+{
+    const uint64_t lba_end = static_cast<uint64_t>(lba_start) + count;
+    for (std::size_t i = 0U; i < k_data_cache_slots; ++i)
+    {
+        if (m_data_cache_meta[i].valid && m_data_cache_meta[i].lba >= lba_start &&
+            static_cast<uint64_t>(m_data_cache_meta[i].lba) < lba_end)
+        {
+            m_data_cache_meta[i].valid = false;
+            m_data_cache_meta[i].dirty = false;
+        }
+    }
+}
+
+core::error fat_volume::data_cache_get_for_read(uint32_t lba, std::size_t& out_idx) noexcept
+{
+    auto next_seq = [&]() noexcept -> uint32_t
+    {
+        if (m_fs.data_cache_seq >= 0xF0000000U)
+        {
+            for (std::size_t i = 0U; i < k_data_cache_slots; ++i)
+            {
+                if (m_data_cache_meta[i].valid)
+                {
+                    m_data_cache_meta[i].last_use = 1U;
+                }
+            }
+            m_fs.data_cache_seq = 1U;
+        }
+        return ++m_fs.data_cache_seq;
+    };
+
+    const std::size_t hit = find_data_cache_slot(lba);
+    if (hit < k_data_cache_slots)
+    {
+        m_data_cache_meta[hit].last_use = next_seq();
+        out_idx = hit;
+        return core::error::ok;
+    }
+
+    std::size_t victim = k_data_cache_slots;
+    for (std::size_t i = 0U; i < k_data_cache_slots; ++i)
+    {
+        if (!m_data_cache_meta[i].valid)
+        {
+            victim = i;
+            break;
+        }
+    }
+    if (victim == k_data_cache_slots)
+    {
+        victim = 0U;
+        for (std::size_t i = 1U; i < k_data_cache_slots; ++i)
+        {
+            if (m_data_cache_meta[i].last_use < m_data_cache_meta[victim].last_use)
+            {
+                victim = i;
+            }
+        }
+        if (m_data_cache_meta[victim].dirty)
+        {
+            const core::error ferr = flush_data_slot(victim);
+            if (ferr != core::error::ok)
+            {
+                return ferr;
+            }
+        }
+    }
+
+    const core::error rerr = read_sector(lba, data_slot_ptr(victim));
+    if (rerr != core::error::ok)
+    {
+        m_data_cache_meta[victim].valid = false;
+        m_data_cache_meta[victim].dirty = false;
+        return rerr;
+    }
+    m_data_cache_meta[victim].lba = lba;
+    m_data_cache_meta[victim].valid = true;
+    m_data_cache_meta[victim].dirty = false;
+    m_data_cache_meta[victim].last_use = next_seq();
+    out_idx = victim;
+    return core::error::ok;
+}
+
+core::error fat_volume::data_cache_get_for_write(uint32_t lba, bool need_read,
+                                                 std::size_t& out_idx) noexcept
+{
+    auto next_seq = [&]() noexcept -> uint32_t
+    {
+        if (m_fs.data_cache_seq >= 0xF0000000U)
+        {
+            for (std::size_t i = 0U; i < k_data_cache_slots; ++i)
+            {
+                if (m_data_cache_meta[i].valid)
+                {
+                    m_data_cache_meta[i].last_use = 1U;
+                }
+            }
+            m_fs.data_cache_seq = 1U;
+        }
+        return ++m_fs.data_cache_seq;
+    };
+
+    const std::size_t hit = find_data_cache_slot(lba);
+    if (hit < k_data_cache_slots)
+    {
+        m_data_cache_meta[hit].dirty = true;
+        m_data_cache_meta[hit].last_use = next_seq();
+        out_idx = hit;
+        return core::error::ok;
+    }
+
+    std::size_t victim = k_data_cache_slots;
+    for (std::size_t i = 0U; i < k_data_cache_slots; ++i)
+    {
+        if (!m_data_cache_meta[i].valid)
+        {
+            victim = i;
+            break;
+        }
+    }
+    if (victim == k_data_cache_slots)
+    {
+        victim = 0U;
+        for (std::size_t i = 1U; i < k_data_cache_slots; ++i)
+        {
+            if (m_data_cache_meta[i].last_use < m_data_cache_meta[victim].last_use)
+            {
+                victim = i;
+            }
+        }
+        if (m_data_cache_meta[victim].dirty)
+        {
+            const core::error ferr = flush_data_slot(victim);
+            if (ferr != core::error::ok)
+            {
+                return ferr;
+            }
+        }
+    }
+
+    if (need_read)
+    {
+        const core::error rerr = read_sector(lba, data_slot_ptr(victim));
+        if (rerr != core::error::ok)
+        {
+            m_data_cache_meta[victim].valid = false;
+            m_data_cache_meta[victim].dirty = false;
+            return rerr;
+        }
+    }
+    else
+    {
+        std::memset(data_slot_ptr(victim), 0, k_sector_size);
+    }
+
+    m_data_cache_meta[victim].lba = lba;
+    m_data_cache_meta[victim].valid = true;
+    m_data_cache_meta[victim].dirty = true;
+    m_data_cache_meta[victim].last_use = next_seq();
+    out_idx = victim;
+    return core::error::ok;
+}
+
+bool fat_volume::has_dirty_data_cache() const noexcept
+{
+    for (std::size_t i = 0U; i < k_data_cache_slots; ++i)
+    {
+        if (m_data_cache_meta[i].valid && m_data_cache_meta[i].dirty)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+void fat_volume::invalidate_caches() noexcept
+{
+    for (auto& m : m_fat_cache_meta)
+    {
+        m = fat_cache_meta{};
+    }
+    for (auto& m : m_data_cache_meta)
+    {
+        m = data_cache_meta{};
+    }
+}
+
 core::error fat_volume::fat_read(uint32_t cluster, uint32_t& value) noexcept
 {
     if (!is_valid_cluster(cluster))
@@ -356,23 +926,17 @@ core::error fat_volume::fat_read(uint32_t cluster, uint32_t& value) noexcept
         return core::error::corrupt_metadata;
     }
     const uint32_t entry_size = (m_fs.type == fat_type::fat16) ? 2U : 4U;
-    const uint32_t byte_off = cluster * entry_size;
-    const uint32_t fat_sec = m_fs.fat_start_sector + (byte_off / k_sector_size);
-    const uint32_t off_in_sec = byte_off % k_sector_size;
+    const uint32_t entries_per_sec = k_sector_size / entry_size;
+    const uint32_t sec_off = cluster / entries_per_sec;
+    const uint32_t idx_in_sec = cluster % entries_per_sec;
 
-    const core::error err = read_sector(fat_sec, m_sector_buf.data());
+    std::size_t slot = 0U;
+    const core::error err = fat_cache_get(sec_off, slot);
     if (err != core::error::ok)
     {
         return err;
     }
-    if (m_fs.type == fat_type::fat16)
-    {
-        value = core::read_le16_unchecked(m_sector_buf.data() + off_in_sec);
-    }
-    else
-    {
-        value = core::read_le32_unchecked(m_sector_buf.data() + off_in_sec) & k_fat32_mask;
-    }
+    value = read_fat_entry_at(fat_slot_ptr(slot), idx_in_sec);
     return core::error::ok;
 }
 
@@ -383,40 +947,18 @@ core::error fat_volume::fat_write(uint32_t cluster, uint32_t value) noexcept
         return core::error::corrupt_metadata;
     }
     const uint32_t entry_size = (m_fs.type == fat_type::fat16) ? 2U : 4U;
-    const uint32_t byte_off = cluster * entry_size;
-    const uint32_t sec_off = byte_off / k_sector_size;
-    const uint32_t off_in_sec = byte_off % k_sector_size;
+    const uint32_t entries_per_sec = k_sector_size / entry_size;
+    const uint32_t sec_off = cluster / entries_per_sec;
+    const uint32_t idx_in_sec = cluster % entries_per_sec;
 
-    for (uint8_t f = 0U; f < m_fs.num_fats; ++f)
+    std::size_t slot = 0U;
+    const core::error err = fat_cache_get(sec_off, slot);
+    if (err != core::error::ok)
     {
-        const uint32_t fat_sec =
-            m_fs.fat_start_sector + (static_cast<uint32_t>(f) * m_fs.fat_size) + sec_off;
-        const core::error rerr = read_sector(fat_sec, m_sector_buf.data());
-        if (rerr != core::error::ok)
-        {
-            return rerr;
-        }
-        if (m_fs.type == fat_type::fat16)
-        {
-            m_sector_buf[off_in_sec] = static_cast<uint8_t>(value & 0xFFU);
-            m_sector_buf[off_in_sec + 1U] = static_cast<uint8_t>((value >> 8U) & 0xFFU);
-        }
-        else
-        {
-            // Preserve upper 4 reserved bits of FAT32 entry (FATGEN103 §4)
-            const uint32_t existing = core::read_le32_unchecked(m_sector_buf.data() + off_in_sec);
-            const uint32_t merged = (existing & 0xF0000000U) | (value & k_fat32_mask);
-            m_sector_buf[off_in_sec] = static_cast<uint8_t>(merged & 0xFFU);
-            m_sector_buf[off_in_sec + 1U] = static_cast<uint8_t>((merged >> 8U) & 0xFFU);
-            m_sector_buf[off_in_sec + 2U] = static_cast<uint8_t>((merged >> 16U) & 0xFFU);
-            m_sector_buf[off_in_sec + 3U] = static_cast<uint8_t>((merged >> 24U) & 0xFFU);
-        }
-        const core::error werr = write_sector(fat_sec, m_sector_buf.data());
-        if (werr != core::error::ok)
-        {
-            return werr;
-        }
+        return err;
     }
+    write_fat_entry_at(fat_slot_ptr(slot), idx_in_sec, value);
+    m_fat_cache_meta[slot].dirty = true;
     return core::error::ok;
 }
 
@@ -425,59 +967,94 @@ core::error fat_volume::alloc_cluster(uint32_t& out_cluster) noexcept
     const uint32_t entry_size = (m_fs.type == fat_type::fat16) ? 2U : 4U;
     const uint32_t entries_per_sec = k_sector_size / entry_size;
     const uint32_t max_cluster = m_fs.data_clusters + 2U;
+    const uint32_t start = is_valid_cluster(m_fs.next_free_cluster) ? m_fs.next_free_cluster : 2U;
 
-    for (uint32_t c = 2U; c < max_cluster;)
+    auto scan_range = [&](uint32_t begin_c, uint32_t end_c) -> core::error
     {
-        const uint32_t sec_idx = c / entries_per_sec;
-        const core::error rerr = read_sector(m_fs.fat_start_sector + sec_idx, m_sector_buf.data());
-        if (rerr != core::error::ok)
+        for (uint32_t c = begin_c; c < end_c;)
         {
-            return rerr;
-        }
-        const uint32_t start_in_sec = c % entries_per_sec;
-        for (uint32_t i = start_in_sec; i < entries_per_sec && c < max_cluster; ++i, ++c)
-        {
-            const uint32_t val =
-                (m_fs.type == fat_type::fat16)
-                    ? static_cast<uint32_t>(
-                          core::read_le16_unchecked(m_sector_buf.data() + (i * 2U)))
-                    : (core::read_le32_unchecked(m_sector_buf.data() + (i * 4U)) & k_fat32_mask);
-            if (val == 0U)
+            const uint32_t sec_idx = c / entries_per_sec;
+            std::size_t slot = 0U;
+            const core::error gerr = fat_cache_get(sec_idx, slot);
+            if (gerr != core::error::ok)
             {
-                const uint32_t eoc = (m_fs.type == fat_type::fat16) ? k_fat16_eoc : k_fat32_eoc;
-                const core::error werr = fat_write(c, eoc);
-                if (werr != core::error::ok)
+                return gerr;
+            }
+            uint8_t* sec_data = fat_slot_ptr(slot);
+            const uint32_t start_in_sec = c % entries_per_sec;
+            for (uint32_t i = start_in_sec; i < entries_per_sec && c < end_c; ++i, ++c)
+            {
+                if (read_fat_entry_at(sec_data, i) == 0U)
                 {
-                    return werr;
+                    const uint32_t eoc = (m_fs.type == fat_type::fat16) ? k_fat16_eoc : k_fat32_eoc;
+                    write_fat_entry_at(sec_data, i, eoc);
+                    m_fat_cache_meta[slot].dirty = true;
+                    m_fs.next_free_cluster = (c + 1U < max_cluster) ? (c + 1U) : 2U;
+                    if (m_fs.free_count_valid && m_fs.free_cluster_count > 0U)
+                    {
+                        --m_fs.free_cluster_count;
+                    }
+                    out_cluster = c;
+                    return core::error::ok;
                 }
-                out_cluster = c;
-                return core::error::ok;
             }
         }
+        return core::error::no_space;
+    };
+
+    const core::error r1 = scan_range(start, max_cluster);
+    if (r1 != core::error::no_space)
+    {
+        return r1;
+    }
+    if (start > 2U)
+    {
+        return scan_range(2U, start);
     }
     return core::error::no_space;
 }
 
 core::error fat_volume::free_chain(uint32_t cluster) noexcept
 {
+    const uint32_t entry_size = (m_fs.type == fat_type::fat16) ? 2U : 4U;
+    const uint32_t entries_per_sec = k_sector_size / entry_size;
     uint32_t cur = cluster;
     uint32_t steps = 0U;
+    uint32_t cached_sec_idx = UINT32_MAX;
+    std::size_t slot = 0U;
+
     while (is_valid_cluster(cur))
     {
         if (++steps > m_fs.data_clusters)
         {
             return core::error::corrupt_metadata;
         }
-        uint32_t next = 0U;
-        const core::error rerr = fat_read(cur, next);
-        if (rerr != core::error::ok)
+        const uint32_t sec_idx = cur / entries_per_sec;
+        const uint32_t idx_in_sec = cur % entries_per_sec;
+        if (sec_idx != cached_sec_idx)
         {
-            return rerr;
+            const core::error gerr = fat_cache_get(sec_idx, slot);
+            if (gerr != core::error::ok)
+            {
+                return gerr;
+            }
+            cached_sec_idx = sec_idx;
         }
-        const core::error werr = fat_write(cur, 0U);
-        if (werr != core::error::ok)
+        uint8_t* sec_data = fat_slot_ptr(slot);
+        const uint32_t next = read_fat_entry_at(sec_data, idx_in_sec);
+        write_fat_entry_at(sec_data, idx_in_sec, 0U);
+        m_fat_cache_meta[slot].dirty = true;
+
+        invalidate_data_cache_range(cluster_to_sector(cur),
+                                    static_cast<uint32_t>(m_fs.sec_per_clus));
+        if (!is_valid_cluster(m_fs.next_free_cluster) || cur < m_fs.next_free_cluster)
         {
-            return werr;
+            m_fs.next_free_cluster = cur;
+        }
+        if (m_fs.free_count_valid && !is_free_cluster(next) &&
+            m_fs.free_cluster_count < m_fs.data_clusters)
+        {
+            ++m_fs.free_cluster_count;
         }
         if (is_eoc(next) || is_free_cluster(next))
         {
@@ -1243,8 +1820,12 @@ core::error fat_volume::resolve_path(std::string_view path, uint32_t& parent_clu
     }
 }
 
-core::error fat_volume::update_dir_entry_size(const file_handle& fh) noexcept
+core::error fat_volume::update_dir_entry_size(file_handle& fh) noexcept
 {
+    if (fh.start_cluster == fh.persisted_start_cluster && fh.size == fh.persisted_size)
+    {
+        return core::error::ok;
+    }
     const core::error rerr = read_sector(fh.dir_sector, m_sector_buf.data());
     if (rerr != core::error::ok)
     {
@@ -1253,7 +1834,13 @@ core::error fat_volume::update_dir_entry_size(const file_handle& fh) noexcept
     uint8_t* e = m_sector_buf.data() + fh.dir_offset;
     set_entry_cluster(e, fh.start_cluster);
     set_entry_size(e, fh.size);
-    return write_sector(fh.dir_sector, m_sector_buf.data());
+    const core::error werr = write_sector(fh.dir_sector, m_sector_buf.data());
+    if (werr == core::error::ok)
+    {
+        fh.persisted_start_cluster = fh.start_cluster;
+        fh.persisted_size = fh.size;
+    }
+    return werr;
 }
 
 core::error fat_volume::follow_chain(uint32_t start_cluster, uint32_t target_offset,
@@ -1369,7 +1956,9 @@ core::error fat_volume::mount(bool read_only) noexcept
         return core::error::corrupt_metadata;
     }
 
+    invalidate_caches();
     m_fs = state{};
+    m_fs.max_transfer_sectors = bi.max_transfer_sectors;
     m_fs.bytes_per_sec = core::read_le16_unchecked(m_sector_buf.data() + k_bpb_bytes_per_sec);
     m_fs.sec_per_clus = m_sector_buf[k_bpb_sec_per_clus];
     m_fs.resvd_sec_cnt = core::read_le16_unchecked(m_sector_buf.data() + k_bpb_resvd_sec_cnt);
@@ -1417,6 +2006,7 @@ core::error fat_volume::mount(bool read_only) noexcept
     {
         m_fs.type = fat_type::fat16;
         m_fs.root_cluster = 0U;
+        m_fs.next_free_cluster = 2U;
     }
     else
     {
@@ -1425,6 +2015,24 @@ core::error fat_volume::mount(bool read_only) noexcept
         if (!is_valid_cluster(m_fs.root_cluster))
         {
             return core::error::corrupt_metadata;
+        }
+        m_fs.fsinfo_sector = core::read_le16_unchecked(m_sector_buf.data() + 48U);
+        m_fs.next_free_cluster = 3U;
+        if (m_fs.fsinfo_sector > 0U && m_fs.fsinfo_sector < m_fs.resvd_sec_cnt)
+        {
+            if (read_sector(m_fs.fsinfo_sector, m_sector_buf.data()) == core::error::ok &&
+                core::read_le32_unchecked(m_sector_buf.data()) == 0x41615252U &&
+                core::read_le32_unchecked(m_sector_buf.data() + 484U) == 0x61417272U &&
+                m_sector_buf[510] == 0x55U && m_sector_buf[511] == 0xAAU)
+            {
+                const uint32_t fsi_free = core::read_le32_unchecked(m_sector_buf.data() + 488U);
+                m_fs.fsinfo_free_unknown = (fsi_free == 0xFFFFFFFFU);
+                const uint32_t fsi_nxt = core::read_le32_unchecked(m_sector_buf.data() + 492U);
+                if (is_valid_cluster(fsi_nxt))
+                {
+                    m_fs.next_free_cluster = fsi_nxt;
+                }
+            }
         }
     }
 
@@ -1439,11 +2047,23 @@ core::error fat_volume::unmount() noexcept
     {
         return core::error::not_mounted;
     }
+    core::error first_err = core::error::ok;
+    auto record_err = [&](core::error err) noexcept
+    {
+        if (first_err == core::error::ok && err != core::error::ok)
+        {
+            first_err = err;
+        }
+    };
+
+    record_err(flush_data_cache());
+    record_err(flush_fat_cache());
+
     for (file_handle& fh : m_fs.files)
     {
         if (fh.in_use && fh.dirty)
         {
-            (void)update_dir_entry_size(fh);
+            record_err(update_dir_entry_size(fh));
             fh.dirty = false;
         }
         fh.in_use = false;
@@ -1452,21 +2072,25 @@ core::error fat_volume::unmount() noexcept
     {
         dh.in_use = false;
     }
-    if (m_fs.type == fat_type::fat32 && !m_fs.read_only && m_fs.resvd_sec_cnt > 1U)
+    if (m_fs.type == fat_type::fat32 && !m_fs.read_only && m_fs.fsinfo_sector > 0U &&
+        m_fs.fsinfo_sector < m_fs.resvd_sec_cnt)
     {
-        // FATGEN103 §5: Set FSInfo FSI_Free_Count & FSI_Nxt_Free to 0xFFFFFFFF (unknown)
-        if (read_sector(1U, m_sector_buf.data()) == core::error::ok &&
+        // FATGEN103 §5: Set FSI_Free_Count to 0xFFFFFFFF (unknown) and persist FSI_Nxt_Free hint
+        if (read_sector(m_fs.fsinfo_sector, m_sector_buf.data()) == core::error::ok &&
             core::read_le32_unchecked(m_sector_buf.data()) == 0x41615252U &&
             core::read_le32_unchecked(m_sector_buf.data() + 484U) == 0x61417272U)
         {
+            const uint32_t fsi_nxt =
+                is_valid_cluster(m_fs.next_free_cluster) ? m_fs.next_free_cluster : 0xFFFFFFFFU;
             (void)core::store_le32(m_sector_buf, 488U, 0xFFFFFFFFU);
-            (void)core::store_le32(m_sector_buf, 492U, 0xFFFFFFFFU);
-            (void)write_sector(1U, m_sector_buf.data());
+            (void)core::store_le32(m_sector_buf, 492U, fsi_nxt);
+            record_err(write_sector(m_fs.fsinfo_sector, m_sector_buf.data()));
         }
     }
-    const core::error serr = m_dev.sync();
+    record_err(m_dev.sync());
+    invalidate_caches();
     m_fs.mounted = false;
-    return serr;
+    return first_err;
 }
 
 bool fat_volume::is_mounted() const noexcept
@@ -1490,12 +2114,15 @@ core::error fat_volume::format(partition::destructive_authorization auth) noexce
         return core::error::invalid_argument;
     }
 
+    invalidate_caches();
     const uint32_t total_sec =
         (bi.sector_count > 0xFFFFFFFFULL) ? 0xFFFFFFFFU : static_cast<uint32_t>(bi.sector_count);
 
-    // Choose FAT16 for <= 64 MiB (131072 sectors), FAT32 above (FATGEN103)
+    // Choose FAT16 for < 64 MiB (131072 sectors), FAT32 above (FATGEN103 >= 65525 clusters)
     const bool use_fat32 = (total_sec >= 131072U);
-    const uint8_t spc = use_fat32 ? 8U : ((total_sec >= 32768U) ? 4U : 1U);
+    const uint8_t spc = use_fat32
+                            ? ((total_sec >= 532480U) ? 8U : ((total_sec >= 266240U) ? 4U : 1U))
+                            : ((total_sec >= 32768U) ? 4U : 1U);
     const uint16_t rsvd = use_fat32 ? 32U : 1U;
     const uint8_t nfats = 2U;
     const uint16_t root_ents = use_fat32 ? 0U : 512U;
@@ -1507,6 +2134,7 @@ core::error fat_volume::format(partition::destructive_authorization auth) noexce
     const uint32_t tmp2 = (256U * static_cast<uint32_t>(spc)) + nfats;
     const uint32_t fat_sz =
         use_fat32 ? ((tmp1 + (tmp2 / 2U) - 1U) / (tmp2 / 2U)) : ((tmp1 + tmp2 - 1U) / tmp2);
+    const uint32_t data_start = rsvd + (static_cast<uint32_t>(nfats) * fat_sz) + root_secs;
 
     // Build boot sector
     m_sector_buf.fill(0U);
@@ -1568,7 +2196,7 @@ core::error fat_volume::format(partition::destructive_authorization auth) noexce
         (void)core::store_le32(m_sector_buf, 0U, 0x41615252U);
         (void)core::store_le32(m_sector_buf, 484U, 0x61417272U);
         (void)core::store_le32(m_sector_buf, 488U, 0xFFFFFFFFU);
-        (void)core::store_le32(m_sector_buf, 492U, 0xFFFFFFFFU);
+        (void)core::store_le32(m_sector_buf, 492U, 3U);
         m_sector_buf[510] = 0x55U;
         m_sector_buf[511] = 0xAAU;
         if (write_sector(1U, m_sector_buf.data()) != core::error::ok)
@@ -1577,16 +2205,26 @@ core::error fat_volume::format(partition::destructive_authorization auth) noexce
         }
     }
 
-    // Zero FATs + root directory
-    m_sector_buf.fill(0U);
-    const uint32_t data_start = rsvd + (static_cast<uint32_t>(nfats) * fat_sz) + root_secs;
+    // Zero FATs + root directory in multi-sector bursts using m_fat_cache_data (volume unmounted)
+    m_fat_cache_data.fill(0U);
     const uint32_t clear_end = use_fat32 ? (data_start + spc) : data_start;
-    for (uint32_t s = rsvd; s < clear_end; ++s)
+    uint32_t max_burst = static_cast<uint32_t>(k_fat_cache_slots);
+    if (bi.max_transfer_sectors > 0U && bi.max_transfer_sectors < max_burst)
     {
-        if (write_sector(s, m_sector_buf.data()) != core::error::ok)
+        max_burst = bi.max_transfer_sectors;
+    }
+    for (uint32_t s = rsvd; s < clear_end;)
+    {
+        const uint32_t rem = clear_end - s;
+        const uint32_t burst = (rem < max_burst) ? rem : max_burst;
+        if (m_dev.write_sectors(s, burst,
+                                std::span<const uint8_t>(m_fat_cache_data.data(),
+                                                         static_cast<std::size_t>(burst) *
+                                                             k_sector_size)) != core::error::ok)
         {
             return core::error::io_error;
         }
+        s += burst;
     }
 
     // Write initial reserved FAT entries (clusters 0, 1, and root cluster 2 for FAT32)
@@ -1620,32 +2258,47 @@ core::result<fs::space_info> fat_volume::statvfs() noexcept
     {
         return core::error::not_mounted;
     }
-    const uint32_t entry_size = (m_fs.type == fat_type::fat16) ? 2U : 4U;
-    const uint32_t entries_per_sec = k_sector_size / entry_size;
-    const uint32_t max_cluster = m_fs.data_clusters + 2U;
     uint64_t free_clusters = 0U;
-
-    for (uint32_t c = 2U; c < max_cluster;)
+    if (m_fs.free_count_valid)
     {
-        const uint32_t sec_idx = c / entries_per_sec;
-        const core::error rerr = read_sector(m_fs.fat_start_sector + sec_idx, m_sector_buf.data());
-        if (rerr != core::error::ok)
+        free_clusters = m_fs.free_cluster_count;
+    }
+    else
+    {
+        const uint32_t entry_size = (m_fs.type == fat_type::fat16) ? 2U : 4U;
+        const uint32_t entries_per_sec = k_sector_size / entry_size;
+        const uint32_t max_cluster = m_fs.data_clusters + 2U;
+
+        for (uint32_t c = 2U; c < max_cluster;)
         {
-            return rerr;
-        }
-        const uint32_t start_in_sec = c % entries_per_sec;
-        for (uint32_t i = start_in_sec; i < entries_per_sec && c < max_cluster; ++i, ++c)
-        {
-            const uint32_t val =
-                (m_fs.type == fat_type::fat16)
-                    ? static_cast<uint32_t>(
-                          core::read_le16_unchecked(m_sector_buf.data() + (i * 2U)))
-                    : (core::read_le32_unchecked(m_sector_buf.data() + (i * 4U)) & k_fat32_mask);
-            if (val == 0U)
+            const uint32_t sec_idx = c / entries_per_sec;
+            const std::size_t cached = find_fat_cache_slot(sec_idx);
+            const uint8_t* sec_data = nullptr;
+            if (cached < k_fat_cache_slots)
             {
-                ++free_clusters;
+                sec_data = fat_slot_ptr(cached);
+            }
+            else
+            {
+                const core::error rerr =
+                    read_sector(m_fs.fat_start_sector + sec_idx, m_sector_buf.data());
+                if (rerr != core::error::ok)
+                {
+                    return rerr;
+                }
+                sec_data = m_sector_buf.data();
+            }
+            const uint32_t start_in_sec = c % entries_per_sec;
+            for (uint32_t i = start_in_sec; i < entries_per_sec && c < max_cluster; ++i, ++c)
+            {
+                if (read_fat_entry_at(sec_data, i) == 0U)
+                {
+                    ++free_clusters;
+                }
             }
         }
+        m_fs.free_cluster_count = static_cast<uint32_t>(free_clusters);
+        m_fs.free_count_valid = true;
     }
 
     const uint64_t cap =
@@ -1786,33 +2439,44 @@ core::result<fs::backend_handle> fat_volume::open(std::string_view path,
     fh.start_cluster = entry_start_cluster(entry, m_fs.type == fat_type::fat32);
     fh.current_cluster = fh.start_cluster;
     fh.size = core::read_le32_unchecked(entry + k_dir_file_size);
+    fh.persisted_start_cluster = fh.start_cluster;
+    fh.persisted_size = fh.size;
     fh.dir_sector = dir_sec;
     fh.dir_offset = dir_off;
 
     if (fs::has_flag(flags, fs::open_flags::truncate))
     {
-        if (fh.start_cluster != 0U)
+        if (fh.start_cluster != 0U || fh.size != 0U)
         {
-            const core::error fr_err = free_chain(fh.start_cluster);
-            if (fr_err != core::error::ok)
+            const uint32_t old_start = fh.start_cluster;
+            fh.start_cluster = 0U;
+            fh.current_cluster = 0U;
+            fh.cluster_offset = 0U;
+            fh.position = 0U;
+            fh.size = 0U;
+            fh.dirty = false;
+            const core::error uerr = update_dir_entry_size(fh);
+            if (uerr != core::error::ok)
             {
                 fh.in_use = false;
-                return fr_err;
+                return uerr;
+            }
+            if (old_start != 0U)
+            {
+                const core::error fr_err = free_chain(old_start);
+                if (fr_err != core::error::ok)
+                {
+                    fh.in_use = false;
+                    return fr_err;
+                }
             }
         }
-        fh.start_cluster = 0U;
-        fh.current_cluster = 0U;
-        fh.cluster_offset = 0U;
-        fh.position = 0U;
-        fh.size = 0U;
-        fh.dirty = true;
-        const core::error uerr = update_dir_entry_size(fh);
-        if (uerr != core::error::ok)
+        else
         {
-            fh.in_use = false;
-            return uerr;
+            fh.position = 0U;
+            fh.cluster_offset = 0U;
+            fh.dirty = false;
         }
-        fh.dirty = false;
     }
     else if (fs::has_flag(flags, fs::open_flags::append) && fh.size > 0U)
     {
@@ -1840,14 +2504,38 @@ core::error fat_volume::close(fs::backend_handle h) noexcept
         return core::error::invalid_argument;
     }
     file_handle& fh = m_fs.files[h.id];
-    core::error err = core::error::ok;
+    const bool may_have_dirtied = fh.dirty || fs::has_flag(fh.flags, fs::open_flags::write) ||
+                                  fs::has_flag(fh.flags, fs::open_flags::truncate) ||
+                                  fs::has_flag(fh.flags, fs::open_flags::append);
+    // A failed flush or directory update must leave the handle open and dirty so the
+    // caller can retry. Clearing the handle here would drop accepted bytes on the floor.
+    if (may_have_dirtied && has_dirty_data_cache())
+    {
+        const core::error derr = flush_data_cache();
+        if (derr != core::error::ok)
+        {
+            return derr;
+        }
+    }
+    if (may_have_dirtied && has_dirty_fat_cache())
+    {
+        const core::error ferr = flush_fat_cache();
+        if (ferr != core::error::ok)
+        {
+            return ferr;
+        }
+    }
     if (fh.dirty)
     {
-        err = update_dir_entry_size(fh);
+        const core::error uerr = update_dir_entry_size(fh);
+        if (uerr != core::error::ok)
+        {
+            return uerr;
+        }
         fh.dirty = false;
     }
     fh.in_use = false;
-    return err;
+    return core::error::ok;
 }
 
 core::result<std::size_t> fat_volume::read(fs::backend_handle h, std::span<uint8_t> out) noexcept
@@ -1889,17 +2577,79 @@ core::result<std::size_t> fat_volume::read(fs::backend_handle h, std::span<uint8
         }
         const uint32_t sec_in_clus = fh.cluster_offset / k_sector_size;
         const uint32_t off_in_sec = fh.cluster_offset % k_sector_size;
+        const uint32_t rem = to_read - done;
+
+        if (off_in_sec == 0U && rem >= k_sector_size)
+        {
+            uint32_t max_full_secs = rem / k_sector_size;
+            if (m_fs.max_transfer_sectors > 0U && max_full_secs > m_fs.max_transfer_sectors)
+            {
+                max_full_secs = m_fs.max_transfer_sectors;
+            }
+            const uint32_t start_lba = cluster_to_sector(fh.current_cluster) + sec_in_clus;
+            const uint32_t spc = static_cast<uint32_t>(m_fs.sec_per_clus);
+            const uint32_t secs_in_cur = spc - sec_in_clus;
+            uint32_t contiguous_secs = (max_full_secs < secs_in_cur) ? max_full_secs : secs_in_cur;
+            uint32_t last_clus = fh.current_cluster;
+            uint32_t end_clus = last_clus;
+            uint32_t end_clus_off = fh.cluster_offset + (contiguous_secs * k_sector_size);
+
+            while (contiguous_secs < max_full_secs)
+            {
+                uint32_t next = 0U;
+                const core::error ferr = fat_read(last_clus, next);
+                if (ferr != core::error::ok)
+                {
+                    return ferr;
+                }
+                if (is_eoc(next) || !is_valid_cluster(next))
+                {
+                    break;
+                }
+                if (next != last_clus + 1U)
+                {
+                    end_clus = next;
+                    end_clus_off = 0U;
+                    break;
+                }
+                const uint32_t rem_secs = max_full_secs - contiguous_secs;
+                const uint32_t take = (rem_secs < spc) ? rem_secs : spc;
+                contiguous_secs += take;
+                last_clus = next;
+                end_clus = next;
+                end_clus_off = take * k_sector_size;
+            }
+
+            const core::error flerr = flush_data_cache_range(start_lba, contiguous_secs);
+            if (flerr != core::error::ok)
+            {
+                return flerr;
+            }
+            const uint32_t bytes = contiguous_secs * k_sector_size;
+            const core::error rerr = m_dev.read_sectors(
+                start_lba, contiguous_secs, std::span<uint8_t>(out.data() + done, bytes));
+            if (rerr != core::error::ok)
+            {
+                return rerr;
+            }
+            done += bytes;
+            fh.position += bytes;
+            fh.current_cluster = end_clus;
+            fh.cluster_offset = end_clus_off;
+            continue;
+        }
+
         const uint32_t sec = cluster_to_sector(fh.current_cluster) + sec_in_clus;
         const uint32_t chunk_sec = k_sector_size - off_in_sec;
-        const uint32_t rem = to_read - done;
         const uint32_t chunk = (chunk_sec < rem) ? chunk_sec : rem;
 
-        const core::error rerr = read_sector(sec, m_sector_buf.data());
+        std::size_t cache_idx = 0U;
+        const core::error rerr = data_cache_get_for_read(sec, cache_idx);
         if (rerr != core::error::ok)
         {
             return rerr;
         }
-        std::memcpy(out.data() + done, m_sector_buf.data() + off_in_sec, chunk);
+        std::memcpy(out.data() + done, data_slot_ptr(cache_idx) + off_in_sec, chunk);
         done += chunk;
         fh.position += chunk;
         fh.cluster_offset += chunk;
@@ -1938,6 +2688,11 @@ core::result<std::size_t> fat_volume::write(fs::backend_handle h,
             return serr;
         }
         fh.position = fh.size;
+    }
+
+    if (data.size() > static_cast<std::size_t>(UINT32_MAX - fh.position))
+    {
+        return core::error::out_of_range;
     }
 
     uint32_t done = 0U;
@@ -1989,25 +2744,111 @@ core::result<std::size_t> fat_volume::write(fs::backend_handle h,
 
         const uint32_t sec_in_clus = fh.cluster_offset / k_sector_size;
         const uint32_t off_in_sec = fh.cluster_offset % k_sector_size;
+        const uint32_t rem = total - done;
+
+        if (off_in_sec == 0U && rem >= k_sector_size)
+        {
+            uint32_t max_full_secs = rem / k_sector_size;
+            if (m_fs.max_transfer_sectors > 0U && max_full_secs > m_fs.max_transfer_sectors)
+            {
+                max_full_secs = m_fs.max_transfer_sectors;
+            }
+            const uint32_t start_lba = cluster_to_sector(fh.current_cluster) + sec_in_clus;
+            const uint32_t spc = static_cast<uint32_t>(m_fs.sec_per_clus);
+            const uint32_t secs_in_cur = spc - sec_in_clus;
+            uint32_t contiguous_secs = (max_full_secs < secs_in_cur) ? max_full_secs : secs_in_cur;
+            uint32_t last_clus = fh.current_cluster;
+            uint32_t end_clus = last_clus;
+            uint32_t end_clus_off = fh.cluster_offset + (contiguous_secs * k_sector_size);
+
+            while (contiguous_secs < max_full_secs)
+            {
+                uint32_t next = 0U;
+                const core::error ferr = fat_read(last_clus, next);
+                if (ferr != core::error::ok)
+                {
+                    return ferr;
+                }
+                if (is_eoc(next))
+                {
+                    uint32_t new_c = 0U;
+                    const core::error aerr = alloc_cluster(new_c);
+                    if (aerr != core::error::ok)
+                    {
+                        break;
+                    }
+                    const core::error lerr = fat_write(last_clus, new_c);
+                    if (lerr != core::error::ok)
+                    {
+                        return lerr;
+                    }
+                    next = new_c;
+                }
+                if (!is_valid_cluster(next))
+                {
+                    return core::error::corrupt_metadata;
+                }
+                if (next != last_clus + 1U)
+                {
+                    end_clus = next;
+                    end_clus_off = 0U;
+                    break;
+                }
+                const uint32_t rem_secs = max_full_secs - contiguous_secs;
+                const uint32_t take = (rem_secs < spc) ? rem_secs : spc;
+                contiguous_secs += take;
+                last_clus = next;
+                end_clus = next;
+                end_clus_off = take * k_sector_size;
+            }
+
+            // Full-sector writes bypass the partial-sector cache. Drop a dirty line only
+            // after the device accepts the replacement. A rejected write must keep accepted
+            // bytes (FAT32 is not transactional: a torn multi-sector write can still commit a
+            // prefix, so clean lines in that range are dropped and the tear stays visible).
+            const uint32_t bytes = contiguous_secs * k_sector_size;
+            const core::error werr = m_dev.write_sectors(
+                start_lba, contiguous_secs, std::span<const uint8_t>(data.data() + done, bytes));
+            if (werr != core::error::ok)
+            {
+                const uint64_t lba_end = static_cast<uint64_t>(start_lba) + contiguous_secs;
+                for (std::size_t i = 0U; i < k_data_cache_slots; ++i)
+                {
+                    if (m_data_cache_meta[i].valid && !m_data_cache_meta[i].dirty &&
+                        m_data_cache_meta[i].lba >= start_lba &&
+                        static_cast<uint64_t>(m_data_cache_meta[i].lba) < lba_end)
+                    {
+                        m_data_cache_meta[i].valid = false;
+                    }
+                }
+                return werr;
+            }
+            invalidate_data_cache_range(start_lba, contiguous_secs);
+
+            done += bytes;
+            fh.position += bytes;
+            fh.current_cluster = end_clus;
+            fh.cluster_offset = end_clus_off;
+            if (fh.position > fh.size)
+            {
+                fh.size = fh.position;
+            }
+            fh.dirty = true;
+            continue;
+        }
+
         const uint32_t sec = cluster_to_sector(fh.current_cluster) + sec_in_clus;
         const uint32_t chunk_sec = k_sector_size - off_in_sec;
-        const uint32_t rem = total - done;
         const uint32_t chunk = (chunk_sec < rem) ? chunk_sec : rem;
+        const bool need_read = (off_in_sec != 0U) || (fh.position + chunk < fh.size);
 
-        if (off_in_sec != 0U || chunk < k_sector_size)
+        std::size_t cache_idx = 0U;
+        const core::error cerr = data_cache_get_for_write(sec, need_read, cache_idx);
+        if (cerr != core::error::ok)
         {
-            const core::error rerr = read_sector(sec, m_sector_buf.data());
-            if (rerr != core::error::ok)
-            {
-                return rerr;
-            }
+            return cerr;
         }
-        std::memcpy(m_sector_buf.data() + off_in_sec, data.data() + done, chunk);
-        const core::error werr = write_sector(sec, m_sector_buf.data());
-        if (werr != core::error::ok)
-        {
-            return werr;
-        }
+        std::memcpy(data_slot_ptr(cache_idx) + off_in_sec, data.data() + done, chunk);
 
         done += chunk;
         fh.position += chunk;
@@ -2049,11 +2890,30 @@ core::result<uint64_t> fat_volume::seek(fs::backend_handle h, int64_t offset,
         return core::error::out_of_range;
     }
     const auto new_pos = static_cast<uint32_t>(target);
-    const core::error ferr =
-        follow_chain(fh.start_cluster, new_pos, fh.current_cluster, fh.cluster_offset);
-    if (ferr != core::error::ok)
+    if (new_pos == 0U)
     {
-        return ferr;
+        fh.current_cluster = fh.start_cluster;
+        fh.cluster_offset = 0U;
+    }
+    else if (fh.current_cluster != 0U && fh.cluster_offset < m_fs.cluster_size &&
+             new_pos >= (fh.position - fh.cluster_offset))
+    {
+        const uint32_t clus_base_pos = fh.position - fh.cluster_offset;
+        const core::error ferr = follow_chain(fh.current_cluster, new_pos - clus_base_pos,
+                                              fh.current_cluster, fh.cluster_offset);
+        if (ferr != core::error::ok)
+        {
+            return ferr;
+        }
+    }
+    else
+    {
+        const core::error ferr =
+            follow_chain(fh.start_cluster, new_pos, fh.current_cluster, fh.cluster_offset);
+        if (ferr != core::error::ok)
+        {
+            return ferr;
+        }
     }
     fh.position = new_pos;
     return static_cast<uint64_t>(new_pos);
@@ -2091,22 +2951,35 @@ core::error fat_volume::truncate(fs::backend_handle h, uint64_t new_size) noexce
 
     if (target == 0U)
     {
-        if (fh.start_cluster != 0U)
-        {
-            const core::error fr = free_chain(fh.start_cluster);
-            if (fr != core::error::ok)
-            {
-                return fr;
-            }
-        }
+        const uint32_t old_start = fh.start_cluster;
         fh.start_cluster = 0U;
         fh.current_cluster = 0U;
         fh.cluster_offset = 0U;
         fh.position = 0U;
         fh.size = 0U;
+        fh.dirty = false;
+        const core::error uerr = update_dir_entry_size(fh);
+        if (uerr != core::error::ok)
+        {
+            return uerr;
+        }
+        if (old_start != 0U)
+        {
+            const core::error fr = free_chain(old_start);
+            if (fr != core::error::ok)
+            {
+                return fr;
+            }
+        }
+        return core::error::ok;
     }
     else if (target < fh.size)
     {
+        const core::error dfl = flush_data_cache();
+        if (dfl != core::error::ok)
+        {
+            return dfl;
+        }
         uint32_t last_clus = 0U;
         uint32_t off_in_clus = 0U;
         const core::error fc = follow_chain(fh.start_cluster, target - 1U, last_clus, off_in_clus);
@@ -2144,15 +3017,16 @@ core::error fat_volume::truncate(fs::backend_handle h, uint64_t new_size) noexce
     }
     else if (target > fh.size)
     {
-        // Zero-extend file
+        // Zero-extend file using sector-sized chunks
         const uint32_t saved_pos = fh.position;
         (void)follow_chain(fh.start_cluster, fh.size, fh.current_cluster, fh.cluster_offset);
         fh.position = fh.size;
-        std::array<uint8_t, 64U> zeros{};
+        std::array<uint8_t, k_sector_size> zeros{};
         while (fh.size < target)
         {
             const uint32_t rem = target - fh.size;
-            const uint32_t chunk = (rem < zeros.size()) ? rem : static_cast<uint32_t>(zeros.size());
+            const uint32_t sec_align = k_sector_size - (fh.position % k_sector_size);
+            const uint32_t chunk = (rem < sec_align) ? rem : sec_align;
             auto wres = write(h, std::span<const uint8_t>(zeros.data(), chunk));
             if (!wres.has_value())
             {
@@ -2177,6 +3051,16 @@ core::error fat_volume::sync_file(fs::backend_handle h) noexcept
     {
         return core::error::invalid_argument;
     }
+    const core::error derr = flush_data_cache();
+    if (derr != core::error::ok)
+    {
+        return derr;
+    }
+    const core::error ferr = flush_fat_cache();
+    if (ferr != core::error::ok)
+    {
+        return ferr;
+    }
     if (m_fs.files[h.id].dirty)
     {
         const core::error uerr = update_dir_entry_size(m_fs.files[h.id]);
@@ -2194,6 +3078,16 @@ core::error fat_volume::sync_volume() noexcept
     if (!m_fs.mounted)
     {
         return core::error::not_mounted;
+    }
+    const core::error derr = flush_data_cache();
+    if (derr != core::error::ok)
+    {
+        return derr;
+    }
+    const core::error ferr = flush_fat_cache();
+    if (ferr != core::error::ok)
+    {
+        return ferr;
     }
     for (file_handle& fh : m_fs.files)
     {

@@ -148,6 +148,13 @@ public:
     [[nodiscard]] std::int32_t remove_overflow_for_file(std::uint32_t file_id,
                                                         std::uint8_t fork_type);
 
+    /// @brief Truncate overflow extents for (file_id, fork_type) to keep_blocks logical blocks.
+    /// Reclaims tail blocks via on_free(start_abn, block_count, ctx), updates any partially
+    /// trimmed overflow record, and removes tail overflow records starting at or past keep_blocks.
+    [[nodiscard]] std::int32_t truncate_overflow(
+        std::uint32_t file_id, std::uint8_t fork_type, std::uint32_t keep_blocks,
+        bool (*on_free)(std::uint32_t start_abn, std::uint32_t block_count, void* ctx), void* ctx);
+
     /// @brief TN1150 bad-block file: overflow extents keyed by k_cn_bad_block_file (no catalog).
     /// key.start_block == physical ABN (sparse identity).
     /// @param start_abn First allocation block.

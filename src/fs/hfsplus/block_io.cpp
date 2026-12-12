@@ -132,4 +132,13 @@ std::int32_t block_io::write_block(std::uint32_t abn, const std::uint8_t* buf, s
     return write_bytes(off, buf, bytes);
 }
 
+std::int32_t block_io::sync()
+{
+    if (m_dev == nullptr)
+    {
+        return k_fs_err_invalid;
+    }
+    return (m_dev->sync() == core::error::ok) ? k_fs_ok : k_fs_err_io;
+}
+
 } // namespace atlas::hfsplus

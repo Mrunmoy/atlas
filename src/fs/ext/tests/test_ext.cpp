@@ -2024,4 +2024,919 @@ TEST(ExtJbd2WriteTest, CrashAfterCommitWithEscapeMagicBlockRestoresMagicAndPasse
                                  << fsck.output;
 }
 
+// ── Configurable JBD2 Staging & Revoke Capacities ────────────────────────────
+
+TEST(ExtJbd2ConfigTest, SmallMcuAndLargeArenaCapacitiesAndFloorEnforcement)
+{
+    if (!has_e2fsprogs())
+    {
+        GTEST_SKIP() << "e2fsprogs not available";
+    }
+
+    // 1. Small MCU workspace (8 tx blocks, 64 revokes)
+    {
+        TempFile img("atlas_ext4_mcu_arena");
+        ASSERT_FALSE(img.path.empty());
+        sim::file_block_device fdev;
+        ASSERT_EQ(fdev.open_or_create(img.path.c_str(), (2ULL * 1024ULL * 1024ULL) / 512U, 512U),
+                  core::error::ok);
+
+        ext::ext_arena_storage<8U, 64U> small_arena{};
+        ext::ext_volume vol(fdev, small_arena);
+        EXPECT_EQ(vol.tx_capacity(), 8U);
+        EXPECT_EQ(vol.tx_flush_threshold(), 4U);
+        EXPECT_EQ(vol.revoke_capacity(), 64U);
+
+        ASSERT_EQ(vol.format_ext4(partition::destructive_authorization::authorize(), true),
+                  core::error::ok);
+        ASSERT_EQ(vol.mount(false), core::error::ok);
+        ASSERT_EQ(vol.mkdir("/mcu"), core::error::ok);
+        auto h = vol.open("/mcu/log.bin",
+                          fs::open_flags::create | fs::open_flags::write | fs::open_flags::read);
+        ASSERT_TRUE(h.has_value());
+        std::vector<uint8_t> payload(12U * 1024U, 0x5AU);
+        const auto w = vol.write(h.value(), payload);
+        ASSERT_TRUE(w.has_value());
+        EXPECT_EQ(w.value(), payload.size());
+        ASSERT_EQ(vol.close(h.value()), core::error::ok);
+        ASSERT_EQ(vol.unmount(), core::error::ok);
+        fdev.close();
+
+        const auto fsck = run_cmd("/usr/sbin/e2fsck -f -n " + img.path);
+        EXPECT_EQ(fsck.exit_code, 0) << "e2fsck failed on MCU arena image:\n" << fsck.output;
+    }
+
+    // 2. Large workspace (64 tx blocks, 512 revokes)
+    {
+        TempFile img("atlas_ext4_large_arena");
+        ASSERT_FALSE(img.path.empty());
+        sim::file_block_device fdev;
+        ASSERT_EQ(fdev.open_or_create(img.path.c_str(), (16ULL * 1024ULL * 1024ULL) / 512U, 512U),
+                  core::error::ok);
+
+        ext::ext_arena_storage<64U, 512U> large_arena{};
+        ext::ext_volume vol(fdev, large_arena);
+        EXPECT_EQ(vol.tx_capacity(), 64U);
+        EXPECT_EQ(vol.tx_flush_threshold(), 58U);
+        EXPECT_EQ(vol.revoke_capacity(), 512U);
+
+        ASSERT_EQ(vol.format_ext4(partition::destructive_authorization::authorize(), true),
+                  core::error::ok);
+        ASSERT_EQ(vol.mount(false), core::error::ok);
+        ASSERT_EQ(vol.mkdir("/big"), core::error::ok);
+        auto h = vol.open("/big/data.bin", fs::open_flags::create | fs::open_flags::write);
+        ASSERT_TRUE(h.has_value());
+        std::vector<uint8_t> payload(32U * 1024U, 0xA5U);
+        const auto w = vol.write(h.value(), payload);
+        ASSERT_TRUE(w.has_value());
+        EXPECT_EQ(w.value(), payload.size());
+        ASSERT_EQ(vol.close(h.value()), core::error::ok);
+        ASSERT_EQ(vol.unmount(), core::error::ok);
+        fdev.close();
+
+        const auto fsck = run_cmd("/usr/sbin/e2fsck -f -n " + img.path);
+        EXPECT_EQ(fsck.exit_code, 0) << "e2fsck failed on large arena image:\n" << fsck.output;
+    }
+
+    // 3. Minimum viable floor enforcement (< 8 tx blocks rejected cleanly by mount())
+    {
+        std::vector<uint8_t> storage(2ULL * 1024ULL * 1024ULL, 0U);
+        sim::span_ram_block_device rdev(storage, 512U, false);
+        ext::ext_arena_storage<8U, 64U> backing{};
+        {
+            ext::ext_volume fmt_vol(rdev, backing);
+            ASSERT_EQ(fmt_vol.format_ext4(partition::destructive_authorization::authorize(), true),
+                      core::error::ok);
+        }
+
+        ext::ext_arena_view undersized_view(backing);
+        undersized_view.jbd2_tx_fs_blocks = undersized_view.jbd2_tx_fs_blocks.subspan(0U, 4U);
+        undersized_view.jbd2_tx_data = undersized_view.jbd2_tx_data.subspan(0U, 4U);
+
+        ext::ext_volume vol(rdev, undersized_view);
+        EXPECT_EQ(vol.tx_capacity(), 4U);
+        EXPECT_EQ(vol.mount(false), core::error::invalid_argument);
+        EXPECT_FALSE(vol.is_mounted());
+    }
+}
+
+TEST(ExtJbd2ConfigTest, RevokeTableExhaustionFailsCleanlyBeforePass3)
+{
+    if (!has_e2fsprogs())
+    {
+        GTEST_SKIP() << "e2fsprogs not available";
+    }
+
+    TempFile img("atlas_ext4_revoke_exhaust");
+    ASSERT_FALSE(img.path.empty());
+
+    sim::file_block_device fdev;
+    ASSERT_EQ(fdev.open_or_create(img.path.c_str(), (16ULL * 1024ULL * 1024ULL) / 512U, 512U),
+              core::error::ok);
+
+    // Format a clean journaled 4 KiB-block ext4 image and create a target file
+    uint32_t j_ino_phys0 = 0U;
+    uint32_t target_blk = 0U;
+    std::array<uint8_t, 16U> j_uuid{};
+    uint32_t j_seq = 1U;
+    uint32_t j_first = 1U;
+    uint32_t bsz = 4096U;
+    {
+        ext::ext_arena arena{};
+        ext::ext_volume vol(fdev, arena);
+        ASSERT_EQ(vol.format_ext4(partition::destructive_authorization::authorize(), true),
+                  core::error::ok);
+        ASSERT_EQ(vol.mount(false), core::error::ok);
+        bsz = vol.get_superblock().block_size();
+        j_uuid = vol.journal_status().uuid;
+        j_seq = vol.journal_status().sequence;
+        j_first = vol.journal_status().first;
+
+        auto h = vol.open("/sentinel.bin", fs::open_flags::create | fs::open_flags::write);
+        ASSERT_TRUE(h.has_value());
+        std::vector<uint8_t> init_data(bsz, 0x11U);
+        ASSERT_TRUE(vol.write(h.value(), init_data).has_value());
+        ASSERT_EQ(vol.close(h.value()), core::error::ok);
+        ASSERT_EQ(vol.unmount(), core::error::ok);
+    }
+
+    // Locate journal inode block 0 and sentinel file block 0 on raw image
+    const uint32_t spb = bsz / 512U;
+    auto read_raw_blk = [&](uint64_t blk, std::vector<uint8_t>& out)
+    {
+        out.assign(bsz, 0U);
+        ASSERT_EQ(fdev.read_sectors(blk * spb, spb, std::span<uint8_t>(out.data(), out.size())),
+                  core::error::ok);
+    };
+    auto write_raw_blk = [&](uint64_t blk, const std::vector<uint8_t>& in)
+    {
+        ASSERT_EQ(
+            fdev.write_sectors(blk * spb, spb, std::span<const uint8_t>(in.data(), in.size())),
+            core::error::ok);
+    };
+
+    // Read superblock + BGD 0 to find inode table
+    std::vector<uint8_t> blk0;
+    read_raw_blk(0U, blk0);
+    ext::superblock sb{};
+    ASSERT_TRUE(ext::parse_superblock(std::span<const uint8_t>(blk0.data() + 1024U, 1024U), sb));
+    std::vector<uint8_t> gdt_blk;
+    read_raw_blk(1U, gdt_blk);
+    ext::block_group_desc bgd0{};
+    ASSERT_TRUE(ext::parse_bgd(gdt_blk, true, bgd0));
+
+    auto read_inode_first_extent = [&](uint32_t ino_num) -> uint32_t
+    {
+        const uint64_t idx = ino_num - 1U;
+        const uint64_t iblk = bgd0.inode_table + (idx * sb.inode_size) / bsz;
+        const std::size_t ioff = static_cast<std::size_t>((idx * sb.inode_size) % bsz);
+        std::vector<uint8_t> buf;
+        read_raw_blk(iblk, buf);
+        ext::inode ino{};
+        EXPECT_TRUE(
+            ext::parse_inode(std::span<const uint8_t>(buf.data() + ioff, sb.inode_size), ino));
+        ext::extent_leaf leaf{};
+        EXPECT_TRUE(ext::parse_extent_leaf(
+            std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(ino.block.data()) + 12U, 12U),
+            leaf));
+        return static_cast<uint32_t>(leaf.start);
+    };
+
+    j_ino_phys0 = read_inode_first_extent(ext::k_journal_inode);
+    target_blk = read_inode_first_extent(11U); // first created file inode
+    ASSERT_GT(j_ino_phys0, 0U);
+    ASSERT_GT(target_blk, 0U);
+
+    // Synthesize a dirty CSUM_V3 + 64BIT + REVOKE transaction in the journal:
+    //   j_first + 0: descriptor block tagging target_blk (payload = 0xEE)
+    //   j_first + 1: data block (0xEE)
+    //   j_first + 2: revoke block with 5 distinct revoked block numbers (exceeds MaxRevokes=4!)
+    //   j_first + 3: commit block
+    const uint32_t j_csum_seed =
+        ext::crc32c_raw(~uint32_t{0U}, std::span<const uint8_t>(j_uuid.data(), 16U));
+    std::vector<uint8_t> new_payload(bsz, 0xEEU);
+
+    // Descriptor block
+    std::vector<uint8_t> desc(bsz, 0U);
+    (void)core::store_be32(desc, 0U, ext::k_jbd2_magic);
+    (void)core::store_be32(desc, 4U, ext::jbd2::blocktype_descriptor);
+    (void)core::store_be32(desc, 8U, j_seq);
+    uint8_t be_seq[4]{};
+    (void)core::store_be32(be_seq, 0U, j_seq);
+    uint32_t tag_crc = ext::crc32c_raw(j_csum_seed, be_seq);
+    tag_crc = ext::crc32c_raw(tag_crc, new_payload);
+    (void)core::store_be32(desc, 12U, target_blk);
+    (void)core::store_be32(desc, 16U, ext::jbd2::flag_same_uuid | ext::jbd2::flag_last_tag);
+    (void)core::store_be32(desc, 20U, 0U);
+    (void)core::store_be32(desc, 24U, tag_crc);
+    const uint32_t desc_tail = ext::crc32c_raw(j_csum_seed, desc);
+    (void)core::store_be32(desc, bsz - 4U, desc_tail);
+
+    // Revoke block with 5 distinct unused block numbers
+    std::vector<uint8_t> rev(bsz, 0U);
+    (void)core::store_be32(rev, 0U, ext::k_jbd2_magic);
+    (void)core::store_be32(rev, 4U, ext::jbd2::blocktype_revoke);
+    (void)core::store_be32(rev, 8U, j_seq);
+    (void)core::store_be32(rev, 12U, 16U + 5U * 8U);
+    for (uint32_t i = 0U; i < 5U; ++i)
+    {
+        (void)core::store_be64(rev, 16U + i * 8U, 3000ULL + i);
+    }
+    const uint32_t rev_tail = ext::crc32c_raw(j_csum_seed, rev);
+    (void)core::store_be32(rev, bsz - 4U, rev_tail);
+
+    // Commit block
+    std::vector<uint8_t> com(bsz, 0U);
+    (void)core::store_be32(com, 0U, ext::k_jbd2_magic);
+    (void)core::store_be32(com, 4U, ext::jbd2::blocktype_commit);
+    (void)core::store_be32(com, 8U, j_seq);
+    const uint32_t com_csum = ext::crc32c_raw(j_csum_seed, com);
+    (void)core::store_be32(com, 0x10U, com_csum);
+
+    write_raw_blk(j_ino_phys0 + j_first + 0U, desc);
+    write_raw_blk(j_ino_phys0 + j_first + 1U, new_payload);
+    write_raw_blk(j_ino_phys0 + j_first + 2U, rev);
+    write_raw_blk(j_ino_phys0 + j_first + 3U, com);
+
+    // Mark journal superblock dirty (s_start = j_first) and set INCOMPAT_RECOVER on ext4 sb
+    std::vector<uint8_t> jsb;
+    read_raw_blk(j_ino_phys0, jsb);
+    (void)core::store_be32(jsb, 0x18U, j_seq);
+    (void)core::store_be32(jsb, 0x1CU, j_first);
+    const uint32_t jsb_csum = ext::compute_jbd2_superblock_checksum(jsb);
+    (void)core::store_be32(jsb, 0xFCU, jsb_csum);
+    write_raw_blk(j_ino_phys0, jsb);
+
+    sb.feature_incompat |= ext::incompat_flags::recover;
+    ext::serialize_superblock(sb, std::span<uint8_t>(blk0.data() + 1024U, 1024U));
+    write_raw_blk(0U, blk0);
+
+    // 1. Mount with MaxRevokes = 4 -> MUST fail in Pass 2 with no_space BEFORE Pass 3!
+    {
+        ext::ext_arena_storage<8U, 4U> tiny_revoke_arena{};
+        ext::ext_volume vol(fdev, tiny_revoke_arena);
+        EXPECT_EQ(vol.mount(false), core::error::no_space);
+        EXPECT_FALSE(vol.is_mounted());
+    }
+
+    // Verify target_blk was NOT modified by Pass 3!
+    std::vector<uint8_t> after_fail;
+    read_raw_blk(target_blk, after_fail);
+    EXPECT_EQ(after_fail[0], 0x11U);
+    EXPECT_EQ(after_fail[bsz - 1U], 0x11U);
+
+    // 2. Mount the SAME image with MaxRevokes = 16 -> succeeds cleanly and replays target_blk!
+    {
+        ext::ext_arena_storage<8U, 16U> ok_arena{};
+        ext::ext_volume vol(fdev, ok_arena);
+        ASSERT_EQ(vol.mount(false), core::error::ok);
+        auto h = vol.open("/sentinel.bin", fs::open_flags::read);
+        ASSERT_TRUE(h.has_value());
+        std::vector<uint8_t> check(bsz, 0U);
+        const auto r = vol.read(h.value(), check);
+        ASSERT_TRUE(r.has_value());
+        EXPECT_EQ(check[0], 0xEEU);
+        EXPECT_EQ(check[bsz - 1U], 0xEEU);
+        ASSERT_EQ(vol.close(h.value()), core::error::ok);
+        ASSERT_EQ(vol.unmount(), core::error::ok);
+    }
+    fdev.close();
+
+    const auto fsck = run_cmd("/usr/sbin/e2fsck -f -n " + img.path);
+    EXPECT_EQ(fsck.exit_code, 0) << "e2fsck failed after revoke exhaustion recovery:\n"
+                                 << fsck.output;
+}
+
+TEST(ExtJbd2ConfigTest, StagingOverflowAbortsCleanlyAndRestoresSuperblock)
+{
+    if (!has_e2fsprogs())
+    {
+        GTEST_SKIP() << "e2fsprogs not available";
+    }
+
+    TempFile img("atlas_ext4_tx_overflow");
+    ASSERT_FALSE(img.path.empty());
+
+    sim::file_block_device fdev;
+    ASSERT_EQ(fdev.open_or_create(img.path.c_str(), (16ULL * 1024ULL * 1024ULL) / 512U, 512U),
+              core::error::ok);
+
+    // Format and populate a directory with 180 files (HTree-indexed) using a large arena
+    {
+        ext::ext_arena_storage<24U, 64U> setup_arena{};
+        ext::ext_volume vol(fdev, setup_arena);
+        ASSERT_EQ(vol.format_ext4(partition::destructive_authorization::authorize(), true),
+                  core::error::ok);
+        ASSERT_EQ(vol.mount(false), core::error::ok);
+        ASSERT_EQ(vol.mkdir("/dirA"), core::error::ok);
+        ASSERT_EQ(vol.mkdir("/dirB"), core::error::ok);
+        ASSERT_EQ(vol.set_compound_batching(true), core::error::ok);
+        for (int i = 0; i < 64; ++i)
+        {
+            char name[64]{};
+            std::snprintf(name, sizeof(name), "/dirA/item_%03d.txt", i);
+            auto h = vol.open(name, fs::open_flags::create | fs::open_flags::write);
+            ASSERT_TRUE(h.has_value());
+            ASSERT_EQ(vol.close(h.value()), core::error::ok);
+        }
+        ASSERT_EQ(vol.commit_compound_tx(), core::error::ok);
+        ASSERT_EQ(vol.unmount(), core::error::ok);
+    }
+
+    // Mount with an 8-block arena (threshold = 4) and deterministically trigger staging overflow
+    // (>8 distinct metadata blocks in a single tx) to verify clean no_space + m_sb restore!
+    {
+        ext::ext_arena_storage<8U, 64U> tiny_arena{};
+        ext::ext_volume vol(fdev, tiny_arena);
+        ASSERT_EQ(vol.mount(false), core::error::ok);
+        ASSERT_EQ(vol.tx_capacity(), 8U);
+        ASSERT_EQ(vol.tx_flush_threshold(), 4U);
+
+        // Create a multi-block file first so truncate(0) or a compound step can touch many blocks
+        auto h = vol.open("/dirB/big.bin", fs::open_flags::create | fs::open_flags::write);
+        ASSERT_TRUE(h.has_value());
+        std::vector<uint8_t> data(64U * 1024U, 0x3CU);
+        const auto w = vol.write(h.value(), data);
+        ASSERT_TRUE(w.has_value());
+        EXPECT_EQ(w.value(), data.size());
+        ASSERT_EQ(vol.close(h.value()), core::error::ok);
+        EXPECT_EQ(vol.tx_staged_count(), 0U);
+
+        // Create 5 separate directories so each has its own dir block; then stage a compound tx
+        // with 3 distinct blocks (< threshold 4) followed by a rename/mkdir across distinct blocks
+        // that pushes past 8 blocks, OR directly verify overflow during a multi-block op.
+        for (int i = 0; i < 6; ++i)
+        {
+            char dname[32]{};
+            std::snprintf(dname, sizeof(dname), "/d_%d", i);
+            ASSERT_EQ(vol.mkdir(dname), core::error::ok);
+        }
+
+        const uint64_t sb_free_blocks_before = vol.get_superblock().free_blocks_count;
+        const uint32_t sb_free_inodes_before = vol.get_superblock().free_inodes_count;
+
+        // Open a compound tx, stage a symlink in /d_0 (slow symlink -> allocates block + inode +
+        // dir block + bitmap + bgd + sb), and verify that if staging overflows it aborts cleanly
+        // and restores m_sb.
+        // Force a guaranteed >8-block single transaction by creating a 9-block slow symlink? No,
+        // create 3 separate files in /d_0../d_2, then try staging until no_space or auto-flush.
+        // To guarantee exact >8 distinct blocks in ONE single op:
+        // Use an 8-block arena where we first stage 3 blocks in compound mode (by updating
+        // /d_0/f0 -> inode + dir + sb? Actually unlink in /d_0 touches 3 blocks: dir, inode,
+        // inode_bm), then do a slow symlink in /d_1 (needs 6 MORE distinct blocks: d_1 dir,
+        // sym block, block_bm, BGD, sb, sym inode -> total 9 > 8!).
+        auto hf0 = vol.open("/d_0/seed.txt", fs::open_flags::create | fs::open_flags::write);
+        ASSERT_TRUE(hf0.has_value());
+        ASSERT_EQ(vol.close(hf0.value()), core::error::ok);
+        const uint64_t free_blks_snap = vol.get_superblock().free_blocks_count;
+        const uint32_t free_inos_snap = vol.get_superblock().free_inodes_count;
+        (void)sb_free_blocks_before;
+        (void)sb_free_inodes_before;
+
+        // Rename /d_0/seed.txt -> /d_1/seed.txt in compound mode touches only 2 blocks (d_0 dir,
+        // d_1 dir) -> stays below threshold 4!
+        ASSERT_EQ(vol.begin_compound_tx(), core::error::ok);
+        ASSERT_EQ(vol.rename("/d_0/seed.txt", "/d_1/seed.txt"), core::error::ok);
+        EXPECT_GT(vol.tx_staged_count(), 0U);
+        EXPECT_LT(vol.tx_staged_count(), vol.tx_flush_threshold());
+
+        // Rename /d_1/seed.txt -> /d_2/seed.txt adds d_2 dir (total 3 blocks < threshold 4!)
+        ASSERT_EQ(vol.rename("/d_1/seed.txt", "/d_2/seed.txt"), core::error::ok);
+        EXPECT_EQ(vol.tx_staged_count(), 3U);
+
+        // Now a slow symlink in /d_3 allocates a data block + inode + writes /d_3 dir + BGD + sb
+        // + block_bm + inode_bm + inode_tbl -> >= 6 new distinct blocks -> 3 + 6 = 9 > 8 ->
+        // MUST return core::error::no_space, abort cleanly, and restore m_sb!
+        const std::string long_target(100U, 'Z');
+        const core::error serr = vol.symlink(long_target, "/d_3/overflow_sym");
+        EXPECT_EQ(serr, core::error::no_space);
+        EXPECT_EQ(vol.tx_staged_count(), 0U);
+        EXPECT_EQ(vol.get_superblock().free_blocks_count, free_blks_snap);
+        EXPECT_EQ(vol.get_superblock().free_inodes_count, free_inos_snap);
+
+        // Previous uncommitted renames were also cleanly rolled back!
+        EXPECT_TRUE(vol.stat("/d_0/seed.txt").has_value());
+        EXPECT_EQ(vol.stat("/d_3/overflow_sym").err(), core::error::not_found);
+
+        ASSERT_EQ(vol.commit_compound_tx(), core::error::ok);
+        ASSERT_EQ(vol.unmount(), core::error::ok);
+    }
+    fdev.close();
+
+    const auto fsck = run_cmd("/usr/sbin/e2fsck -f -n " + img.path);
+    EXPECT_EQ(fsck.exit_code, 0) << "e2fsck failed on 8-block arena test:\n" << fsck.output;
+}
+
+// ── Compound JBD2 Transaction Batching & Circular Journal Ring ───────────────
+
+TEST(ExtJbd2CompoundTest, CircularJournalRingAdvancesAndWrapsCleanly)
+{
+    if (!has_e2fsprogs())
+    {
+        GTEST_SKIP() << "e2fsprogs not available";
+    }
+
+    TempFile img("atlas_ext4_jbd2_ring_wrap");
+    ASSERT_FALSE(img.path.empty());
+
+    sim::file_block_device fdev;
+    // 2 MiB -> 1 KiB blocks, 1024-block JBD2 journal (first = 1, maxlen = 1024)
+    ASSERT_EQ(fdev.open_or_create(img.path.c_str(), (2ULL * 1024ULL * 1024ULL) / 512U, 512U),
+              core::error::ok);
+
+    {
+        ext::ext_arena arena{};
+        ext::ext_volume vol(fdev, arena);
+        ASSERT_EQ(vol.format_ext4(partition::destructive_authorization::authorize(), true),
+                  core::error::ok);
+        ASSERT_EQ(vol.mount(false), core::error::ok);
+
+        const uint32_t j_first = vol.journal_status().first;
+        const uint32_t j_maxlen = vol.journal_status().maxlen;
+        ASSERT_EQ(vol.journal_head(), j_first);
+        ASSERT_EQ(vol.journal_tail(), j_first);
+
+        uint32_t prev_head = vol.journal_head();
+        bool saw_advance = false;
+        bool saw_wrap = false;
+
+        // Perform enough single-op transactions (~180 * ~6-7 jblks > 1024) to wrap the ring!
+        for (int i = 0; i < 200; ++i)
+        {
+            char name[64]{};
+            std::snprintf(name, sizeof(name), "/ring_%03d.txt", i);
+            auto h = vol.open(name, fs::open_flags::create | fs::open_flags::write);
+            ASSERT_TRUE(h.has_value());
+            ASSERT_EQ(vol.close(h.value()), core::error::ok);
+
+            const uint32_t cur_head = vol.journal_head();
+            EXPECT_GE(cur_head, j_first);
+            EXPECT_LT(cur_head, j_maxlen);
+            EXPECT_EQ(vol.journal_tail(), cur_head);
+
+            if (cur_head > prev_head)
+            {
+                saw_advance = true;
+            }
+            if (cur_head < prev_head)
+            {
+                saw_wrap = true;
+            }
+            prev_head = cur_head;
+
+            // Remove every second file to keep inode count comfortably within 2 MiB image
+            if ((i & 1) == 1)
+            {
+                ASSERT_EQ(vol.unlink(name), core::error::ok);
+                const uint32_t after_unlink_head = vol.journal_head();
+                if (after_unlink_head < prev_head)
+                {
+                    saw_wrap = true;
+                }
+                prev_head = after_unlink_head;
+            }
+        }
+
+        EXPECT_TRUE(saw_advance) << "JBD2 journal head never advanced past first block";
+        EXPECT_TRUE(saw_wrap) << "JBD2 journal head never wrapped around circular ring";
+        ASSERT_EQ(vol.unmount(), core::error::ok);
+    }
+    fdev.close();
+
+    const auto fsck = run_cmd("/usr/sbin/e2fsck -f -n " + img.path);
+    EXPECT_EQ(fsck.exit_code, 0) << "e2fsck failed after circular journal ring wrap:\n"
+                                 << fsck.output;
+}
+
+TEST(ExtJbd2CompoundTest, CompoundBatchingAccumulatesAutoFlushesAndPassesE2fsck)
+{
+    if (!has_e2fsprogs())
+    {
+        GTEST_SKIP() << "e2fsprogs not available";
+    }
+
+    TempFile img("atlas_ext4_compound_batch");
+    ASSERT_FALSE(img.path.empty());
+
+    sim::file_block_device fdev;
+    ASSERT_EQ(fdev.open_or_create(img.path.c_str(), (16ULL * 1024ULL * 1024ULL) / 512U, 512U),
+              core::error::ok);
+
+    {
+        ext::ext_arena_storage<32U, 256U> arena{};
+        ext::ext_volume vol(fdev, arena);
+        ASSERT_EQ(vol.format_ext4(partition::destructive_authorization::authorize(), true),
+                  core::error::ok);
+        ASSERT_EQ(vol.mount(false), core::error::ok);
+
+        const uint32_t seq_before = vol.journal_status().sequence;
+        ASSERT_EQ(vol.begin_compound_tx(), core::error::ok);
+        EXPECT_TRUE(vol.is_compound_batching());
+
+        // Accumulate mkdir + create + write + rename + create into ONE compound transaction
+        ASSERT_EQ(vol.mkdir("/batched"), core::error::ok);
+        auto h1 = vol.open("/batched/a.txt", fs::open_flags::create | fs::open_flags::write);
+        ASSERT_TRUE(h1.has_value());
+        const std::string msg1 = "compound_tx_payload_alpha";
+        ASSERT_TRUE(
+            vol.write(h1.value(), std::span<const uint8_t>(
+                                      reinterpret_cast<const uint8_t*>(msg1.data()), msg1.size()))
+                .has_value());
+        ASSERT_EQ(vol.close(h1.value()), core::error::ok);
+        ASSERT_EQ(vol.rename("/batched/a.txt", "/batched/a_renamed.txt"), core::error::ok);
+
+        // Must still be staged in the single open compound tx (sequence did NOT advance!)
+        EXPECT_GT(vol.tx_staged_count(), 0U);
+        EXPECT_EQ(vol.journal_status().sequence, seq_before);
+
+        // Explicit commit_compound_tx() commits all accumulated ops as a SINGLE JBD2 transaction
+        ASSERT_EQ(vol.commit_compound_tx(), core::error::ok);
+        EXPECT_FALSE(vol.is_compound_batching());
+        EXPECT_EQ(vol.tx_staged_count(), 0U);
+        EXPECT_EQ(vol.journal_status().sequence, seq_before + 1U);
+
+        // Test force-commit on truncate() while compound batching is enabled
+        ASSERT_EQ(vol.set_compound_batching(true), core::error::ok);
+        auto h2 = vol.open("/batched/a_renamed.txt", fs::open_flags::write);
+        ASSERT_TRUE(h2.has_value());
+        const uint32_t seq_pre_trunc = vol.journal_status().sequence;
+        ASSERT_EQ(vol.truncate(h2.value(), 8U), core::error::ok);
+        EXPECT_EQ(vol.tx_staged_count(), 0U);
+        EXPECT_EQ(vol.journal_status().sequence, seq_pre_trunc + 1U);
+        ASSERT_EQ(vol.close(h2.value()), core::error::ok);
+
+        // Verify auto-flush on sync_volume() and unmount()
+        auto h3 = vol.open("/batched/b.txt", fs::open_flags::create | fs::open_flags::write);
+        ASSERT_TRUE(h3.has_value());
+        ASSERT_EQ(vol.close(h3.value()), core::error::ok);
+        EXPECT_GT(vol.tx_staged_count(), 0U);
+        ASSERT_EQ(vol.sync_volume(), core::error::ok);
+        EXPECT_EQ(vol.tx_staged_count(), 0U);
+
+        ASSERT_EQ(vol.unmount(), core::error::ok);
+    }
+    fdev.close();
+
+    const auto fsck = run_cmd("/usr/sbin/e2fsck -f -n " + img.path);
+    EXPECT_EQ(fsck.exit_code, 0) << "e2fsck failed after compound transaction batching:\n"
+                                 << fsck.output;
+}
+
+TEST(ExtJbd2CompoundTest, CompoundTxPowerCutPostCommitAndMidBatchRecoverCleanly)
+{
+    if (!has_e2fsprogs())
+    {
+        GTEST_SKIP() << "e2fsprogs not available";
+    }
+
+    TempFile img("atlas_ext4_compound_powercut");
+    ASSERT_FALSE(img.path.empty());
+
+    sim::file_block_device fdev;
+    ASSERT_EQ(fdev.open_or_create(img.path.c_str(), (16ULL * 1024ULL * 1024ULL) / 512U, 512U),
+              core::error::ok);
+    PowerCutBlockDevice pcdev(fdev);
+
+    // 1. Format and commit a baseline file, then batch multiple ops and cut power POST-COMMIT
+    {
+        ext::ext_arena_storage<32U, 256U> arena{};
+        ext::ext_volume vol(pcdev, arena);
+        ASSERT_EQ(vol.format_ext4(partition::destructive_authorization::authorize(), true),
+                  core::error::ok);
+        ASSERT_EQ(vol.mount(false), core::error::ok);
+
+        ASSERT_EQ(vol.begin_compound_tx(), core::error::ok);
+        ASSERT_EQ(vol.mkdir("/cdir"), core::error::ok);
+
+        auto h1 = vol.open("/cdir/f1.txt", fs::open_flags::create | fs::open_flags::write);
+        ASSERT_TRUE(h1.has_value());
+        const std::string p1 = "COMPOUND_POST_COMMIT_FILE_1";
+        ASSERT_TRUE(vol.write(h1.value(),
+                              std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(p1.data()),
+                                                       p1.size()))
+                        .has_value());
+        ASSERT_EQ(vol.close(h1.value()), core::error::ok);
+
+        auto h2 = vol.open("/cdir/f2.txt", fs::open_flags::create | fs::open_flags::write);
+        ASSERT_TRUE(h2.has_value());
+        const std::string p2 = "COMPOUND_POST_COMMIT_FILE_2";
+        ASSERT_TRUE(vol.write(h2.value(),
+                              std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(p2.data()),
+                                                       p2.size()))
+                        .has_value());
+        ASSERT_EQ(vol.close(h2.value()), core::error::ok);
+
+        // Cut power right after JBD2_COMMIT_BLOCK syncs (zero home-block checkpoint writes!)
+        pcdev.arm(PowerCutBlockDevice::cut_mode::after_jbd2_commit);
+        EXPECT_EQ(vol.commit_compound_tx(), core::error::io_error);
+        EXPECT_TRUE(pcdev.power_was_cut());
+        EXPECT_EQ(pcdev.commit_blocks_written(), 1U);
+        (void)vol.unmount();
+    }
+
+    // 2. Restore power, remount RW -> BOTH batched files must recover atomically!
+    pcdev.restore_power();
+    {
+        ext::ext_arena_storage<32U, 256U> arena{};
+        ext::ext_volume vol(pcdev, arena);
+        ASSERT_EQ(vol.mount(false), core::error::ok);
+
+        auto verify_file = [&](const char* path, const std::string& expected)
+        {
+            auto h = vol.open(path, fs::open_flags::read);
+            ASSERT_TRUE(h.has_value()) << "Missing recovered file: " << path;
+            std::array<uint8_t, 64U> buf{};
+            const auto r = vol.read(h.value(), buf);
+            ASSERT_TRUE(r.has_value());
+            EXPECT_EQ(std::string(reinterpret_cast<const char*>(buf.data()), r.value()), expected);
+            ASSERT_EQ(vol.close(h.value()), core::error::ok);
+        };
+
+        verify_file("/cdir/f1.txt", "COMPOUND_POST_COMMIT_FILE_1");
+        verify_file("/cdir/f2.txt", "COMPOUND_POST_COMMIT_FILE_2");
+
+        // 3. Now simulate MID-BATCH power cut (operations staged in RAM, never committed)
+        ASSERT_EQ(vol.begin_compound_tx(), core::error::ok);
+        auto h3 = vol.open("/cdir/uncommitted.txt", fs::open_flags::create | fs::open_flags::write);
+        ASSERT_TRUE(h3.has_value());
+        const std::string p3 = "NEVER_COMMITTED";
+        ASSERT_TRUE(vol.write(h3.value(),
+                              std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(p3.data()),
+                                                       p3.size()))
+                        .has_value());
+        ASSERT_EQ(vol.close(h3.value()), core::error::ok);
+        EXPECT_GT(vol.tx_staged_count(), 0U);
+
+        // Sudden power loss before commit! (arm to cut before JBD2 commit hits disk)
+        pcdev.arm(PowerCutBlockDevice::cut_mode::after_jbd2_descriptor_and_one_block);
+        (void)vol.unmount();
+    }
+
+    // 4. Restore power, remount RW -> uncommitted file must NOT exist; committed files intact!
+    pcdev.restore_power();
+    {
+        ext::ext_arena_storage<32U, 256U> arena{};
+        ext::ext_volume vol(pcdev, arena);
+        ASSERT_EQ(vol.mount(false), core::error::ok);
+        EXPECT_EQ(vol.stat("/cdir/uncommitted.txt").err(), core::error::not_found);
+        EXPECT_TRUE(vol.stat("/cdir/f1.txt").has_value());
+        EXPECT_TRUE(vol.stat("/cdir/f2.txt").has_value());
+        ASSERT_EQ(vol.unmount(), core::error::ok);
+    }
+    fdev.close();
+
+    const auto fsck = run_cmd("/usr/sbin/e2fsck -f -n " + img.path);
+    EXPECT_EQ(fsck.exit_code, 0) << "e2fsck failed after compound power-cut recovery:\n"
+                                 << fsck.output;
+}
+
+// ── HTree Indexed Directories ────────────────────────────────────────────────
+
+TEST(Ext4HtreeTest, HalfMd4AndDxTailChecksumUnit)
+{
+    const std::array<uint32_t, 4U> seed = {0x41544C41U, 0x53455854U, 0x34485452U, 0x45455344U};
+    const auto h1 = ext::dx_hash_half_md4("file_001.dat", seed, false);
+    const auto h2 = ext::dx_hash_half_md4("file_001.dat", seed, false);
+    const auto h3 = ext::dx_hash_half_md4("file_002.dat", seed, false);
+    EXPECT_EQ(h1.major, h2.major);
+    EXPECT_EQ(h1.minor, h2.minor);
+    EXPECT_EQ(h1.major & 1U, 0U);
+    EXPECT_NE(h1.major, h3.major);
+
+    std::array<uint8_t, 1024U> dx_blk{};
+    const uint16_t limit = static_cast<uint16_t>(
+        (1024U - ext::k_dx_root_entries_offset - ext::k_dx_tail_size) / ext::k_dx_entry_size);
+    (void)core::store_le16(dx_blk, ext::k_dx_root_entries_offset, limit);
+    (void)core::store_le16(dx_blk, ext::k_dx_root_entries_offset + 2U, 2U);
+    (void)core::store_le32(dx_blk, ext::k_dx_root_entries_offset + 4U, 1U);
+    (void)core::store_le32(dx_blk, ext::k_dx_root_entries_offset + 8U, 0x40000000U);
+    (void)core::store_le32(dx_blk, ext::k_dx_root_entries_offset + 12U, 2U);
+
+    ext::update_dx_block_checksum(0x12345678U, 12U, 7U, dx_blk, ext::k_dx_root_entries_offset, 2U,
+                                  limit);
+    EXPECT_TRUE(ext::verify_dx_block_checksum(0x12345678U, 12U, 7U, dx_blk,
+                                              ext::k_dx_root_entries_offset, 2U, limit));
+    dx_blk[ext::k_dx_root_entries_offset + 8U] ^= 0xFFU;
+    EXPECT_FALSE(ext::verify_dx_block_checksum(0x12345678U, 12U, 7U, dx_blk,
+                                               ext::k_dx_root_entries_offset, 2U, limit));
+}
+
+TEST(Ext4HtreeTest, TwoHundredPlusFilesPromotionLeafSplitsLookupReaddirUnlinkRenameAndE2fsck)
+{
+    if (!has_e2fsprogs())
+    {
+        GTEST_SKIP() << "e2fsprogs not available";
+    }
+
+    // Test BOTH 1 KiB-block journaled ext4 (~6+ leaf splits) and 4 KiB-block ext4 (~2+ leaf splits)
+    const std::array<uint64_t, 2U> image_sizes = {4ULL * 1024ULL * 1024ULL,
+                                                  16ULL * 1024ULL * 1024ULL};
+    for (const uint64_t img_bytes : image_sizes)
+    {
+        TempFile img("atlas_ext4_htree_250");
+        ASSERT_FALSE(img.path.empty());
+
+        sim::file_block_device fdev;
+        ASSERT_EQ(fdev.open_or_create(img.path.c_str(), img_bytes / 512U, 512U), core::error::ok);
+
+        ext::ext_arena_storage<32U, 256U> arena{};
+        {
+            ext::ext_volume vol(fdev, arena);
+            ASSERT_EQ(vol.format_ext4(partition::destructive_authorization::authorize(), true),
+                      core::error::ok);
+            ASSERT_EQ(vol.mount(false), core::error::ok);
+
+            // Verify superblock HTree fields
+            const auto& sb = vol.get_superblock();
+            EXPECT_TRUE(sb.has_dir_index());
+            EXPECT_EQ(sb.def_hash_version, ext::dx_hash_version::half_md4);
+            EXPECT_NE(sb.hash_seed[0] | sb.hash_seed[1] | sb.hash_seed[2] | sb.hash_seed[3], 0U);
+
+            ASSERT_EQ(vol.mkdir("/htree"), core::error::ok);
+            ASSERT_EQ(vol.mkdir("/dest"), core::error::ok);
+
+            // Batch creation of 240 files to trigger dx_root promotion + multiple leaf splits
+            constexpr int k_num_files = 240;
+            ASSERT_EQ(vol.set_compound_batching(true), core::error::ok);
+            for (int i = 0; i < k_num_files; ++i)
+            {
+                char path[64]{};
+                std::snprintf(path, sizeof(path), "/htree/entry_%03d_payload.dat", i);
+                auto h = vol.open(path, fs::open_flags::create | fs::open_flags::write);
+                ASSERT_TRUE(h.has_value()) << "Failed to create " << path;
+                char content[32]{};
+                const int clen = std::snprintf(content, sizeof(content), "val_%03d", i);
+                const auto w = vol.write(
+                    h.value(), std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(content),
+                                                        static_cast<std::size_t>(clen)));
+                ASSERT_TRUE(w.has_value());
+                ASSERT_EQ(vol.close(h.value()), core::error::ok);
+            }
+            ASSERT_EQ(vol.commit_compound_tx(), core::error::ok);
+
+            // Verify HTree lookup & content for all 240 files
+            for (int i = 0; i < k_num_files; ++i)
+            {
+                char path[64]{};
+                std::snprintf(path, sizeof(path), "/htree/entry_%03d_payload.dat", i);
+                auto h = vol.open(path, fs::open_flags::read);
+                ASSERT_TRUE(h.has_value()) << "HTree lookup failed for " << path;
+                std::array<uint8_t, 32U> rbuf{};
+                const auto r = vol.read(h.value(), rbuf);
+                ASSERT_TRUE(r.has_value());
+                char expected[32]{};
+                std::snprintf(expected, sizeof(expected), "val_%03d", i);
+                EXPECT_EQ(std::string(reinterpret_cast<const char*>(rbuf.data()), r.value()),
+                          expected);
+                ASSERT_EQ(vol.close(h.value()), core::error::ok);
+            }
+            EXPECT_EQ(vol.stat("/htree/does_not_exist.dat").err(), core::error::not_found);
+
+            // Verify readdir() enumerates all 240 files with zero duplicates
+            auto dh = vol.opendir("/htree");
+            ASSERT_TRUE(dh.has_value());
+            std::vector<std::string> seen;
+            fs::dir_entry de{};
+            for (;;)
+            {
+                const auto next = vol.readdir(dh.value(), de);
+                ASSERT_TRUE(next.has_value());
+                if (!next.value())
+                {
+                    break;
+                }
+                seen.emplace_back(de.name.view());
+            }
+            ASSERT_EQ(vol.closedir(dh.value()), core::error::ok);
+            std::sort(seen.begin(), seen.end());
+            seen.erase(std::unique(seen.begin(), seen.end()), seen.end());
+            EXPECT_EQ(seen.size(), static_cast<std::size_t>(k_num_files));
+
+            // Unlink 50 files and verify remaining 190 files are intact
+            ASSERT_EQ(vol.set_compound_batching(true), core::error::ok);
+            for (int i = 0; i < 50; ++i)
+            {
+                char path[64]{};
+                std::snprintf(path, sizeof(path), "/htree/entry_%03d_payload.dat", i);
+                ASSERT_EQ(vol.unlink(path), core::error::ok);
+            }
+            // Rename within HTree directory & across directories
+            ASSERT_EQ(vol.rename("/htree/entry_050_payload.dat", "/htree/renamed_050.dat"),
+                      core::error::ok);
+            ASSERT_EQ(vol.rename("/htree/entry_051_payload.dat", "/dest/moved_051.dat"),
+                      core::error::ok);
+            // Rename the HTree directory itself (updates ".." inside dx_root with dx_tail CRC32c!)
+            ASSERT_EQ(vol.rename("/htree", "/dest/htree_moved"), core::error::ok);
+            ASSERT_EQ(vol.commit_compound_tx(), core::error::ok);
+
+            EXPECT_EQ(vol.stat("/dest/htree_moved/entry_000_payload.dat").err(),
+                      core::error::not_found);
+            EXPECT_TRUE(vol.stat("/dest/htree_moved/renamed_050.dat").has_value());
+            EXPECT_TRUE(vol.stat("/dest/moved_051.dat").has_value());
+            EXPECT_TRUE(vol.stat("/dest/htree_moved/entry_239_payload.dat").has_value());
+
+            ASSERT_EQ(vol.unmount(), core::error::ok);
+        }
+        fdev.close();
+
+        // Verify with Linux e2fsck -f -n (validates EVERY half_md4 hash, dx_root, dx_tail CRC32c,
+        // and leaf block dir_entry_tail CRC32c!)
+        const auto fsck = run_cmd("/usr/sbin/e2fsck -f -n " + img.path);
+        EXPECT_EQ(fsck.exit_code, 0) << "e2fsck failed on HTree (" << img_bytes << " B) image:\n"
+                                     << fsck.output;
+
+        // Also verify inode_flags::dir_index was preserved (not cleared by unlink/rename!)
+        const auto dbg = run_cmd("/usr/sbin/debugfs -R \"stat /dest/htree_moved\" " + img.path);
+        EXPECT_EQ(dbg.exit_code, 0);
+        EXPECT_NE(dbg.output.find("0x81000"), std::string::npos)
+            << "Expected EXT4_EXTENTS_FL | EXT2_INDEX_FL (0x81000) to remain set on HTree dir:\n"
+            << dbg.output;
+    }
+}
+
+TEST(Ext4HtreeTest, LinuxMke2fsHtreeDirectoryReadModifyAndE2fsck)
+{
+    if (!has_e2fsprogs())
+    {
+        GTEST_SKIP() << "e2fsprogs not available";
+    }
+
+    TempFile img("atlas_mke2fs_htree");
+    ASSERT_FALSE(img.path.empty());
+
+    // Create a 4 MiB 1 KiB-block ext4 image with Linux mke2fs and populate 120 files via debugfs
+    // so Linux itself creates an HTree directory!
+    {
+        std::ofstream ofs(img.path, std::ios::binary | std::ios::trunc);
+        std::vector<char> zeros(4096U, 0);
+        for (int i = 0; i < 1024; ++i)
+        {
+            ofs.write(zeros.data(), static_cast<std::streamsize>(zeros.size()));
+        }
+    }
+    const auto mk = run_cmd("/usr/sbin/mke2fs -q -t ext4 -b 1024 -F " + img.path);
+    ASSERT_EQ(mk.exit_code, 0) << mk.output;
+
+    TempFile script("atlas_debugfs_htree_cmds");
+    TempFile sample("atlas_debugfs_sample");
+    {
+        std::ofstream sf(sample.path, std::ios::binary | std::ios::trunc);
+        sf << "linux_htree_data";
+    }
+    {
+        std::ofstream cf(script.path, std::ios::trunc);
+        cf << "mkdir /lxdir\n";
+        for (int i = 0; i < 120; ++i)
+        {
+            char line[256]{};
+            std::snprintf(line, sizeof(line), "write %s /lxdir/lx_file_%03d.txt\n",
+                          sample.path.c_str(), i);
+            cf << line;
+        }
+    }
+    const auto pop = run_cmd("/usr/sbin/debugfs -w -f " + script.path + " " + img.path);
+    ASSERT_EQ(pop.exit_code, 0) << pop.output;
+
+    // Mount RW in Atlas, verify lookups, add 60 more files, unlink 20 files, and unmount
+    sim::file_block_device fdev;
+    ASSERT_EQ(fdev.open_or_create(img.path.c_str(), (4ULL * 1024ULL * 1024ULL) / 512U, 512U),
+              core::error::ok);
+    {
+        ext::ext_arena_storage<32U, 256U> arena{};
+        ext::ext_volume vol(fdev, arena);
+        ASSERT_EQ(vol.mount(false), core::error::ok);
+        EXPECT_TRUE(vol.get_superblock().has_dir_index());
+
+        for (int i = 0; i < 120; ++i)
+        {
+            char path[64]{};
+            std::snprintf(path, sizeof(path), "/lxdir/lx_file_%03d.txt", i);
+            EXPECT_TRUE(vol.stat(path).has_value()) << "Missing Linux file: " << path;
+        }
+
+        ASSERT_EQ(vol.set_compound_batching(true), core::error::ok);
+        for (int i = 0; i < 60; ++i)
+        {
+            char path[64]{};
+            std::snprintf(path, sizeof(path), "/lxdir/atlas_added_%03d.txt", i);
+            auto h = vol.open(path, fs::open_flags::create | fs::open_flags::write);
+            ASSERT_TRUE(h.has_value());
+            ASSERT_EQ(vol.close(h.value()), core::error::ok);
+        }
+        for (int i = 0; i < 20; ++i)
+        {
+            char path[64]{};
+            std::snprintf(path, sizeof(path), "/lxdir/lx_file_%03d.txt", i);
+            ASSERT_EQ(vol.unlink(path), core::error::ok);
+        }
+        ASSERT_EQ(vol.commit_compound_tx(), core::error::ok);
+        ASSERT_EQ(vol.unmount(), core::error::ok);
+    }
+    fdev.close();
+
+    const auto fsck = run_cmd("/usr/sbin/e2fsck -f -n " + img.path);
+    EXPECT_EQ(fsck.exit_code, 0) << "e2fsck failed on Linux->Atlas HTree interop image:\n"
+                                 << fsck.output;
+}
+
 } // namespace

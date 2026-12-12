@@ -29,7 +29,7 @@ struct catalog_compare_ctx
 struct catalog_folder_record
 {
     std::int16_t record_type = k_catalog_folder_record;
-    std::uint16_t flags = k_catalog_thread_exists_mask;
+    std::uint16_t flags = 0;
     std::uint32_t valence = 0;
     std::uint32_t folder_id = 0;
     std::uint32_t create_date = 0;

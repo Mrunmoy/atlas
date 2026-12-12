@@ -388,8 +388,7 @@ TEST(hfs_plus_catalog_records, folder_record_is_eighty_eight_bytes_at_tn1150_off
 
     EXPECT_EQ(static_cast<std::int16_t>(atlas::hfsplus::load_be16(raw.data() + 0)),
               atlas::hfsplus::k_catalog_folder_record);
-    EXPECT_EQ(atlas::hfsplus::load_be16(raw.data() + 2),
-              atlas::hfsplus::k_catalog_thread_exists_mask);
+    EXPECT_EQ(atlas::hfsplus::load_be16(raw.data() + 2), 0u);
     EXPECT_EQ(atlas::hfsplus::load_be32(raw.data() + 4), 7u);
     EXPECT_EQ(atlas::hfsplus::load_be32(raw.data() + 8), 0x11223344u);
     EXPECT_EQ(atlas::hfsplus::load_be32(raw.data() + 12), 0xC0000001u);

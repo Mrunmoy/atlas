@@ -455,13 +455,13 @@ core::result<bool> hfsplus_backend::readdir(fs::backend_handle dir_h, fs::dir_en
     }
     dir_ent ent{};
     const std::int32_t rc = m_vol.readdir(static_cast<std::int32_t>(dir_h.id), ent);
+    if (rc == k_fs_err_not_found)
+    {
+        return false;
+    }
     if (rc < 0)
     {
         return map_hfs_error(rc);
-    }
-    if (rc == 0)
-    {
-        return false;
     }
     const core::error nerr = out.name.assign(std::string_view(ent.name));
     if (nerr != core::error::ok)

@@ -383,6 +383,14 @@ private:
     [[nodiscard]] std::int32_t remove_child_from_index(std::uint32_t parent,
                                                        std::uint16_t child_rec_index);
 
+    /// @brief Update the parent index key for a child whose first key changed (e.g., record 0
+    /// deleted).
+    [[nodiscard]] std::int32_t update_parent_key(std::uint32_t child, const std::uint8_t* new_key,
+                                                 std::uint16_t new_key_len, key_compare cmp,
+                                                 void* ctx);
+
+    static constexpr std::uint16_t k_max_records_per_node = 255;
+
     /// @brief Insert a record at an index in the node.
     /// @param buf Byte buffer.
     /// @param index Record index.

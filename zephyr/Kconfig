@@ -1,0 +1,63 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Mrunmoy <mrunmoy@gmail.com>
+
+menuconfig ATLAS
+    bool "Atlas Zero-Allocation C++20 Embedded Storage Subsystem"
+    default n
+    depends on CPP
+    help
+      Enable the Atlas C++20 Strict-profile zero-allocation storage subsystem
+      (block devices, partitions, SD/MMC/NVMe protocols, and native filesystems).
+
+if ATLAS
+
+config ATLAS_SD
+    bool "Atlas SD Card Protocol (SD 2.0 / SDHC / SDXC)"
+    default y
+    help
+      Include Atlas portable SD host-controller protocol and CSD parser.
+
+config ATLAS_MMC
+    bool "Atlas MMC/eMMC Protocol"
+    default n
+    help
+      Include Atlas portable MMC/eMMC protocol layer.
+
+config ATLAS_NVME
+    bool "Atlas NVMe Protocol"
+    default n
+    help
+      Include Atlas portable NVMe controller protocol layer.
+
+config ATLAS_FS_LITTLEFS
+    bool "Atlas Native LittleFS v2.11.2 Backend (LFS_NO_MALLOC)"
+    default y
+    help
+      Include Atlas caller-owned zero-allocation LittleFS v2.11.2 backend.
+
+config ATLAS_FS_FAT
+    bool "Atlas Native FAT16/FAT32 Backend (FATGEN103)"
+    default y
+    help
+      Include Atlas caller-owned zero-allocation FAT16/FAT32 backend.
+
+config ATLAS_FS_EXFAT
+    bool "Atlas Native exFAT Backend"
+    default y
+    help
+      Include Atlas caller-owned zero-allocation exFAT backend.
+
+config ATLAS_FS_HFSPLUS
+    bool "Atlas Native HFS+/HFSX Backend (TN1150)"
+    default y
+    help
+      Include Atlas caller-owned zero-allocation HFS+/HFSX backend with
+      zero-alloc LZFSE/LZVN and miniz inflate support.
+
+config ATLAS_FS_EXT
+    bool "Atlas Native ext2/ext4+JBD2 Backend"
+    default y
+    help
+      Include Atlas caller-owned zero-allocation ext2/ext4+JBD2 backend.
+
+endif # ATLAS
