@@ -226,11 +226,10 @@ private:
                                               std::span<dir_slot_loc> out_slots) noexcept;
     [[nodiscard]] core::error generate_short_alias(uint32_t cluster, std::string_view name,
                                                    uint8_t out_short[11]) noexcept;
-    [[nodiscard]] core::error create_dir_entry(uint32_t cluster, std::string_view name,
-                                               uint8_t attr, uint32_t first_cluster,
-                                               uint32_t file_size, uint32_t& out_sector,
-                                               uint32_t& out_offset,
-                                               uint8_t* out_short_entry = nullptr) noexcept;
+    [[nodiscard]] core::error
+    create_dir_entry(uint32_t cluster, std::string_view name, uint8_t attr, uint32_t first_cluster,
+                     uint32_t file_size, uint32_t& out_sector, uint32_t& out_offset,
+                     uint8_t* out_short_entry = nullptr, dir_match* out_match = nullptr) noexcept;
     [[nodiscard]] core::error delete_dir_match(const dir_match& match) noexcept;
     [[nodiscard]] core::error find_free_entry(uint32_t cluster, uint32_t& out_sector,
                                               uint32_t& out_offset) noexcept;

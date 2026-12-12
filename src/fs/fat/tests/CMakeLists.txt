@@ -6,5 +6,6 @@ atlas_add_test_executable(test_atlas_fat
         test_fat.cpp
         test_fat_perf.cpp
         test_fat_regressions.cpp
+        test_fat_error_path_recovery.cpp
     DEPS atlas::fat atlas::sim
 )
