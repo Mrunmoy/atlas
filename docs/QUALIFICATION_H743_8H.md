@@ -73,12 +73,12 @@ not the qualification path.
 
 ## What this run does not prove
 
-The FAT cache fix after `7b1f319` changes the failure path: a rejected
-write keeps accepted dirty bytes, and a failed `close()` leaves the
-handle open. This campaign recorded `io_err=0` and `fs_err=0`, so it
-took the success path, which still writes the same bytes and then drops
-the cache. The eight-hour card was not read again after that fix, and
-the board has been reassigned. Host `fsck` results are RAM images.
+Two post-`7b1f319` maintenance changes modify `src/fs/fat/`:
+
+1. `f4cbd0b` (`v0.2.0`) changed the `write()` and `close()` failure paths so a rejected write keeps accepted dirty bytes and a failed `close()` leaves the handle open for retry.
+2. `v0.2.1` additionally hardens `write()` tail-cluster rollback, `truncate()` metadata ordering and dirty-state retention, `unlink()` delete-before-free ordering, `rename()`/`create_dir_entry()` same-sector batching and partial-failure rollback, and `mkdir()`/directory-growth cluster cleanup.
+
+Because `src/fs/fat/fat_volume.cpp` and `src/fs/fat/include/atlas/fat/fat_volume.hpp` changed after `7b1f319`, `v0.2.1` is **not** claimed to be implementation-identical to the `7b1f319` endurance binary. The eight-hour H743 campaign recorded `io_err=0` and `fs_err=0` on `7b1f319` (exercising the error-free path) and was not repeated because the physical H743 board has been reassigned. Host `fsck.vfat -n` checks validate RAM images under fault injection rather than re-reading the physical endurance card.
 FAT32 still loses an in-flight metadata update across power loss.
 Synchronous FAT32 metadata inside the storage task is unchanged.
 F207, F407, ZedBoard, eMMC, and NVMe were not this campaign.

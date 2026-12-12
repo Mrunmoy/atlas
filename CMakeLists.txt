@@ -4,7 +4,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(atlas
-    VERSION 0.2.0
+    VERSION 0.2.1
     DESCRIPTION "Modular OS-independent C++20 embedded storage subsystem"
     LANGUAGES C CXX
 )
