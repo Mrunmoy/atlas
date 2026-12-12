@@ -2504,33 +2504,38 @@ core::error fat_volume::close(fs::backend_handle h) noexcept
         return core::error::invalid_argument;
     }
     file_handle& fh = m_fs.files[h.id];
-    core::error err = core::error::ok;
     const bool may_have_dirtied = fh.dirty || fs::has_flag(fh.flags, fs::open_flags::write) ||
                                   fs::has_flag(fh.flags, fs::open_flags::truncate) ||
                                   fs::has_flag(fh.flags, fs::open_flags::append);
+    // A failed flush or directory update must leave the handle open and dirty so the
+    // caller can retry. Clearing the handle here would drop accepted bytes on the floor.
     if (may_have_dirtied && has_dirty_data_cache())
     {
-        err = flush_data_cache();
+        const core::error derr = flush_data_cache();
+        if (derr != core::error::ok)
+        {
+            return derr;
+        }
     }
     if (may_have_dirtied && has_dirty_fat_cache())
     {
         const core::error ferr = flush_fat_cache();
-        if (err == core::error::ok)
+        if (ferr != core::error::ok)
         {
-            err = ferr;
+            return ferr;
         }
     }
     if (fh.dirty)
     {
         const core::error uerr = update_dir_entry_size(fh);
-        if (err == core::error::ok)
+        if (uerr != core::error::ok)
         {
-            err = uerr;
+            return uerr;
         }
         fh.dirty = false;
     }
     fh.in_use = false;
-    return err;
+    return core::error::ok;
 }
 
 core::result<std::size_t> fat_volume::read(fs::backend_handle h, std::span<uint8_t> out) noexcept
@@ -2797,14 +2802,28 @@ core::result<std::size_t> fat_volume::write(fs::backend_handle h,
                 end_clus_off = take * k_sector_size;
             }
 
-            invalidate_data_cache_range(start_lba, contiguous_secs);
+            // Full-sector writes bypass the partial-sector cache. Drop a dirty line only
+            // after the device accepts the replacement. A rejected write must keep accepted
+            // bytes (FAT32 is not transactional: a torn multi-sector write can still commit a
+            // prefix, so clean lines in that range are dropped and the tear stays visible).
             const uint32_t bytes = contiguous_secs * k_sector_size;
             const core::error werr = m_dev.write_sectors(
                 start_lba, contiguous_secs, std::span<const uint8_t>(data.data() + done, bytes));
             if (werr != core::error::ok)
             {
+                const uint64_t lba_end = static_cast<uint64_t>(start_lba) + contiguous_secs;
+                for (std::size_t i = 0U; i < k_data_cache_slots; ++i)
+                {
+                    if (m_data_cache_meta[i].valid && !m_data_cache_meta[i].dirty &&
+                        m_data_cache_meta[i].lba >= start_lba &&
+                        static_cast<uint64_t>(m_data_cache_meta[i].lba) < lba_end)
+                    {
+                        m_data_cache_meta[i].valid = false;
+                    }
+                }
                 return werr;
             }
+            invalidate_data_cache_range(start_lba, contiguous_secs);
 
             done += bytes;
             fh.position += bytes;
