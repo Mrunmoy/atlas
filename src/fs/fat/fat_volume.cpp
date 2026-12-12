@@ -1457,12 +1457,14 @@ core::error fat_volume::find_free_slots(uint32_t cluster, uint32_t count,
             const core::error werr = write_sector(new_base + s, m_sector_buf.data());
             if (werr != core::error::ok)
             {
+                (void)free_chain(new_clus);
                 return werr;
             }
         }
         const core::error lerr = fat_write(prev, new_clus);
         if (lerr != core::error::ok)
         {
+            (void)free_chain(new_clus);
             return lerr;
         }
         prev = new_clus;
@@ -1573,7 +1575,7 @@ core::error fat_volume::generate_short_alias(uint32_t cluster, std::string_view 
 core::error fat_volume::create_dir_entry(uint32_t cluster, std::string_view name, uint8_t attr,
                                          uint32_t first_cluster, uint32_t file_size,
                                          uint32_t& out_sector, uint32_t& out_offset,
-                                         uint8_t* out_short_entry) noexcept
+                                         uint8_t* out_short_entry, dir_match* out_match) noexcept
 {
     if (!is_valid_vfat_name(name))
     {
@@ -1600,21 +1602,6 @@ core::error fat_volume::create_dir_entry(uint32_t cluster, std::string_view name
         return serr;
     }
 
-    const uint8_t cksum = lfn_checksum(short_name);
-    for (uint32_t i = 0U; i < lfn_count; ++i)
-    {
-        const uint8_t ord = static_cast<uint8_t>(lfn_count - i);
-        const bool is_last = (i == 0U);
-        uint8_t lfn_entry[32]{};
-        build_lfn_entry(lfn_entry, ord, is_last, cksum, name,
-                        static_cast<std::size_t>(ord - 1U) * 13U);
-        const core::error werr = write_dir_entry(slots[i].sector, slots[i].offset, lfn_entry);
-        if (werr != core::error::ok)
-        {
-            return werr;
-        }
-    }
-
     uint8_t short_entry[32]{};
     std::memcpy(short_entry, short_name, 11U);
     short_entry[k_dir_attr] = attr;
@@ -1625,43 +1612,120 @@ core::error fat_volume::create_dir_entry(uint32_t cluster, std::string_view name
     set_entry_cluster(short_entry, first_cluster);
     set_entry_size(short_entry, file_size);
 
+    const uint8_t cksum = lfn_checksum(short_name);
+    const uint32_t total_slots = lfn_count + 1U;
+    auto rollback_written = [&](uint32_t written_count) noexcept
+    {
+        if (written_count == 0U)
+        {
+            return;
+        }
+        dir_match partial{};
+        partial.lfn_count = static_cast<uint8_t>(written_count - 1U);
+        for (uint8_t p = 0U; p < partial.lfn_count; ++p)
+        {
+            partial.lfn_slots[p] = slots[p];
+        }
+        partial.sector = slots[written_count - 1U].sector;
+        partial.offset = slots[written_count - 1U].offset;
+        (void)delete_dir_match(partial);
+    };
+
+    uint32_t i = 0U;
+    while (i < total_slots)
+    {
+        const uint32_t sec = slots[i].sector;
+        const core::error rerr = read_sector(sec, m_sector_buf.data());
+        if (rerr != core::error::ok)
+        {
+            rollback_written(i);
+            return rerr;
+        }
+        uint32_t j = i;
+        while (j < total_slots && slots[j].sector == sec)
+        {
+            if (slots[j].offset + k_dir_entry_size > k_sector_size)
+            {
+                rollback_written(i);
+                return core::error::invalid_argument;
+            }
+            if (j < lfn_count)
+            {
+                const uint8_t ord = static_cast<uint8_t>(lfn_count - j);
+                const bool is_last = (j == 0U);
+                build_lfn_entry(m_sector_buf.data() + slots[j].offset, ord, is_last, cksum, name,
+                                static_cast<std::size_t>(ord - 1U) * 13U);
+            }
+            else
+            {
+                std::memcpy(m_sector_buf.data() + slots[j].offset, short_entry, k_dir_entry_size);
+            }
+            ++j;
+        }
+        const core::error werr = write_sector(sec, m_sector_buf.data());
+        if (werr != core::error::ok)
+        {
+            rollback_written(i);
+            return werr;
+        }
+        i = j;
+    }
+
     out_sector = slots[lfn_count].sector;
     out_offset = slots[lfn_count].offset;
-    const core::error werr = write_dir_entry(out_sector, out_offset, short_entry);
-    if (werr != core::error::ok)
-    {
-        return werr;
-    }
     if (out_short_entry != nullptr)
     {
         std::memcpy(out_short_entry, short_entry, 32U);
+    }
+    if (out_match != nullptr)
+    {
+        out_match->sector = out_sector;
+        out_match->offset = out_offset;
+        std::memcpy(out_match->entry, short_entry, k_dir_entry_size);
+        out_match->lfn_count = static_cast<uint8_t>(lfn_count);
+        for (uint32_t k = 0U; k < lfn_count; ++k)
+        {
+            out_match->lfn_slots[k] = slots[k];
+        }
     }
     return core::error::ok;
 }
 
 core::error fat_volume::delete_dir_match(const dir_match& match) noexcept
 {
-    for (uint8_t i = 0U; i < match.lfn_count; ++i)
+    const uint32_t total = static_cast<uint32_t>(match.lfn_count) + 1U;
+    auto slot_at = [&](uint32_t idx) noexcept -> dir_slot_loc
     {
-        const core::error rerr = read_sector(match.lfn_slots[i].sector, m_sector_buf.data());
+        if (idx < match.lfn_count)
+        {
+            return match.lfn_slots[idx];
+        }
+        return dir_slot_loc{.sector = match.sector, .offset = match.offset};
+    };
+
+    uint32_t i = 0U;
+    while (i < total)
+    {
+        const uint32_t sec = slot_at(i).sector;
+        const core::error rerr = read_sector(sec, m_sector_buf.data());
         if (rerr != core::error::ok)
         {
             return rerr;
         }
-        m_sector_buf[match.lfn_slots[i].offset] = k_dir_free;
-        const core::error werr = write_sector(match.lfn_slots[i].sector, m_sector_buf.data());
+        uint32_t j = i;
+        while (j < total && slot_at(j).sector == sec)
+        {
+            m_sector_buf[slot_at(j).offset] = k_dir_free;
+            ++j;
+        }
+        const core::error werr = write_sector(sec, m_sector_buf.data());
         if (werr != core::error::ok)
         {
             return werr;
         }
+        i = j;
     }
-    const core::error rerr = read_sector(match.sector, m_sector_buf.data());
-    if (rerr != core::error::ok)
-    {
-        return rerr;
-    }
-    m_sector_buf[match.offset] = k_dir_free;
-    return write_sector(match.sector, m_sector_buf.data());
+    return core::error::ok;
 }
 
 core::error fat_volume::find_free_entry(uint32_t cluster, uint32_t& out_sector,
@@ -1746,12 +1810,14 @@ core::error fat_volume::find_free_entry(uint32_t cluster, uint32_t& out_sector,
         const core::error werr = write_sector(base_sec + s, m_sector_buf.data());
         if (werr != core::error::ok)
         {
+            (void)free_chain(new_clus);
             return werr;
         }
     }
     const core::error lerr = fat_write(prev, new_clus);
     if (lerr != core::error::ok)
     {
+        (void)free_chain(new_clus);
         return lerr;
     }
     out_sector = base_sec;
@@ -2695,6 +2761,49 @@ core::result<std::size_t> fat_volume::write(fs::backend_handle h,
         return core::error::out_of_range;
     }
 
+    const uint32_t initial_size = fh.size;
+    const uint32_t initial_start = fh.start_cluster;
+    const bool initial_dirty = fh.dirty;
+    bool allocated_clusters = false;
+
+    auto rollback_unreached_clusters = [&]() noexcept
+    {
+        if (!allocated_clusters)
+        {
+            return;
+        }
+        if (fh.size == 0U)
+        {
+            if (fh.start_cluster != 0U)
+            {
+                (void)free_chain(fh.start_cluster);
+            }
+            fh.start_cluster = initial_start;
+            fh.current_cluster = initial_start;
+            fh.cluster_offset = 0U;
+            fh.dirty = initial_dirty;
+            return;
+        }
+        const uint32_t keep_end = (fh.size > initial_size) ? fh.size : initial_size;
+        uint32_t last_c = 0U;
+        uint32_t off_c = 0U;
+        if (follow_chain(fh.start_cluster, keep_end - 1U, last_c, off_c) == core::error::ok &&
+            is_valid_cluster(last_c))
+        {
+            uint32_t next_c = 0U;
+            if (fat_read(last_c, next_c) == core::error::ok && !is_eoc(next_c) &&
+                is_valid_cluster(next_c))
+            {
+                const uint32_t eoc = (m_fs.type == fat_type::fat16) ? k_fat16_eoc : k_fat32_eoc;
+                if (fat_write(last_c, eoc) == core::error::ok)
+                {
+                    (void)free_chain(next_c);
+                }
+            }
+        }
+        (void)follow_chain(fh.start_cluster, fh.position, fh.current_cluster, fh.cluster_offset);
+    };
+
     uint32_t done = 0U;
     const uint32_t total = static_cast<uint32_t>(data.size());
 
@@ -2709,6 +2818,7 @@ core::result<std::size_t> fat_volume::write(fs::backend_handle h,
                 return done > 0U ? core::result<std::size_t>{done}
                                  : core::result<std::size_t>{aerr};
             }
+            allocated_clusters = true;
             fh.start_cluster = c;
             fh.current_cluster = c;
             fh.cluster_offset = 0U;
@@ -2720,6 +2830,7 @@ core::result<std::size_t> fat_volume::write(fs::backend_handle h,
             const core::error ferr = fat_read(fh.current_cluster, next);
             if (ferr != core::error::ok)
             {
+                rollback_unreached_clusters();
                 return ferr;
             }
             if (is_eoc(next))
@@ -2728,12 +2839,19 @@ core::result<std::size_t> fat_volume::write(fs::backend_handle h,
                 const core::error aerr = alloc_cluster(new_c);
                 if (aerr != core::error::ok)
                 {
-                    return done > 0U ? core::result<std::size_t>{done}
-                                     : core::result<std::size_t>{aerr};
+                    if (done > 0U)
+                    {
+                        return std::size_t{done};
+                    }
+                    rollback_unreached_clusters();
+                    return aerr;
                 }
+                allocated_clusters = true;
                 const core::error lerr = fat_write(fh.current_cluster, new_c);
                 if (lerr != core::error::ok)
                 {
+                    (void)free_chain(new_c);
+                    rollback_unreached_clusters();
                     return lerr;
                 }
                 next = new_c;
@@ -2767,6 +2885,7 @@ core::result<std::size_t> fat_volume::write(fs::backend_handle h,
                 const core::error ferr = fat_read(last_clus, next);
                 if (ferr != core::error::ok)
                 {
+                    rollback_unreached_clusters();
                     return ferr;
                 }
                 if (is_eoc(next))
@@ -2777,15 +2896,19 @@ core::result<std::size_t> fat_volume::write(fs::backend_handle h,
                     {
                         break;
                     }
+                    allocated_clusters = true;
                     const core::error lerr = fat_write(last_clus, new_c);
                     if (lerr != core::error::ok)
                     {
+                        (void)free_chain(new_c);
+                        rollback_unreached_clusters();
                         return lerr;
                     }
                     next = new_c;
                 }
                 if (!is_valid_cluster(next))
                 {
+                    rollback_unreached_clusters();
                     return core::error::corrupt_metadata;
                 }
                 if (next != last_clus + 1U)
@@ -2821,6 +2944,7 @@ core::result<std::size_t> fat_volume::write(fs::backend_handle h,
                         m_data_cache_meta[i].valid = false;
                     }
                 }
+                rollback_unreached_clusters();
                 return werr;
             }
             invalidate_data_cache_range(start_lba, contiguous_secs);
@@ -2846,6 +2970,7 @@ core::result<std::size_t> fat_volume::write(fs::backend_handle h,
         const core::error cerr = data_cache_get_for_write(sec, need_read, cache_idx);
         if (cerr != core::error::ok)
         {
+            rollback_unreached_clusters();
             return cerr;
         }
         std::memcpy(data_slot_ptr(cache_idx) + off_in_sec, data.data() + done, chunk);
@@ -2951,6 +3076,7 @@ core::error fat_volume::truncate(fs::backend_handle h, uint64_t new_size) noexce
 
     if (target == 0U)
     {
+        const file_handle saved_fh = fh;
         const uint32_t old_start = fh.start_cluster;
         fh.start_cluster = 0U;
         fh.current_cluster = 0U;
@@ -2961,6 +3087,7 @@ core::error fat_volume::truncate(fs::backend_handle h, uint64_t new_size) noexce
         const core::error uerr = update_dir_entry_size(fh);
         if (uerr != core::error::ok)
         {
+            fh = saved_fh;
             return uerr;
         }
         if (old_start != 0U)
@@ -2993,6 +3120,23 @@ core::error fat_volume::truncate(fs::backend_handle h, uint64_t new_size) noexce
         {
             return rd;
         }
+        const uint32_t old_size = fh.size;
+        const bool old_dirty = fh.dirty;
+        fh.size = target;
+        const core::error uerr = update_dir_entry_size(fh);
+        if (uerr != core::error::ok)
+        {
+            fh.size = old_size;
+            fh.dirty = old_dirty;
+            return uerr;
+        }
+        fh.dirty = false;
+        if (fh.position > target)
+        {
+            fh.position = target;
+            (void)follow_chain(fh.start_cluster, fh.position, fh.current_cluster,
+                               fh.cluster_offset);
+        }
         if (!is_eoc(next) && is_valid_cluster(next))
         {
             const uint32_t eoc = (m_fs.type == fat_type::fat16) ? k_fat16_eoc : k_fat32_eoc;
@@ -3007,13 +3151,7 @@ core::error fat_volume::truncate(fs::backend_handle h, uint64_t new_size) noexce
                 return fr;
             }
         }
-        fh.size = target;
-        if (fh.position > target)
-        {
-            fh.position = target;
-            (void)follow_chain(fh.start_cluster, fh.position, fh.current_cluster,
-                               fh.cluster_offset);
-        }
+        return core::error::ok;
     }
     else if (target > fh.size)
     {
@@ -3030,6 +3168,9 @@ core::error fat_volume::truncate(fs::backend_handle h, uint64_t new_size) noexce
             auto wres = write(h, std::span<const uint8_t>(zeros.data(), chunk));
             if (!wres.has_value())
             {
+                fh.position = saved_pos;
+                (void)follow_chain(fh.start_cluster, fh.position, fh.current_cluster,
+                                   fh.cluster_offset);
                 return wres.err();
             }
         }
@@ -3037,8 +3178,14 @@ core::error fat_volume::truncate(fs::backend_handle h, uint64_t new_size) noexce
         (void)follow_chain(fh.start_cluster, fh.position, fh.current_cluster, fh.cluster_offset);
     }
 
+    const core::error uerr = update_dir_entry_size(fh);
+    if (uerr != core::error::ok)
+    {
+        fh.dirty = true;
+        return uerr;
+    }
     fh.dirty = false;
-    return update_dir_entry_size(fh);
+    return core::error::ok;
 }
 
 core::error fat_volume::sync_file(fs::backend_handle h) noexcept
@@ -3170,6 +3317,7 @@ core::error fat_volume::mkdir(std::string_view path) noexcept
     const core::error w0 = write_sector(base_sec, m_sector_buf.data());
     if (w0 != core::error::ok)
     {
+        (void)free_chain(new_clus);
         return w0;
     }
     m_sector_buf.fill(0U);
@@ -3178,6 +3326,7 @@ core::error fat_volume::mkdir(std::string_view path) noexcept
         const core::error ws = write_sector(base_sec + s, m_sector_buf.data());
         if (ws != core::error::ok)
         {
+            (void)free_chain(new_clus);
             return ws;
         }
     }
@@ -3242,6 +3391,11 @@ core::error fat_volume::unlink(std::string_view path) noexcept
         }
     }
 
+    const core::error derr = delete_dir_match(match);
+    if (derr != core::error::ok)
+    {
+        return derr;
+    }
     if (clus != 0U)
     {
         const core::error fr = free_chain(clus);
@@ -3250,7 +3404,7 @@ core::error fat_volume::unlink(std::string_view path) noexcept
             return fr;
         }
     }
-    return delete_dir_match(match);
+    return core::error::ok;
 }
 
 core::error fat_volume::rename(std::string_view old_path, std::string_view new_path) noexcept
@@ -3356,29 +3510,57 @@ core::error fat_volume::rename(std::string_view old_path, std::string_view new_p
 
     uint32_t new_sec = 0U;
     uint32_t new_off = 0U;
-    const core::error cerr =
-        create_dir_entry(new_parent, new_leaf, attr, clus, fsize, new_sec, new_off, nullptr);
+    dir_match new_match{};
+    const core::error cerr = create_dir_entry(new_parent, new_leaf, attr, clus, fsize, new_sec,
+                                              new_off, nullptr, &new_match);
     if (cerr != core::error::ok)
     {
         return cerr;
     }
 
     // Update ".." parent pointer when moving a directory to a different parent folder.
+    bool updated_dotdot = false;
+    const uint32_t old_dotdot_clus =
+        (m_fs.type == fat_type::fat32 && old_parent == m_fs.root_cluster) ? 0U : old_parent;
     if (is_dir && clus >= 2U && old_parent != new_parent)
     {
         const uint32_t dir_sec_lba = cluster_to_sector(clus);
-        std::array<uint8_t, k_sector_size> sec{};
-        if (read_sector(dir_sec_lba, sec.data()) == core::error::ok && sec[32] == '.' &&
-            sec[33] == '.')
+        const core::error rerr = read_sector(dir_sec_lba, m_sector_buf.data());
+        if (rerr != core::error::ok)
+        {
+            (void)delete_dir_match(new_match);
+            return rerr;
+        }
+        if (m_sector_buf[32] == '.' && m_sector_buf[33] == '.')
         {
             const uint32_t dotdot_clus =
                 (m_fs.type == fat_type::fat32 && new_parent == m_fs.root_cluster) ? 0U : new_parent;
-            sec[32U + k_dir_fst_clus_hi] = static_cast<uint8_t>((dotdot_clus >> 16U) & 0xFFU);
-            sec[32U + k_dir_fst_clus_hi + 1U] = static_cast<uint8_t>((dotdot_clus >> 24U) & 0xFFU);
-            sec[32U + k_dir_fst_clus_lo] = static_cast<uint8_t>(dotdot_clus & 0xFFU);
-            sec[32U + k_dir_fst_clus_lo + 1U] = static_cast<uint8_t>((dotdot_clus >> 8U) & 0xFFU);
-            (void)write_sector(dir_sec_lba, sec.data());
+            set_entry_cluster(m_sector_buf.data() + 32U, dotdot_clus);
+            const core::error werr = write_sector(dir_sec_lba, m_sector_buf.data());
+            if (werr != core::error::ok)
+            {
+                (void)delete_dir_match(new_match);
+                return werr;
+            }
+            updated_dotdot = true;
         }
+    }
+
+    const core::error derr = delete_dir_match(old_match);
+    if (derr != core::error::ok)
+    {
+        if (updated_dotdot)
+        {
+            const uint32_t dir_sec_lba = cluster_to_sector(clus);
+            if (read_sector(dir_sec_lba, m_sector_buf.data()) == core::error::ok &&
+                m_sector_buf[32] == '.' && m_sector_buf[33] == '.')
+            {
+                set_entry_cluster(m_sector_buf.data() + 32U, old_dotdot_clus);
+                (void)write_sector(dir_sec_lba, m_sector_buf.data());
+            }
+        }
+        (void)delete_dir_match(new_match);
+        return derr;
     }
 
     // Refresh any open file handles that cached old_match's directory entry location.
@@ -3392,7 +3574,7 @@ core::error fat_volume::rename(std::string_view old_path, std::string_view new_p
         }
     }
     (void)case_only_same_entry;
-    return delete_dir_match(old_match);
+    return core::error::ok;
 }
 
 core::result<fs::backend_handle> fat_volume::opendir(std::string_view path) noexcept
